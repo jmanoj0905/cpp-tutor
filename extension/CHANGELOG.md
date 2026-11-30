@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
+
+- New icon: `*p` on a black tile, in the marketplace and the activity bar.
 
 - The first-run image download is announced before you commit to it: the
   sidebar states the size (~400 MB over the network, ~1.5 GB on disk) and that

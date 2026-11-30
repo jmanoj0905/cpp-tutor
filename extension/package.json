@@ -2,7 +2,7 @@
   "name": "cpp-tutor-vscode",
   "displayName": "cpp-tutor",
   "description": "Step through C/C++ execution with a visual memory model.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "jmanoj0905",
   "license": "GPL-3.0-only",
   "icon": "media/icon.png",
