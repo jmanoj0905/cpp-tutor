@@ -18,12 +18,13 @@ fn varint(buf: &mut Vec<u8>, mut v: u64) {
 }
 
 impl<W: Write> LogWriter<W> {
-    pub fn new(mut w: W, arch: Arch, exe_path: &str) -> io::Result<Self> {
+    pub fn new(mut w: W, arch: Arch, load_base: u64, exe_path: &str) -> io::Result<Self> {
         let mut h = Vec::new();
         h.extend_from_slice(&MAGIC);
         h.extend_from_slice(&VERSION.to_le_bytes());
         h.push(arch as u8);
         h.push(LINE_SIZE as u8);
+        varint(&mut h, load_base);
         varint(&mut h, exe_path.len() as u64);
         h.extend_from_slice(exe_path.as_bytes());
         w.write_all(&h)?;

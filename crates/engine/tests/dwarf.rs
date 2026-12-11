@@ -3,17 +3,25 @@
 
 use engine::dwarf::{eval_location, seed_segments, DwarfModel, FuncId, LocExpr, Op, Regs, Type};
 use engine::{Access, MemoryView, Trace};
+use flate2::read::GzDecoder;
+use std::io::Read;
 use std::path::PathBuf;
 use tracelog::{Arch, LogWriter};
 
 /// Valgrind 3.28's load address for a PIE main executable on arm64.
 const VG_ARM64_PIE_BASE: u64 = 0x400_0000;
 
+/// `tests/data/<file>.gz`, decompressed.
 fn data(file: &str) -> Vec<u8> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data")
-        .join(file);
-    std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+        .join(format!("{file}.gz"));
+    let gz = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let mut out = Vec::new();
+    GzDecoder::new(&gz[..])
+        .read_to_end(&mut out)
+        .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    out
 }
 
 fn model(name: &str) -> DwarfModel {
@@ -75,11 +83,16 @@ fn run(name: &str) -> Run {
     let exe = data(&format!("{name}.exe"));
     let log = data(&format!("{name}.tlog"));
     let mut m = DwarfModel::load(&exe).unwrap();
-    let ips: Vec<u64> = {
+    let (header_base, ips): (u64, Vec<u64>) = {
         let t = Trace::index(&log).unwrap();
-        (0..t.len().min(64)).map(|i| t.step(i).ip).collect()
+        (
+            t.load_base(),
+            (0..t.len().min(64)).map(|i| t.step(i).ip).collect(),
+        )
     };
-    let bias = m.infer_load_bias(&ips).expect("load bias");
+    // The recorder supplies the base; inference must agree with it.
+    assert_eq!(header_base, VG_ARM64_PIE_BASE);
+    let bias = m.resolve_load_bias(header_base, &ips).expect("load bias");
     m.set_load_bias(bias);
     let seed = seed_segments(&exe, bias).unwrap();
     Run { m, seed, log }
@@ -323,6 +336,13 @@ fn pie_load_bias_from_first_steps() {
     assert_eq!(m.infer_load_bias(&ips), Some(VG_ARM64_PIE_BASE));
     // Not only from a function entry: starting mid-function works too.
     assert_eq!(m.infer_load_bias(&ips[1..]), Some(VG_ARM64_PIE_BASE));
+    // The header's base wins; a missing (0) base falls back to inference.
+    assert_eq!(t.load_base(), VG_ARM64_PIE_BASE);
+    assert_eq!(
+        m.resolve_load_bias(t.load_base(), &[]),
+        Some(VG_ARM64_PIE_BASE)
+    );
+    assert_eq!(m.resolve_load_bias(0, &ips), Some(VG_ARM64_PIE_BASE));
     // Any page-aligned base (amd64 Valgrind uses 0x108000).
     let moved: Vec<u64> = ips
         .iter()
@@ -396,7 +416,7 @@ fn static_local_and_global_values() {
 
 /// A log with no steps: `seek(0)` is the seed image alone.
 fn seed_only_log() -> Vec<u8> {
-    LogWriter::new(Vec::new(), Arch::Arm64, "./usercode.exe")
+    LogWriter::new(Vec::new(), Arch::Arm64, 0, "./usercode.exe")
         .unwrap()
         .into_inner()
 }
@@ -493,4 +513,91 @@ fn heap_pointers_resolve_from_stack_slots() {
     // `a` is the base of the (now freed) new[] block.
     let block = mem.allocation_at(a).expect("block");
     assert_eq!((block.base, block.size, block.live), (a, 24, false));
+}
+
+#[test]
+fn ambiguous_load_bias_is_refused() {
+    // dwarf_types' .text is denser than a page, so from a mid-function ip a
+    // one-page shift explains the ips as well as the real bias.
+    let m = model("dwarf_types");
+    let log = data("dwarf_types.tlog");
+    let t = Trace::index(&log).unwrap();
+    let ips: Vec<u64> = (0..t.len().min(64)).map(|i| t.step(i).ip).collect();
+    assert_eq!(m.infer_load_bias(&ips[1..]), None);
+    // The header's base settles it.
+    assert_eq!(
+        m.resolve_load_bias(t.load_base(), &ips[1..]),
+        Some(VG_ARM64_PIE_BASE)
+    );
+}
+
+#[test]
+fn block_scope_static_without_range_stays_visible() {
+    let m = model("dwarf_types");
+    let main = func(&m, "main");
+    let f = m.func(main);
+    // `{ static int seen = 4; }` has no code, so GCC gives its lexical block
+    // no address range; the static belongs to the enclosing scope.
+    let seen = m
+        .vars_in_scope(main, f.lo)
+        .find(|v| m.name(v.name) == "seen")
+        .expect("block-scope static `seen` in main's scope");
+    assert!(seen.is_static && !seen.is_param);
+}
+
+#[test]
+fn seeds_skip_loader_metadata() {
+    let exe = data("statics_globals.exe");
+    let seed = seed_segments(&exe, VG_ARM64_PIE_BASE).unwrap();
+    let log = seed_only_log();
+    let t = Trace::index_with_seed(&log, &seed.segments()).unwrap();
+    let mem = t.seek(0);
+    // The ELF header / .dynsym / .rela.dyn / .eh_frame live in the first
+    // page and are not seeded; the program's data is.
+    let mut b = [0u8; 4];
+    assert_eq!(mem.read(VG_ARM64_PIE_BASE, &mut b), Access::Unmapped);
+    let obj = object_sections(&exe);
+    for (name, addr) in obj {
+        let want = [
+            ".rodata",
+            ".data",
+            ".bss",
+            ".got",
+            ".init_array",
+            ".fini_array",
+        ]
+        .iter()
+        .any(|p| name.starts_with(p));
+        let got = mem.read(VG_ARM64_PIE_BASE + addr, &mut b[..1]) != Access::Unmapped;
+        assert_eq!(got, want, "{name} at {addr:#x}");
+    }
+}
+
+/// (name, address) of every allocated, non-executable ELF64 section.
+fn object_sections(elf: &[u8]) -> Vec<(String, u64)> {
+    let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap()) as usize;
+    let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap());
+    let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
+    let (shoff, shentsize, shnum, shstrndx) = (
+        u64_at(0x28) as usize,
+        u16_at(0x3a),
+        u16_at(0x3c),
+        u16_at(0x3e),
+    );
+    let sh = |i: usize| shoff + i * shentsize;
+    let strtab = u64_at(sh(shstrndx) + 0x18) as usize;
+    (0..shnum)
+        .filter_map(|i| {
+            let h = sh(i);
+            let flags = u64_at(h + 8);
+            let (addr, size) = (u64_at(h + 0x10), u64_at(h + 0x20));
+            // SHF_ALLOC set, SHF_EXECINSTR and SHF_TLS clear, non-empty.
+            if flags & 2 == 0 || flags & 0x404 != 0 || size == 0 {
+                return None;
+            }
+            let n = strtab + u32_at(h) as usize;
+            let end = n + elf[n..].iter().position(|&c| c == 0).unwrap();
+            Some((String::from_utf8_lossy(&elf[n..end]).into_owned(), addr))
+        })
+        .collect()
 }

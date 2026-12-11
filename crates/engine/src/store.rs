@@ -93,6 +93,7 @@ pub struct Trace<'a> {
     log: &'a [u8],
     arch: Arch,
     exe_path: &'a str,
+    load_base: u64,
     // steps, struct-of-arrays
     ip: Vec<u64>,
     sp: Vec<u64>,
@@ -129,6 +130,7 @@ impl<'a> Trace<'a> {
             log,
             arch: hdr.arch,
             exe_path: hdr.exe_path,
+            load_base: hdr.load_base,
             ip: Vec::with_capacity(guess),
             sp: Vec::with_capacity(guess),
             fp: Vec::with_capacity(guess),
@@ -235,6 +237,12 @@ impl<'a> Trace<'a> {
 
     pub fn arch(&self) -> Arch {
         self.arch
+    }
+
+    /// The header's runtime base of the main executable (PIE load bias; 0
+    /// for a non-PIE, or when the recorder could not find the mapping).
+    pub fn load_base(&self) -> u64 {
+        self.load_base
     }
 
     pub fn exe_path(&self) -> &'a str {

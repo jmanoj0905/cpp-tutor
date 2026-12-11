@@ -314,10 +314,10 @@ index 737837d..3217d4b 100644
           Re-insert the old_mc (with the old ptr) in the HT, as old_mc was
 diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
 new file mode 100644
-index 0000000..8562c17
+index 0000000..33e50e8
 --- /dev/null
 +++ b/memcheck/mc_recorder.c
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,457 @@
 +/* cpp-tutor recorder: writes the tracelog binary format (version 1).
 +
 +   The normative layout is crates/tracelog/FORMAT.md in the cpp-tutor repo.
@@ -692,6 +692,39 @@ index 0000000..8562c17
 +/*--- Open / close                                         ---*/
 +/*------------------------------------------------------------*/
 +
++/* The runtime base of the main executable, for the log header: the start
++   of the client mapping of file offset 0 of the file named like `exe`.  A
++   PIE (ET_DYN, linked at 0) is mapped at its load bias; a non-PIE
++   (ET_EXEC) runs at its link addresses, so its base is 0.  0 also when the
++   mapping is not found (the engine then infers the bias). */
++static const HChar* rec_basename ( const HChar* p )
++{
++   const HChar* b = p;
++   for (; *p; p++)
++      if (*p == '/') b = p + 1;
++   return b;
++}
++
++static ULong rec_load_base ( const HChar* exe )
++{
++   static Addr starts[1024];
++   const HChar* want = rec_basename(exe);
++   Int i, n = VG_(am_get_segment_starts)(SkFileC, starts, 1024);
++   for (i = 0; i < n; i++) {
++      NSegment const* seg = VG_(am_find_nsegment)(starts[i]);
++      const HChar* fn;
++      if (seg == NULL || seg->kind != SkFileC || seg->offset != 0) continue;
++      fn = VG_(am_get_filename)(seg);
++      if (fn == NULL || VG_(strcmp)(rec_basename(fn), want) != 0) continue;
++      /* e_type (u16 at offset 16): ET_EXEC is 2. */
++      if (!VG_(am_is_valid_for_client)(seg->start, 18, VKI_PROT_READ))
++         return 0;
++      if (*(const UShort*)(seg->start + 16) == 2) return 0;
++      return (ULong)seg->start;
++   }
++   return 0;
++}
++
 +void MC_(rec_init) ( void )
 +{
 +   SysRes r;
@@ -726,6 +759,7 @@ index 0000000..8562c17
 +#  endif
 +   hdr[3] = REC_LINE;
 +   rec_put(hdr, 4);
++   rec_varint(rec_load_base(exe));
 +   rec_bytes(exe, VG_(strlen)(exe));
 +   /* Write the header now: a run killed before the first 64 KiB fill
 +      still leaves a readable (empty) log. */

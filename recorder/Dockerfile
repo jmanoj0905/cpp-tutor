@@ -44,6 +44,9 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #          fd 1 and 2 from a syscall wrapper, MAX_STEPS, and END with the
 #          exit status (128 + signal for a fatal signal, via a small core
 #          accessor, since the tool's fini always gets 0).
+#        - Header: the main executable's runtime load base (its offset-0
+#          client mapping; 0 for a non-PIE), so the engine can relocate
+#          DWARF addresses without guessing.
 #        - VG_(needs_var_info) is NOT called; leak checking is off.
 COPY patches/ /tmp/patches/
 RUN set -e; for p in /tmp/patches/*.patch; do \

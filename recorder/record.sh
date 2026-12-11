@@ -42,9 +42,9 @@ stdbuf -o0 "$VG" --tool=memcheck --leak-check=no \
 
 # Valgrind's own exit status is the program's (139 for a segfault), so it
 # can't tell a recorder failure apart. Check the outputs instead: the log
-# header is flushed at startup (magic, version, arch, line size, exe path:
-# at least 9 bytes), and core/tool failures leave their banner in the log.
-if [ ! -f run.tlog ] || [ "$(wc -c < run.tlog)" -lt 9 ]; then
+# header is flushed at startup (magic, version, arch, line size, load base,
+# exe path: at least 10 bytes), and core/tool failures leave their banner in the log.
+if [ ! -f run.tlog ] || [ "$(wc -c < run.tlog)" -lt 10 ]; then
   echo "record.sh: no tracelog header" >&2
   exit 3
 fi

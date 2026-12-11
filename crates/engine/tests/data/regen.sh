@@ -2,8 +2,9 @@
 # Re-record the engine's DWARF/load-bias test data with the recorder image
 # (`cpp-tutor-recorder:dev`). Run from anywhere; needs Docker.
 #
-# For each program this copies the recorder's `usercode.exe` and `run.tlog`
-# to `<name>.exe` and `<name>.tlog` next to this script.
+# For each program this gzips the recorder's `usercode.exe` and `run.tlog`
+# to `<name>.exe.gz` and `<name>.tlog.gz` next to this script (the tests
+# decompress them; raw binaries stay out of the repo).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
@@ -12,8 +13,8 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/cpp-tutor/target}"
 record() { # <name> <source>
   local dir
   dir="$(cd "$root" && cargo run -q -p cpp-tutor-cli -- record "$2")"
-  cp "$dir/usercode.exe" "$here/$1.exe"
-  cp "$dir/run.tlog" "$here/$1.tlog"
+  gzip -9 -n -c "$dir/usercode.exe" > "$here/$1.exe.gz"
+  gzip -9 -n -c "$dir/run.tlog" > "$here/$1.tlog.gz"
 }
 
 for name in loops_returns heap_interior statics_globals ptr_literals; do

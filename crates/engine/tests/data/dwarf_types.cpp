@@ -1,5 +1,6 @@
 // DWARF model fixture: a plain struct, a union, a derived struct, STL types
-// and a by-value class parameter (passed by hidden reference).
+// a by-value class parameter (passed by hidden reference) and a block-scope
+// static (GCC wraps it in a lexical block with no address range).
 #include <string>
 #include <vector>
 
@@ -25,5 +26,8 @@ int main() {
   d.w = 2.0;
   d.n.f = 1.5f;
   int t = total(v);
+  {
+    static int seen = 4;  // no code in the block, so no range
+  }
   return t + (int)s.size() + p.x + u.i + d.id > 0 ? 0 : 1;
 }

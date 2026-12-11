@@ -16,7 +16,7 @@ fn step_rec(n: u64) -> StepRec {
 }
 
 fn sample() -> Vec<u8> {
-    let mut w = LogWriter::new(Vec::new(), Arch::Arm64, "/tmp/a.out").unwrap();
+    let mut w = LogWriter::new(Vec::new(), Arch::Arm64, 0x400_0000, "/tmp/a.out").unwrap();
     w.step(&step_rec(1)).unwrap();
     w.alloc(0x5000, 40, 0).unwrap();
     w.free(0x5000, 0).unwrap();
@@ -34,6 +34,7 @@ fn writes_and_reads_every_record_kind() {
     let r = LogReader::new(&buf).unwrap();
     assert_eq!(r.header().arch, Arch::Arm64);
     assert_eq!(r.header().line_size, 64);
+    assert_eq!(r.header().load_base, 0x400_0000);
     assert_eq!(r.header().exe_path, "/tmp/a.out");
     let mut it = r.records();
     let recs: Vec<_> = it.by_ref().collect();
@@ -96,7 +97,7 @@ fn rejects_bad_magic() {
 }
 
 fn full_log() -> Vec<u8> {
-    let mut w = LogWriter::new(Vec::new(), Arch::Amd64, "/x").unwrap();
+    let mut w = LogWriter::new(Vec::new(), Arch::Amd64, 0x10_8000, "/x").unwrap();
     w.step(&step_rec(1)).unwrap();
     w.alloc(1 << 63, u64::MAX, 3).unwrap();
     w.free(0x10, 2).unwrap();
@@ -141,7 +142,7 @@ fn every_prefix_is_a_prefix_of_the_full_read() {
 #[test]
 fn truncated_flag_matches_record_boundaries() {
     let buf = full_log();
-    let hdr = 4 + 2 + 1 + 1 + 1 + 2; // magic, ver, arch, line, len, "/x"
+    let hdr = 4 + 2 + 1 + 1 + 3 + 1 + 2; // magic, ver, arch, line, load base 0x108000, len, "/x"
     let mut boundaries = vec![hdr];
     // record sizes found by reading prefixes: a boundary is where truncated()==false
     for n in hdr..=buf.len() {
@@ -169,7 +170,7 @@ fn unknown_tag_truncates() {
 
 #[test]
 fn zero_line_step_and_extreme_values() {
-    let mut w = LogWriter::new(Vec::new(), Arch::Arm64, "").unwrap();
+    let mut w = LogWriter::new(Vec::new(), Arch::Arm64, u64::MAX, "").unwrap();
     let s = StepRec {
         ip: u64::MAX,
         sp: u64::MAX,
@@ -184,6 +185,7 @@ fn zero_line_step_and_extreme_values() {
     w.alloc(u64::MAX, u64::MAX, 0).unwrap();
     let buf = w.into_inner();
     let r = LogReader::new(&buf).unwrap();
+    assert_eq!(r.header().load_base, u64::MAX);
     let mut it = r.records();
     let recs: Vec<_> = it.by_ref().collect();
     assert!(!it.truncated());
@@ -200,7 +202,7 @@ fn zero_line_step_and_extreme_values() {
 }
 
 fn body(bytes: &[u8]) -> Vec<u8> {
-    let mut b = b"CPTL\x01\x00\x02\x40\x00".to_vec();
+    let mut b = b"CPTL\x01\x00\x02\x40\x00\x00".to_vec(); // load base 0, empty path
     b.extend_from_slice(bytes);
     b
 }

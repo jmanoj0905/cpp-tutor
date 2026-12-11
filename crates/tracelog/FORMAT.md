@@ -28,6 +28,7 @@ valid up to its last complete record.
 | version    | u16 LE   | `1`                                          |
 | arch       | u8       | `1` = amd64, `2` = arm64                     |
 | line size  | u8       | `64` (bytes per dirty line)                  |
+| load base  | varint   | runtime base of the main executable's mapping: the load bias of a PIE (`ET_DYN`, linked at 0), `0` for a non-PIE; also `0` if the recorder could not find the mapping |
 | exe path   | string   | path of the traced executable (varint len + UTF-8) |
 
 A reader must reject a wrong magic (`BadMagic`), a version it does not know,

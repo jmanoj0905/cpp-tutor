@@ -95,6 +95,33 @@ fn loops_returns_records_ret_steps() {
 }
 
 #[test]
+fn header_carries_the_pie_load_base() {
+    if !docker() {
+        return;
+    }
+    let src = read("tracer/equivalence/loops_returns.cpp");
+    let rec = record(&src, Lang::Cpp, "").expect("record");
+    let bytes = std::fs::read(&rec.log).unwrap();
+    let reader = LogReader::new(&bytes).expect("log header");
+    let base = reader.header().load_base;
+    // GCC here builds a PIE, which Valgrind maps at a fixed base.
+    let want = match reader.header().arch {
+        tracelog::Arch::Arm64 => 0x400_0000,
+        tracelog::Arch::Amd64 => 0x10_8000,
+    };
+    assert_eq!(base, want, "load_base {base:#x}");
+    // The first step (main's entry) lies in the executable's first 64 KiB.
+    let ip = reader
+        .records()
+        .find_map(|r| match r {
+            Record::Step { ip, .. } => Some(ip),
+            _ => None,
+        })
+        .expect("a step");
+    assert!(ip > base && ip - base < 0x1_0000, "ip {ip:#x}, base {base:#x}");
+}
+
+#[test]
 fn heap_interior_records_alloc_and_free() {
     if !docker() {
         return;
@@ -317,7 +344,7 @@ fn record_sh_reports_valgrind_failures_as_status_3() {
     // Valgrind that writes no log at all.
     assert_eq!(record_sh(&[prog], "/bin/true"), Some(3));
     // Valgrind that writes a header, then dies with an internal error.
-    let fake = "#!/bin/sh\nprintf 'CPTL\\001\\000\\002\\100\\016./usercode.exe' > /work/run.tlog\n\
+    let fake = "#!/bin/sh\nprintf 'CPTL\\001\\000\\002\\100\\000\\016./usercode.exe' > /work/run.tlog\n\
                 echo \"==1== valgrind: the 'impossible' happened:\" > /work/valgrind.log\nexit 1\n";
     assert_eq!(record_sh(&[prog, ("fakevg.sh", fake)], "/work/fakevg.sh"), Some(3));
     // The real recorder on a program that segfaults is a good recording.

@@ -6,7 +6,7 @@ use tracelog::{Arch, DirtyLine, LogWriter, StepRec};
 /// 2,000 steps x 20 dirty lines: 16 on a 64 KiB stack, 4 in a 256 KiB heap,
 /// with a malloc every 50 steps.
 fn synthetic_log() -> Vec<u8> {
-    let mut w = LogWriter::new(Vec::new(), Arch::Arm64, "/bench/a.out").unwrap();
+    let mut w = LogWriter::new(Vec::new(), Arch::Arm64, 0, "/bench/a.out").unwrap();
     let mut x: u64 = 0x2545_f491_4f6c_dd1d;
     let mut rnd = || {
         x ^= x >> 12;

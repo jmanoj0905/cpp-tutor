@@ -29,7 +29,7 @@ fn step(n: u64, lines: Vec<DirtyLine>) -> StepRec {
 }
 
 fn writer() -> LogWriter<Vec<u8>> {
-    LogWriter::new(Vec::new(), Arch::Arm64, "/tmp/a.out").unwrap()
+    LogWriter::new(Vec::new(), Arch::Arm64, 0, "/tmp/a.out").unwrap()
 }
 
 // ---- naive full replay: one HashMap entry per byte ever touched ----

@@ -35,6 +35,8 @@ pub struct Header<'a> {
     pub version: u16,
     pub arch: Arch,
     pub line_size: u8,
+    /// Runtime base of the main executable (PIE load bias; 0 for a non-PIE).
+    pub load_base: u64,
     pub exe_path: &'a str,
 }
 

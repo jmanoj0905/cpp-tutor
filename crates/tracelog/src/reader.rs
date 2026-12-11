@@ -146,11 +146,12 @@ impl<'a> LogReader<'a> {
         if line_size as usize != LINE_SIZE {
             return Err(LogError::BadLineSize(line_size));
         }
+        let load_base = c.varint().ok_or(LogError::TruncatedHeader)?;
         let n = c.varint().ok_or(LogError::TruncatedHeader)? as usize;
         let p = c.bytes(n).ok_or(LogError::TruncatedHeader)?;
         let exe_path = std::str::from_utf8(p).map_err(|_| LogError::BadUtf8)?;
         Ok(LogReader {
-            header: Header { version, arch, line_size, exe_path },
+            header: Header { version, arch, line_size, load_base, exe_path },
             body: &bytes[c.pos..],
         })
     }

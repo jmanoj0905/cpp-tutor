@@ -44,9 +44,8 @@ impl SeedImage {
     }
 }
 
-/// The file-backed contents of every allocated, non-executable, non-TLS
-/// section (`.rodata`, `.data`, `.init_array`, `.got`, ...), plus `.bss` as
-/// zeros, at `bias + sh_addr`, with `R_*_RELATIVE` dynamic relocations
+/// The file-backed contents of the data sections a program can point into
+/// (see [`seeded`]), plus `.bss` as zeros, at `bias + sh_addr`, with `R_*_RELATIVE` dynamic relocations
 /// applied (`bias + addend`) so pointers in `.data` are runtime addresses.
 /// `bias` is [`super::DwarfModel::infer_load_bias`]'s result (0 for a
 /// non-PIE). Symbol relocations (GOT/PLT) are left as in the file; the
@@ -60,7 +59,7 @@ pub fn seed_segments(elf: &[u8], bias: u64) -> Result<SeedImage, DwarfError> {
         };
         let alloc = sh_flags & u64::from(SHF_ALLOC) != 0;
         let skip = sh_flags & u64::from(SHF_EXECINSTR | SHF_TLS) != 0;
-        if !alloc || skip || s.size() == 0 {
+        if !alloc || skip || s.size() == 0 || !seeded(s.name().unwrap_or("")) {
             continue;
         }
         let bytes = if s.kind() == SectionKind::UninitializedData {
@@ -90,4 +89,16 @@ pub fn seed_segments(elf: &[u8], bias: u64) -> Result<SeedImage, DwarfError> {
         }
     }
     Ok(img)
+}
+
+/// Sections a valid pointer can target: `.rodata*`, `.data*` (including
+/// `.data.rel.ro`), `.bss*`, `.got*`, `.init_array` and `.fini_array`.
+/// Loader metadata (`.dynsym`, `.rela.dyn`, `.eh_frame`, ...) stays
+/// unmapped, so a garbage pointer into it reads as unmapped, not valid.
+fn seeded(name: &str) -> bool {
+    [".rodata", ".data", ".bss", ".got"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        || name == ".init_array"
+        || name == ".fini_array"
 }

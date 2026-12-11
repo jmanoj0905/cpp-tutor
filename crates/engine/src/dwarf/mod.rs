@@ -143,19 +143,31 @@ impl DwarfModel {
         self.bias
     }
 
-    /// Infer the runtime load bias from the ips of the first STEPs (any
-    /// number; 64 is plenty). Every STEP is in user code, so the right bias
-    /// puts the ips inside DWARF functions: each page-aligned candidate that
-    /// puts `ips[0]` inside a function is scored by how many ips land in a
-    /// function, and ties go to the candidate where `ips[0]` is a function
-    /// entry (the first STEP is normally `main`'s or a static
-    /// initialiser's first instruction). A non-PIE is always 0.
+    /// The load bias for a run: the log header's `load_base` when the
+    /// recorder found it (non-zero), else 0 for a non-PIE, else
+    /// [`Self::infer_load_bias`] over the first STEP ips.
+    pub fn resolve_load_bias(&self, header_load_base: u64, ips: &[u64]) -> Option<u64> {
+        if header_load_base != 0 || !self.is_pie {
+            return Some(header_load_base);
+        }
+        self.infer_load_bias(ips)
+    }
+
+    /// Fallback when the log header has no load base: infer the bias from
+    /// the ips of the first STEPs (64 is plenty). Every STEP is in user
+    /// code, so the right bias puts the ips inside DWARF functions. Each
+    /// page-aligned candidate that puts `ips[0]` inside a function is ranked
+    /// by how many ips land in a function, then by whether `ips[0]` is a
+    /// function entry. When two different biases share the best rank (dense
+    /// `.text` makes a one-page shift fit just as well) the answer is
+    /// `None` rather than a guess. A non-PIE is always 0.
     pub fn infer_load_bias(&self, ips: &[u64]) -> Option<u64> {
         if !self.is_pie {
             return Some(0);
         }
         let &first = ips.first()?;
-        let mut best: Option<(usize, bool, u64)> = None;
+        // ((score, ips[0] is an entry), bias, tied with another bias)
+        let mut best: Option<((usize, bool), u64, bool)> = None;
         for f in &self.funcs {
             let (lo, hi) = (f.lo.wrapping_sub(self.bias), f.hi.wrapping_sub(self.bias));
             // Smallest pc >= lo with pc == first (mod PAGE), then each page on.
@@ -169,14 +181,20 @@ impl DwarfModel {
                             .is_some()
                     })
                     .count();
-                let cand = (score, pc == lo, bias);
-                if best.is_none_or(|b| (cand.0, cand.1) > (b.0, b.1)) {
-                    best = Some(cand);
+                let key = (score, pc == lo);
+                match best {
+                    Some((k, b, _)) if k == key && b != bias => best = Some((k, b, true)),
+                    Some((k, _, _)) if k >= key => {}
+                    _ => best = Some((key, bias, false)),
                 }
                 pc += PAGE;
             }
         }
-        best.map(|b| b.2)
+        // Two biases that explain the ips equally well: refuse to guess.
+        match best? {
+            (_, _, true) => None,
+            (_, bias, false) => Some(bias),
+        }
     }
 
     /// Move every address to `bias + link-time address`. Absolute: calling it
@@ -810,6 +828,26 @@ impl<'d, 'a> Builder<'d, 'a> {
             self.m.scopes.push(Scope { lo, hi, vars: 0..0 });
         }
         let mut vars = Vec::new();
+        self.block_children(unit, node, &mut vars, nested)?;
+        let start = self.m.vars.len() as u32;
+        self.m.vars.extend(vars);
+        let end = self.m.vars.len() as u32;
+        for s in &mut self.m.scopes[first..first + ranges.len()] {
+            s.vars = start..end;
+        }
+        Ok(())
+    }
+
+    /// Collect a block's variables into `vars`. A lexical block without an
+    /// address range (GCC emits one around a block-scope `static`, for
+    /// instance) adds its variables to the enclosing scope.
+    fn block_children(
+        &mut self,
+        unit: &Unit<'a>,
+        node: Node<'_, '_, '_, 'a>,
+        vars: &mut Vec<Var>,
+        nested: &mut Vec<gimli::UnitOffset>,
+    ) -> Result<(), DwarfError> {
         let mut children = node.children();
         while let Some(child) = children.next()? {
             let c = child.entry();
@@ -822,7 +860,11 @@ impl<'d, 'a> Builder<'d, 'a> {
                 }
                 gimli::DW_TAG_lexical_block => {
                     let r = self.ranges(unit, c)?;
-                    self.block(unit, child, &r, nested)?;
+                    if r.is_empty() {
+                        self.block_children(unit, child, vars, nested)?;
+                    } else {
+                        self.block(unit, child, &r, nested)?;
+                    }
                 }
                 gimli::DW_TAG_subprogram => nested.push(c.offset()),
                 t if is_type_tag(t) => {
@@ -831,12 +873,6 @@ impl<'d, 'a> Builder<'d, 'a> {
                 // Inlined subroutines (none in user code at -O0) are skipped.
                 _ => {}
             }
-        }
-        let start = self.m.vars.len() as u32;
-        self.m.vars.extend(vars);
-        let end = self.m.vars.len() as u32;
-        for s in &mut self.m.scopes[first..first + ranges.len()] {
-            s.vars = start..end;
         }
         Ok(())
     }
