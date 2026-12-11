@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { normalizeMemory } from "../../src/viz/memoryModel";
 import { parseTraceJson } from "../../src/api/client";
 import type { ExecPoint, Trace } from "../../src/types/trace";
+import { lastLiveStep } from "../shapeHelpers";
 // Raw import + parseTraceJson: vector<bool> packs bits into 64-bit _Bit_type
 // words that can exceed Number.MAX_SAFE_INTEGER, so a plain JSON import would
 // corrupt them exactly as fetch().json() would.
@@ -13,12 +14,10 @@ const fixture = parseTraceJson(raw) as Trace;
 // The inner vectors are copy-constructed from a temporary, so each 64-bit word
 // has only its 4 live bits defined and the padding bits undefined. Before the
 // tracer's partial-defined fix, the whole word came back "<UNINITIALIZED>" and
-// every element rendered as "?". Select the final step where `visited` is live.
+// every element rendered as "?". Select the final step where `visited` is live
+// (before main's closing brace on line 7, where the destructors have run).
 function lastStepWithVisited(): ExecPoint {
-  const steps = fixture.trace as ExecPoint[];
-  return [...steps]
-    .reverse()
-    .find((s) => (s.stack_to_render as any)?.[0]?.encoded_locals?.visited)!;
+  return lastLiveStep(fixture.trace as ExecPoint[], "visited", 7);
 }
 
 describe("vector<vector<bool>> decoder", () => {

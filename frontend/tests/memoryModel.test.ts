@@ -1,3 +1,4 @@
+import { lastLiveStep } from "./shapeHelpers";
 import { describe, expect, it } from "vitest";
 import { collectionDepth, decodeMemoryValue, normalizeMemory, gridShape, findCellById, dimmedLinkSources } from "../src/viz/memoryModel";
 import type { ExecPoint } from "../src/types/trace";
@@ -236,11 +237,9 @@ describe("memoryModel", () => {
 
   it("decodes std::vector with size from pointer arithmetic and inlined elements", () => {
     // Real trace captured from the patched Valgrind backend. The last step
-    // where `v` is still in scope holds all three pushed elements.
+    // before main's closing brace (line 10) holds all three pushed elements.
     const steps = (vectorTrace as any).trace as ExecPoint[];
-    const step = [...steps].reverse().find(
-      (s) => (s.stack_to_render as any)?.[0]?.encoded_locals?.v,
-    )!;
+    const step = lastLiveStep(steps, "v", 10);
     const memory = normalizeMemory(step);
     const v = memory.frames[0].cells.find((c) => c.name === "v")!;
     expect(v.kind).toBe("container");

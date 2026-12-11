@@ -100,12 +100,14 @@ export const dequeDecoder: ContainerDecoder = {
       }
 
       // Middle chunks: map slots strictly between startNode and finishNode.
-      const ptrSize = 8; // 64-bit pointer
-      for (
-        let nodeAddr = startNodeAddr + ptrSize;
-        nodeAddr < finishNodeAddr;
-        nodeAddr += ptrSize
-      ) {
+      // Walk the slots the map snapshot actually holds rather than stepping
+      // through addresses: an unconstructed deque's stale iterators can put
+      // finishNode at a garbage address billions of slots away.
+      const middleSlots = (mapArr?.children ?? [])
+        .map((c) => parseAddr(c.address))
+        .filter((a): a is number => a !== null && a > startNodeAddr && a < finishNodeAddr)
+        .sort((a, b) => a - b);
+      for (const nodeAddr of middleSlots) {
         const chunk = chunkForSlotAddr(nodeAddr);
         if (chunk) {
           for (const slot of chunk.children ?? []) {
@@ -245,6 +247,14 @@ export const vectorBoolDecoder: ContainerDecoder = {
     const buffer = ctx.heapByAddress.get(startP);
     if (!buffer) return null; // non-empty but no buffer snapshot: bail to raw struct
     const words = (buffer.children ?? []).map(wordValue);
+    // An unconstructed vector's stale _M_p values can put finish far past the
+    // buffer; a size neither its words nor its capacity can back is garbage,
+    // not a vector. (A childless snapshot of a real buffer still renders as
+    // "?" placeholders, bounded by _M_end_of_storage.)
+    const eos = parseAddr(findPointer(cell, "_M_end_of_storage"));
+    const capacityBits = eos !== null && eos >= s ? (eos - s) * 8 : null;
+    if (words.length > 0 && startOff + size > words.length * Number(BITS_PER_WORD)) return null;
+    if (capacityBits !== null ? startOff + size > capacityBits : words.length === 0) return null;
 
     const children: NormalizedCell[] = [];
     for (let i = 0; i < size; i++) {
