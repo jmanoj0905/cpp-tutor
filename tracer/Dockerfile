@@ -3,9 +3,9 @@ FROM ubuntu:24.04
 # Toolchain: GCC 13 / libstdc++ 13 from 24.04, Valgrind 3.28.0 built from
 # stock sources plus the patch series in patches/. python-is-python3 because
 # the backend (tracer_service._TRACER_ARGV, local_tracer.run_local) invokes
-# `python`.
+# `python`; python3-venv for the all-in-one image's backend venv.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    build-essential automake libc6-dbg python3 python-is-python3 \
+    build-essential automake libc6-dbg python3 python-is-python3 python3-venv \
     curl ca-certificates patch bzip2 \
  && rm -rf /var/lib/apt/lists/*
 
