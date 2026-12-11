@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { normalizeMemory } from "../../src/viz/memoryModel";
+import { findCellById, normalizeMemory } from "../../src/viz/memoryModel";
+import { allRoots } from "../../src/viz/cells";
+import sharedFixture from "../fixtures/stl/sharedptr.json";
+import { lastLiveStep } from "../shapeHelpers";
 import type { ExecPoint } from "../../src/types/trace";
 import fixture from "../fixtures/stl/structlike.json";
 import smartFixture from "../fixtures/stl/smartptr.json";
@@ -42,16 +45,14 @@ describe("struct-like decoders", () => {
     expect(pr.displayValue).toBe("(3, 4)");
   });
 
-  // NOTE: Old libstdc++ tracer only emits _Head_base<0ul> (element 0) for tuple;
-  // _Tuple_impl<1ul,...> and _Tuple_impl<2ul,...> base classes are NOT in the trace,
-  // so only 1 of 3 declared elements is recoverable. Per the project rule
-  // (untraceable → struct fallback), tupleDecoder returns null when recovered leaves
-  // are fewer than the declared arity, and the generic struct renderer is used instead.
-  it("tuple falls back to struct when trace is incomplete (old tracer omits elements 1+)", () => {
+  // The GCC 4.8 tracer emitted only _Head_base<0ul> (element 0) for a tuple,
+  // so the decoder fell back to a struct (untraceable -> struct fallback).
+  // The GCC 13 tracer keeps every _Tuple_impl base (repeated <anon_field>s
+  // survive post-processing), so the whole tuple is recoverable.
+  it("decodes a fully traced std::tuple", () => {
     const tp = normalizeMemory(last("tp")).frames[0].cells.find((c) => c.name === "tp")!;
-    // Must NOT be a tuple container — it would be misleadingly partial.
-    expect(tp.kind).toBe("struct");
-    expect(tp.containerKind).toBeUndefined();
+    expect(tp.containerKind).toBe("tuple");
+    expect(tp.children?.map((c) => c.displayValue)).toEqual(["1", "2", "3"]);
   });
 
   it("decodes std::bitset as binary string", () => {
@@ -62,16 +63,14 @@ describe("struct-like decoders", () => {
   });
 
   // ---------------------------------------------------------------- smart pointers
-  // NOTE: The Valgrind 3.11.0 tracer crashes (DWARF assertion) for any program that
-  // includes std::shared_ptr. smartptr.json therefore only contains unique_ptr steps.
-  // The shared_ptr and weak_ptr decoder tests use synthetic ExecPoints instead.
+  // The Valgrind 3.11 tracer crashed on any program using std::shared_ptr, so
+  // the shared_ptr/weak_ptr decoders were first covered synthetically (below).
+  // stl/sharedptr is the real-trace coverage the 3.28 tracer makes possible.
 
   it("decodes unique_ptr as a reference to its pointee (real fixture)", () => {
     const steps = (smartFixture as any).trace as ExecPoint[];
-    // Find a step where `up` is in locals
-    const step = [...steps].reverse().find(
-      (s) => (s.stack_to_render as any)?.[0]?.encoded_locals?.up,
-    )!;
+    // Last step before main's closing brace (line 6): ~unique_ptr nulls it.
+    const step = lastLiveStep(steps, "up", 6);
     expect(step).toBeDefined();
     const m = normalizeMemory(step);
     const up = m.frames[0].cells.find((c) => c.name === "up")!;
@@ -137,5 +136,29 @@ describe("struct-like decoders", () => {
     expect(wp.note).toBe("weak (non-owning)");
     // Link drawn to the heap pointee
     expect(m.links.some((l) => l.fromName === "wp")).toBe(true);
+  });
+
+  describe("shared_ptr / weak_ptr (real trace)", () => {
+    // make_shared<int>(7) shared by sp and sp2, observed by wp; line 7 is
+    // `return r;`, before the destructors run.
+    const step = lastLiveStep((sharedFixture as any).trace as ExecPoint[], "wp", 8);
+    const m = normalizeMemory(step);
+    const cell = (name: string) => m.frames[0].cells.find((c) => c.name === name)!;
+    const pointee = (name: string) => {
+      const link = m.links.find((l) => l.fromName === name);
+      return link ? findCellById(allRoots(m), link.toId) : undefined;
+    };
+
+    it.each(["sp", "sp2"])("decodes %s as a shared_ptr reference to the managed int", (name) => {
+      expect(cell(name).kind).toBe("reference");
+      expect(cell(name).containerKind).toBe("shared_ptr");
+      expect(pointee(name)?.displayValue).toBe("7");
+    });
+
+    it("decodes wp as a weak_ptr reference to the same int", () => {
+      expect(cell("wp").kind).toBe("reference");
+      expect(cell("wp").containerKind).toBe("weak_ptr");
+      expect(pointee("wp")?.displayValue).toBe("7");
+    });
   });
 });

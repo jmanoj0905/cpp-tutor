@@ -4,7 +4,7 @@
 # Requires the backend on :8000 with the tracer Docker image built.
 set -euo pipefail
 cd "$(dirname "$0")"
-for name in adaptor deque empty-queue hash iterator list matrix node-containers smartptr sso-string string-array structlike tree vector-bool vector-of-strings vector-vector-bool; do
+for name in adaptor deque empty-queue hash iterator list matrix node-containers sharedptr smartptr sso-string string-array structlike tree vector-bool vector-of-strings vector-vector-bool; do
   echo "tracing $name..."
   python3 - "$name" <<'EOF'
 import json, sys, urllib.request

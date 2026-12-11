@@ -61,7 +61,7 @@ export const pairDecoder: ContainerDecoder = {
 export const tupleDecoder: ContainerDecoder = {
   match: (type) => /\btuple\s*</.test(type),
   decode(cell) {
-    const items = leaves(cell);
+    const items = headElements(cell) ?? leaves(cell);
     if (items.length === 0) return null;
     // If the trace omits elements (old tracer), fall back to struct so we don't
     // display a misleading partial container.
@@ -78,6 +78,27 @@ export const tupleDecoder: ContainerDecoder = {
     };
   },
 };
+
+/** The tuple's elements in index order, read from each `_Head_base<I, T, b>`'s
+ *  `_M_head_impl`. libstdc++ lays a tuple out in REVERSE (element N-1 at the
+ *  lowest address, `_Tuple_impl<I>` deriving from `_Tuple_impl<I+1>` first),
+ *  so DFS/address order would show (3, 2, 1) for make_tuple(1, 2, 3). Returns
+ *  undefined when no `_Head_base` is visible (caller falls back to leaves). */
+function headElements(cell: NormalizedCell): NormalizedCell[] | undefined {
+  const heads: Array<[number, NormalizedCell]> = [];
+  const visit = (c: NormalizedCell) => {
+    const m = c.type?.match(/^(?:std::)?_Head_base<\s*(\d+)/);
+    if (m) {
+      const head = c.children?.find((k) => k.name === "_M_head_impl");
+      if (head) heads.push([Number(m[1]), head]);
+      return;
+    }
+    c.children?.forEach(visit);
+  };
+  visit(cell);
+  if (heads.length === 0) return undefined;
+  return heads.sort((a, b) => a[0] - b[0]).map(([, head]) => head);
+}
 
 /**
  * std::bitset<N> — stores bits in _M_w (a _WordT / unsigned long scalar).
@@ -156,7 +177,10 @@ function firstPointerAddr(cell: NormalizedCell): string | undefined {
  * uses std::shared_ptr, so this decoder is exercised via synthetic test data.
  */
 export const sharedPtrDecoder: ContainerDecoder = {
-  match: (type) => /shared_ptr\s*</.test(type),
+  // Anchored: the base class __shared_ptr<T, _Lp> also contains "shared_ptr<",
+  // and registry decoding is bottom-up, so an unanchored match decodes the base
+  // first into a childless reference and the outer shared_ptr finds no _M_ptr.
+  match: (type) => /^(?:std::)?shared_ptr\s*</.test(type),
   decode(cell) {
     const ptr = findPointer(cell, "_M_ptr");
     if (!ptr || ptr === "0x0") return null;
@@ -185,7 +209,7 @@ export const sharedPtrDecoder: ContainerDecoder = {
  * Returns null if no pointer is recoverable (struct fallback).
  */
 export const uniquePtrDecoder: ContainerDecoder = {
-  match: (type) => /unique_ptr\s*</.test(type),
+  match: (type) => /^(?:std::)?unique_ptr\s*</.test(type),
   decode(cell) {
     const ptr = findPointer(cell, "_M_head_impl") ?? firstPointerAddr(cell);
     if (!ptr || ptr === "0x0") return null;
@@ -208,7 +232,7 @@ export const uniquePtrDecoder: ContainerDecoder = {
  * NOTE: Like shared_ptr, exercised via synthetic test data (tracer crash).
  */
 export const weakPtrDecoder: ContainerDecoder = {
-  match: (type) => /weak_ptr\s*</.test(type),
+  match: (type) => /^(?:std::)?weak_ptr\s*</.test(type),
   decode(cell) {
     const ptr = findPointer(cell, "_M_ptr");
     if (!ptr || ptr === "0x0") return null;
