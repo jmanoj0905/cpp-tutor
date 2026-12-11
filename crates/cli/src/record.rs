@@ -13,7 +13,16 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Per-call suffix for temp dirs and container names: the pid alone would
+/// collide when two threads of one process record the same input.
+static CALL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn call_suffix() -> String {
+    format!("{}-{}", std::process::id(), CALL_SEQ.fetch_add(1, Ordering::Relaxed))
+}
 
 pub const IMAGE: &str = "cpp-tutor-recorder:dev";
 /// Wall budget for compile + record, as the old tracer's VALGRIND_WALL_SECONDS.
@@ -189,14 +198,15 @@ pub fn record_with(
     }
 
     fs::create_dir_all(&runs)?;
-    let tmp = runs.join(format!("{key}.tmp-{}", std::process::id()));
+    let suffix = call_suffix();
+    let tmp = runs.join(format!("{key}.tmp-{suffix}"));
     if tmp.exists() {
         fs::remove_dir_all(&tmp)?;
     }
     fs::create_dir_all(&tmp)?;
     fs::write(tmp.join(lang.file_name()), src)?;
 
-    let result = run_container(&tmp, &key, lang, stdin, limits);
+    let result = run_container(&tmp, &format!("{key}-{suffix}"), lang, stdin, limits);
     let status = match result {
         Ok(s) => s,
         Err(e) => {
@@ -222,12 +232,12 @@ pub fn record_with(
 /// word (`ok` or `compile_error`).
 fn run_container(
     dir: &Path,
-    key: &str,
+    run_id: &str,
     lang: Lang,
     stdin: &str,
     limits: &Limits,
 ) -> Result<&'static str, RecordError> {
-    let name = format!("cpp-tutor-rec-{key}-{}", std::process::id());
+    let name = format!("cpp-tutor-rec-{run_id}");
     let mount = format!("{}:/work", dir.display());
     let out = fs::File::create(dir.join("docker.stdout"))?;
     let err = fs::File::create(dir.join("docker.stderr"))?;
@@ -277,14 +287,23 @@ fn run_container(
     };
     let _ = feeder.join();
 
-    match status.map(|s| s.code()) {
-        None => Ok("ok"), // killed by the watchdog: partial log kept
-        Some(Some(0)) => Ok("ok"),
-        Some(Some(2)) => Ok("compile_error"),
-        Some(code) => Err(RecordError::Recorder {
-            status: code,
-            stderr: fs::read_to_string(dir.join("docker.stderr")).unwrap_or_default(),
-        }),
+    status_word(status.map(|s| s.code())).ok_or_else(|| RecordError::Recorder {
+        status: status.and_then(|s| s.code()),
+        stderr: fs::read_to_string(dir.join("docker.stderr")).unwrap_or_default(),
+    })
+}
+
+/// Maps `record.sh`'s exit status to the status-file word of a run worth
+/// caching, or None for a failure that must not be cached. `None` (outer)
+/// means the watchdog killed the run, which keeps its partial log.
+/// record.sh: 0 recorded, 2 compile error, 3 Valgrind itself failed (no
+/// usable log, or an internal error in valgrind.log), 64 usage.
+fn status_word(code: Option<Option<i32>>) -> Option<&'static str> {
+    match code {
+        None => Some("ok"),
+        Some(Some(0)) => Some("ok"),
+        Some(Some(2)) => Some("compile_error"),
+        Some(_) => None,
     }
 }
 
@@ -379,6 +398,22 @@ mod tests {
     fn unknown_error() {
         let ce = parse_compile_error("collect2: something odd\n", Lang::Cpp);
         assert_eq!(ce, CompileError { message: "unknown compiler error".into(), line: None });
+    }
+
+    #[test]
+    fn only_recorded_runs_are_cached() {
+        assert_eq!(status_word(None), Some("ok")); // watchdog kill
+        assert_eq!(status_word(Some(Some(0))), Some("ok"));
+        assert_eq!(status_word(Some(Some(2))), Some("compile_error"));
+        assert_eq!(status_word(Some(Some(3))), None); // valgrind failed
+        assert_eq!(status_word(Some(Some(64))), None);
+        assert_eq!(status_word(Some(Some(125))), None); // docker run error
+        assert_eq!(status_word(Some(None)), None); // docker client killed
+    }
+
+    #[test]
+    fn call_suffixes_are_unique_within_a_process() {
+        assert_ne!(call_suffix(), call_suffix());
     }
 
     #[test]

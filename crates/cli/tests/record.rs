@@ -243,3 +243,84 @@ fn watchdog_kills_and_keeps_partial_log() {
     // readable log; it must not claim the program ended.
     assert!(!log.evs.iter().any(|e| matches!(e, Ev::End { .. })));
 }
+
+#[test]
+fn concurrent_records_of_the_same_input_both_succeed() {
+    if !docker() {
+        return;
+    }
+    // Unique source so neither call is a cache hit.
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let src = format!("// {nonce}\n#include <cstdio>\nint main() {{ printf(\"same\\n\"); }}\n");
+    let handles: Vec<_> = (0..2)
+        .map(|_| {
+            let src = src.clone();
+            std::thread::spawn(move || record(&src, Lang::Cpp, ""))
+        })
+        .collect();
+    let recs: Vec<Recording> = handles
+        .into_iter()
+        .map(|h| h.join().expect("thread").expect("record"))
+        .collect();
+    assert_eq!(recs[0].dir, recs[1].dir, "same input, same run dir");
+    for rec in &recs {
+        let log = load(rec);
+        assert_eq!(stdout_of(&log), "same\n");
+        assert!(matches!(log.evs.last(), Some(Ev::End { exit_code: 0 })));
+    }
+}
+
+/// Runs record.sh in the image on a scratch dir holding `files`, with
+/// `CPP_TUTOR_VALGRIND` pointing at `valgrind` (path inside the container).
+fn record_sh(files: &[(&str, &str)], valgrind: &str) -> Option<i32> {
+    let dir = std::env::temp_dir().join(format!(
+        "cpp-tutor-recsh-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, body) in files {
+        std::fs::write(dir.join(name), body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+    }
+    let status = std::process::Command::new("docker")
+        .args(["run", "--rm", "--net=none", "-e"])
+        .arg(format!("CPP_TUTOR_VALGRIND={valgrind}"))
+        .arg("-v")
+        .arg(format!("{}:/work", dir.display()))
+        .args(["cpp-tutor-recorder:dev", "/recorder/record.sh", "cpp"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("docker run");
+    let _ = std::fs::remove_dir_all(&dir);
+    status.code()
+}
+
+#[test]
+fn record_sh_reports_valgrind_failures_as_status_3() {
+    if !docker() {
+        return;
+    }
+    let prog = ("usercode.cpp", "int main() { return 0; }\n");
+    // Valgrind that writes no log at all.
+    assert_eq!(record_sh(&[prog], "/bin/true"), Some(3));
+    // Valgrind that writes a header, then dies with an internal error.
+    let fake = "#!/bin/sh\nprintf 'CPTL\\001\\000\\002\\100\\016./usercode.exe' > /work/run.tlog\n\
+                echo \"==1== valgrind: the 'impossible' happened:\" > /work/valgrind.log\nexit 1\n";
+    assert_eq!(record_sh(&[prog, ("fakevg.sh", fake)], "/work/fakevg.sh"), Some(3));
+    // The real recorder on a program that segfaults is a good recording.
+    let crash = ("usercode.cpp", "int main() { int* p = nullptr; *p = 1; }\n");
+    assert_eq!(record_sh(&[crash], "/opt/valgrind/inst/bin/valgrind"), Some(0));
+}

@@ -10,8 +10,9 @@
 #   run.tlog            the trace log (see crates/tracelog/FORMAT.md)
 #   valgrind.log        Valgrind's own messages
 #   program.stdout/.stderr  the program's raw output (also in the log)
-# Exit status: 0 recorded (whatever the program did), 2 compile error,
-# 64 usage error.
+# Exit status: 0 recorded (whatever the program did, a crash included),
+# 2 compile error, 3 Valgrind itself failed (no log header, or an internal
+# error in valgrind.log), 64 usage error.
 set -u
 LANG_ARG="${1:-}"
 VG="${CPP_TUTOR_VALGRIND:-/opt/valgrind/inst/bin/valgrind}"
@@ -38,4 +39,20 @@ stdbuf -o0 "$VG" --tool=memcheck --leak-check=no \
   --source-filename="$SRC" --tracelog=/work/run.tlog \
   --log-file=/work/valgrind.log \
   ./usercode.exe > program.stdout 2> program.stderr
+
+# Valgrind's own exit status is the program's (139 for a segfault), so it
+# can't tell a recorder failure apart. Check the outputs instead: the log
+# header is flushed at startup (magic, version, arch, line size, exe path:
+# at least 9 bytes), and core/tool failures leave their banner in the log.
+if [ ! -f run.tlog ] || [ "$(wc -c < run.tlog)" -lt 9 ]; then
+  echo "record.sh: no tracelog header" >&2
+  exit 3
+fi
+# (Only valgrind.log: the program's own stderr may say anything.)
+VG_FAIL="the 'impossible' happened|VALGRIND INTERNAL ERROR|Assertion '.*' failed|Valgrind's memory management: out of memory|cannot open --tracelog|--tracelog requires"
+if grep -qE "$VG_FAIL" valgrind.log 2>/dev/null; then
+  echo "record.sh: valgrind failed:" >&2
+  grep -E "$VG_FAIL" valgrind.log >&2
+  exit 3
+fi
 exit 0
