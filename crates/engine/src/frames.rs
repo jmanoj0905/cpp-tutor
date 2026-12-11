@@ -1,0 +1,624 @@
+//! Call frames at a step: unwinding through the replayed stack, and each
+//! frame's variables at resolved addresses.
+//!
+//! # Unwinding
+//!
+//! Every frame is located with the executable's CFI (`.eh_frame`), read once
+//! into [`Symbols`]: at a pc it gives the frame's CFA and whether (and where)
+//! the caller's FP and return address are saved. In a function body that is
+//! the plain frame-pointer chain (`[fp]` and `[fp+8]` on amd64, the
+//! `x29`/`x30` pair at `[x29]` on arm64); the CFI matters on the prologue and
+//! epilogue steps, which the recorder emits because SP/FP change there.
+//!
+//! A frame's `fp` (and so its [`FrameId`]) is the value its frame pointer has
+//! in the function body: `CFA + saved-FP offset`, which is where `x29`/`rbp`
+//! points once the prologue has run. Prologue and epilogue steps therefore
+//! keep the body's id, and consecutive steps' frame lists differ only by one
+//! push or pop. (Valgrind reported the live register, so the old traces had a
+//! transient caller-valued id on those steps, which `vg_to_opt_trace.py`'s
+//! continuity filter and `fix_call_frames` then dropped or patched.) A leaf
+//! function never sets up a frame record: its `x29` stays the caller's for
+//! its whole life, so its id is the caller's FP at its own depth, exactly as
+//! today (`sq(int)` at `0x…AB0_1` under `main` at `0x…AB0_0`).
+//!
+//! On arm64 the return address lives only in `x30` until the prologue's
+//! `stp` (one instruction in a non-leaf, the whole function in a leaf), and
+//! the log does not carry `x30`. The call site is then recovered from the
+//! step history: the step just before this invocation's entry step, if it
+//! ran in the caller's frame (same FP, SP equal to our CFA, not a `ret`).
+//! A caller with no recorded steps (libc's `qsort` calling a user
+//! comparator) becomes a `???` frame, and the walk carries on up the FP
+//! chain. Frames outside the executable have no CFI and use the FP chain
+//! alone.
+//!
+//! The walk stops after `main`, at a function below `main` by name, at an
+//! FP outside the stack or not above the record it was read from, at a zero
+//! or unreadable return address, or after [`MAX_FRAMES`] frames.
+//!
+//! # Names
+//!
+//! Frame names are today's Valgrind names: the ELF symbol, demangled the way
+//! libiberty does (`fib(int)`, `TreeNode::TreeNode(int)`,
+//! `dfs(std::vector<int, std::allocator<int> >&, int)`), and `???` when no
+//! symbol covers the pc.
+//!
+//! # Variables
+//!
+//! Today's order: the innermost lexical block's variables first, then each
+//! enclosing block out to the function body, each in declaration order,
+//! with function-local statics last, labelled `name (static 0x…)`.
+//! Artificial variables (`this`, `__for_range`, `__for_begin`, `__for_end`)
+//! are kept: today's traces show them.
+
+use crate::dwarf::{eval_location, DwarfError, DwarfModel, FuncId, Regs, Var};
+use crate::memory::{Access, MemoryView};
+use crate::store::Trace;
+use gimli::{
+    BaseAddresses, CfaRule, CieOrFde, EhFrame, EndianSlice, LittleEndian, RegisterRule,
+    UnwindContext, UnwindSection,
+};
+use object::{Architecture, Object, ObjectSection, ObjectSymbol, SymbolKind};
+use smallvec::SmallVec;
+use std::fmt;
+use tracelog::Arch;
+
+/// Hard cap on the frames of one step.
+pub const MAX_FRAMES: usize = 10_000;
+
+/// A frame pointer more than this far above the step's SP is not on the stack.
+const MAX_STACK: u64 = 1 << 30;
+
+/// The name of a frame whose pc no symbol covers (Valgrind's placeholder).
+pub const UNKNOWN: &str = "???";
+
+/// Valgrind's "below main" functions: the walk stops before them.
+const BELOW_MAIN: &[&str] = &["_start", "__libc_start_main", "__libc_start_call_main"];
+
+/// `"0x{FP}_{depth}"` with upper-case hex digits, as Valgrind's `%p` printed
+/// the FP and `vg_to_opt_trace.py` suffixed the depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FrameId {
+    pub fp: u64,
+    pub depth: u16,
+}
+
+impl fmt::Display for FrameId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "0x{:X}_{}", self.fp, self.depth)
+    }
+}
+
+/// One variable of a frame.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameVar<'a> {
+    /// `DW_AT_name`.
+    pub name: &'a str,
+    pub var: &'a Var,
+    /// `None` when the location cannot be evaluated here.
+    pub addr: Option<u64>,
+}
+
+impl<'a> FrameVar<'a> {
+    /// Today's display name: `name`, or `name (static 0x…)` for a
+    /// function-local static. Formats without allocating.
+    pub fn label(&self) -> VarLabel<'a> {
+        VarLabel {
+            name: self.name,
+            static_addr: if self.var.is_static { self.addr } else { None },
+        }
+    }
+}
+
+/// See [`FrameVar::label`].
+#[derive(Debug, Clone, Copy)]
+pub struct VarLabel<'a> {
+    name: &'a str,
+    static_addr: Option<u64>,
+}
+
+impl fmt::Display for VarLabel<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.static_addr {
+            Some(a) => write!(f, "{} (static 0x{:X})", self.name, a),
+            None => f.write_str(self.name),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Frame<'a> {
+    /// The DWARF function; `None` outside the executable's debug info.
+    pub func: Option<FuncId>,
+    /// See the module docs; [`UNKNOWN`] when no symbol covers `pc`.
+    pub name: &'a str,
+    /// The step's line for the innermost frame, the call site's otherwise
+    /// (0 when unknown).
+    pub line: i32,
+    /// The pc used for lookups: the step's ip, or the call site (the
+    /// recorded call-site ip, else return address - 4 on arm64, - 1 on amd64).
+    pub pc: u64,
+    /// The body frame pointer (see the module docs).
+    pub fp: u64,
+    /// The frame's SP (the step's for the innermost frame); 0 when unknown.
+    pub sp: u64,
+    pub cfa: Option<u64>,
+    /// 0 for the outermost frame (`main`).
+    pub depth: u16,
+    pub frame_id: FrameId,
+    pub vars: SmallVec<[FrameVar<'a>; 8]>,
+}
+
+// ---- symbols, lines and CFI ----
+
+#[derive(Debug, Clone)]
+struct Sym {
+    lo: u64,
+    hi: u64,
+    name: Box<str>,
+}
+
+/// One CFA rule row: from `lo` on (within its FDE), CFA = `reg` + `off`.
+#[derive(Debug, Clone, Copy)]
+struct CfaRow {
+    lo: u64,
+    /// DWARF register number; `u16::MAX` for an expression rule.
+    reg: u16,
+    off: i64,
+}
+
+/// The CFI of one function, reduced to what unwinding at `-O0` needs.
+#[derive(Debug, Clone)]
+struct Fde {
+    lo: u64,
+    hi: u64,
+    rows: std::ops::Range<u32>,
+    /// (first pc where the caller's FP is saved, offset from the CFA).
+    fp_save: Option<(u64, i64)>,
+    /// The same for the return address.
+    ra_save: Option<(u64, i64)>,
+}
+
+/// The executable's ELF symbols (demangled), line table and CFI, at runtime
+/// addresses.
+pub struct Symbols {
+    syms: Vec<Sym>,
+    /// (address, line); line 0 ends a sequence.
+    lines: Vec<(u64, u32)>,
+    fdes: Vec<Fde>,
+    rows: Vec<CfaRow>,
+}
+
+impl Symbols {
+    /// Read `elf`'s symbols, line table and `.eh_frame`, moved by `bias`
+    /// (the run's load bias, as for [`DwarfModel::set_load_bias`]).
+    pub fn load(elf: &[u8], bias: u64) -> Result<Symbols, DwarfError> {
+        let obj = object::File::parse(elf)?;
+        let (fp_reg, ra_reg) = match obj.architecture() {
+            Architecture::Aarch64 => (29u16, 30u16),
+            Architecture::X86_64 => (6, 16),
+            _ => return Err(DwarfError::Unsupported("architecture")),
+        };
+
+        let mut syms: Vec<Sym> = obj
+            .symbols()
+            .filter(|s| s.kind() == SymbolKind::Text && s.is_definition() && s.size() > 0)
+            .filter_map(|s| {
+                let raw = s.name().ok()?;
+                let lo = bias.wrapping_add(s.address());
+                Some(Sym {
+                    lo,
+                    hi: lo.wrapping_add(s.size()),
+                    name: demangle(raw).into_boxed_str(),
+                })
+            })
+            .collect();
+        syms.sort_by_key(|s| s.lo);
+
+        let dwarf =
+            gimli::Dwarf::load(|id| -> Result<EndianSlice<'_, LittleEndian>, DwarfError> {
+                let data = match obj.section_by_name(id.name()) {
+                    Some(s) => s.data()?,
+                    None => &[],
+                };
+                Ok(EndianSlice::new(data, LittleEndian))
+            })?;
+        let mut lines = Vec::new();
+        let mut units = dwarf.units();
+        while let Some(h) = units.next()? {
+            let unit = dwarf.unit(h)?;
+            let Some(prog) = unit.line_program.clone() else {
+                continue;
+            };
+            let mut rows = prog.rows();
+            while let Some((_, row)) = rows.next_row()? {
+                let addr = bias.wrapping_add(row.address());
+                if row.end_sequence() {
+                    lines.push((addr, 0));
+                } else {
+                    let l = row.line().map_or(0, |l| l.get()).min(i32::MAX as u64) as u32;
+                    lines.push((addr, l));
+                }
+            }
+        }
+        // Stable: rows at one address keep program order, and the last wins.
+        lines.sort_by_key(|r| r.0);
+
+        let mut fdes = Vec::new();
+        let mut rows = Vec::new();
+        if let Some(sec) = obj.section_by_name(".eh_frame") {
+            let mut eh = EhFrame::new(sec.data()?, LittleEndian);
+            if obj.architecture() == Architecture::Aarch64 {
+                eh.set_vendor(gimli::Vendor::AArch64);
+            }
+            let mut bases = BaseAddresses::default().set_eh_frame(sec.address());
+            if let Some(text) = obj.section_by_name(".text") {
+                bases = bases.set_text(text.address());
+            }
+            let mut ctx = Box::new(UnwindContext::new());
+            let mut entries = eh.entries(&bases);
+            while let Some(e) = entries.next()? {
+                let CieOrFde::Fde(partial) = e else { continue };
+                let first = rows.len();
+                let mut one = || -> Result<Fde, gimli::Error> {
+                    let fde = partial.parse(EhFrame::cie_from_offset)?;
+                    let (mut fp_save, mut ra_save) = (None, None);
+                    let mut table = fde.rows(&eh, &bases, &mut ctx)?;
+                    while let Some(row) = table.next_row()? {
+                        let lo = bias.wrapping_add(row.start_address());
+                        let (reg, off) = match row.cfa() {
+                            CfaRule::RegisterAndOffset { register, offset } => {
+                                (register.0, *offset)
+                            }
+                            CfaRule::Expression(_) => (u16::MAX, 0),
+                        };
+                        rows.push(CfaRow { lo, reg, off });
+                        if let (None, RegisterRule::Offset(n)) =
+                            (fp_save, row.register(gimli::Register(fp_reg)))
+                        {
+                            fp_save = Some((lo, n));
+                        }
+                        if let (None, RegisterRule::Offset(n)) =
+                            (ra_save, row.register(gimli::Register(ra_reg)))
+                        {
+                            ra_save = Some((lo, n));
+                        }
+                    }
+                    Ok(Fde {
+                        lo: bias.wrapping_add(fde.initial_address()),
+                        hi: bias.wrapping_add(fde.end_address()),
+                        rows: first as u32..rows.len() as u32,
+                        fp_save,
+                        ra_save,
+                    })
+                };
+                // An FDE we cannot evaluate (libc's assembly, say) is skipped:
+                // its frames fall back to the plain FP chain.
+                match one() {
+                    Ok(f) => fdes.push(f),
+                    Err(_) => rows.truncate(first),
+                }
+            }
+        }
+        fdes.sort_by_key(|f| f.lo);
+
+        Ok(Symbols {
+            syms,
+            lines,
+            fdes,
+            rows,
+        })
+    }
+
+    /// The demangled name of the function symbol covering `pc`.
+    pub fn name_at(&self, pc: u64) -> Option<&str> {
+        let i = self.syms.partition_point(|s| s.lo <= pc).checked_sub(1)?;
+        // Aliases (a constructor's C1/C2) share an address and a demangling.
+        let s = &self.syms[i];
+        (pc < s.hi).then_some(&*s.name)
+    }
+
+    /// The source line of `pc` (any file), from the line table.
+    pub fn line_at(&self, pc: u64) -> Option<i32> {
+        let i = self.lines.partition_point(|r| r.0 <= pc).checked_sub(1)?;
+        match self.lines[i].1 {
+            0 => None,
+            l => Some(l as i32),
+        }
+    }
+
+    fn fde_at(&self, pc: u64) -> Option<&Fde> {
+        let i = self.fdes.partition_point(|f| f.lo <= pc).checked_sub(1)?;
+        let f = &self.fdes[i];
+        (pc < f.hi).then_some(f)
+    }
+
+    /// The CFA rule in force at `pc` within `fde`.
+    fn row_at(&self, fde: &Fde, pc: u64) -> Option<CfaRow> {
+        let rows = &self.rows[fde.rows.start as usize..fde.rows.end as usize];
+        let i = rows.partition_point(|r| r.lo <= pc).checked_sub(1)?;
+        Some(rows[i]).filter(|r| r.reg != u16::MAX)
+    }
+}
+
+/// libiberty-style demangling of `_Z` names; anything else as is.
+fn demangle(raw: &str) -> String {
+    if raw.starts_with("_Z") {
+        if let Ok(s) = cpp_demangle::Symbol::new(raw.as_bytes()) {
+            if let Ok(d) = s.demangle() {
+                return d;
+            }
+        }
+    }
+    raw.to_string()
+}
+
+// ---- unwinding ----
+
+#[derive(Clone, Copy)]
+struct RegNums {
+    sp: u16,
+    fp: u16,
+    /// Return address -> a pc inside the call instruction.
+    ra_adjust: u64,
+}
+
+impl RegNums {
+    fn of(arch: Arch) -> RegNums {
+        match arch {
+            Arch::Arm64 => RegNums {
+                sp: 31,
+                fp: 29,
+                ra_adjust: 4,
+            },
+            Arch::Amd64 => RegNums {
+                sp: 7,
+                fp: 6,
+                ra_adjust: 1,
+            },
+        }
+    }
+}
+
+/// The registers known for the frame being visited.
+struct Cursor {
+    /// Lookup pc; 0 when unknown (an unrecorded caller).
+    pc: u64,
+    /// Exact only for the innermost frame; for a caller, its callee's CFA.
+    sp: Option<u64>,
+    /// The frame's FP register value.
+    fp: u64,
+    /// Known line (innermost, or a call site recovered from the history).
+    line: Option<i32>,
+    innermost: bool,
+}
+
+fn read_u64(mem: &MemoryView, addr: u64) -> Option<u64> {
+    let mut b = [0u8; 8];
+    (mem.read(addr, &mut b) != Access::Unmapped).then(|| u64::from_le_bytes(b))
+}
+
+/// The frames at raw step `step` (`< trace.len()`), outermost (`main`) first.
+/// `mem` is `trace.seek(step)`. See the module docs.
+pub fn frames_at<'a>(
+    trace: &Trace,
+    model: &'a DwarfModel,
+    syms: &'a Symbols,
+    step: usize,
+    mem: &MemoryView,
+) -> SmallVec<[Frame<'a>; 16]> {
+    let s = trace.step(step);
+    let rn = RegNums::of(trace.arch());
+    let on_stack = |fp: u64| fp >= s.sp && fp - s.sp < MAX_STACK && fp.is_multiple_of(8);
+    let mut out: SmallVec<[Frame<'a>; 16]> = SmallVec::new();
+    let mut cur = Cursor {
+        pc: s.ip,
+        sp: Some(s.sp),
+        fp: s.fp,
+        line: Some(s.line),
+        innermost: true,
+    };
+
+    while out.len() < MAX_FRAMES {
+        let pc = cur.pc;
+        let name = if pc == 0 {
+            UNKNOWN
+        } else {
+            syms.name_at(pc).unwrap_or(UNKNOWN)
+        };
+        if BELOW_MAIN.contains(&name) {
+            break;
+        }
+        let fde = if pc == 0 { None } else { syms.fde_at(pc) };
+        let row = fde.and_then(|f| syms.row_at(f, pc));
+
+        // The CFA: from the rule in force for the innermost frame; from the
+        // frame record for a caller (it sits at its call site, in its body).
+        let rule_cfa = |sp: Option<u64>, fp: u64| {
+            let r = row?;
+            let base = match r.reg {
+                x if x == rn.sp => sp?,
+                x if x == rn.fp => fp,
+                _ => return None,
+            };
+            Some(base.wrapping_add_signed(r.off))
+        };
+        let cfa = match fde.and_then(|f| f.fp_save) {
+            Some((_, off)) if !cur.innermost => {
+                Some(cur.fp.wrapping_add_signed(off.wrapping_neg()))
+            }
+            _ => rule_cfa(cur.sp, cur.fp),
+        };
+        // A caller's SP: from the CFA when the rule is SP-based (arm64
+        // bodies), else its callee's CFA (SP just before the call).
+        let sp = match (cur.innermost, row, cfa) {
+            (true, _, _) => cur.sp,
+            (false, Some(r), Some(c)) if r.reg == rn.sp => {
+                Some(c.wrapping_add_signed(r.off.wrapping_neg()))
+            }
+            _ => cur.sp,
+        };
+        let body_fp = match (fde.and_then(|f| f.fp_save), cfa) {
+            (Some((_, off)), Some(c)) => c.wrapping_add_signed(off),
+            _ => cur.fp,
+        };
+
+        let func = if pc == 0 { None } else { model.function_at(pc) };
+        let mut vars = SmallVec::new();
+        if let Some(f) = func {
+            let regs = Regs {
+                arch: trace.arch(),
+                pc,
+                sp: sp.unwrap_or(0),
+                fp: cur.fp,
+                cfa,
+            };
+            let frame_base = &model.func(f).frame_base;
+            // Valgrind listed the stack variables, then the statics.
+            for statics in [false, true] {
+                for scope in model.scopes_at(f, pc).rev() {
+                    for v in scope.iter().filter(|v| v.is_static == statics) {
+                        vars.push(FrameVar {
+                            name: model.name(v.name),
+                            var: v,
+                            addr: eval_location(&v.loc, &regs, frame_base, mem),
+                        });
+                    }
+                }
+            }
+        }
+        out.push(Frame {
+            func,
+            name,
+            line: cur.line.or_else(|| syms.line_at(pc)).unwrap_or(0),
+            pc,
+            fp: body_fp,
+            sp: sp.unwrap_or(0),
+            cfa,
+            depth: 0,
+            frame_id: FrameId {
+                fp: body_fp,
+                depth: 0,
+            },
+            vars,
+        });
+        if name == "main" {
+            break;
+        }
+
+        // ---- the caller ----
+        let (caller_fp, ra, caller_sp) = match (fde, cfa) {
+            (Some(f), Some(cfa)) => {
+                let caller_fp = match f.fp_save {
+                    Some((from, off)) if pc >= from => {
+                        let slot = cfa.wrapping_add_signed(off);
+                        match read_u64(mem, slot) {
+                            Some(v) if v > slot => v,
+                            _ => break,
+                        }
+                    }
+                    _ => cur.fp,
+                };
+                let ra = match f.ra_save {
+                    Some((from, off)) if pc >= from => {
+                        match read_u64(mem, cfa.wrapping_add_signed(off)) {
+                            Some(v) => Some(v),
+                            None => break,
+                        }
+                    }
+                    _ => None,
+                };
+                (caller_fp, ra, Some(cfa))
+            }
+            // No CFI: the plain frame-pointer chain.
+            _ => {
+                if !on_stack(cur.fp) {
+                    break;
+                }
+                match (read_u64(mem, cur.fp), read_u64(mem, cur.fp + 8)) {
+                    (Some(fp), Some(ra)) if fp > cur.fp => (fp, Some(ra), None),
+                    _ => break,
+                }
+            }
+        };
+        // Only the innermost frame (a leaf, or mid-prologue) shares its
+        // caller's FP; above it the chain must climb.
+        if !on_stack(caller_fp) || (!cur.innermost && caller_fp <= cur.fp) {
+            break;
+        }
+        let next = match ra {
+            Some(0) => break,
+            Some(ra) => Cursor {
+                pc: ra.wrapping_sub(rn.ra_adjust),
+                sp: caller_sp,
+                fp: caller_fp,
+                line: None,
+                innermost: false,
+            },
+            // arm64: the return address is still in x30.
+            None => {
+                let site = match (cur.innermost, fde, caller_sp) {
+                    (true, Some(f), Some(cfa)) => {
+                        call_site(trace, step, f.lo, f.hi, caller_fp, cfa)
+                    }
+                    _ => None,
+                };
+                match site {
+                    Some((pc, line)) => Cursor {
+                        pc,
+                        sp: caller_sp,
+                        fp: caller_fp,
+                        line: Some(line),
+                        innermost: false,
+                    },
+                    // An unrecorded caller: keep its place, walk on by FP.
+                    None if cur.innermost => Cursor {
+                        pc: 0,
+                        sp: caller_sp,
+                        fp: caller_fp,
+                        line: None,
+                        innermost: false,
+                    },
+                    None => break,
+                }
+            }
+        };
+        cur = next;
+    }
+
+    out.reverse();
+    for (d, f) in out.iter_mut().enumerate() {
+        f.depth = d as u16;
+        f.frame_id.depth = d as u16;
+    }
+    out
+}
+
+/// The call site of the invocation running at `step` in `[lo, hi)`, from the
+/// history: the step just before this invocation's entry step, when it ran
+/// in the caller's frame (FP `caller_fp`, SP `cfa` as at an arm64 `bl`) and
+/// is not a `ret` (the previous invocation's last step, when an unrecorded
+/// caller calls the function again). Returns that step's (ip, line).
+fn call_site(
+    trace: &Trace,
+    step: usize,
+    lo: u64,
+    hi: u64,
+    caller_fp: u64,
+    cfa: u64,
+) -> Option<(u64, i32)> {
+    // Before the return address is saved the function has made no calls,
+    // so every step back to its entry is in [lo, hi).
+    let mut j = step;
+    loop {
+        let s = trace.step(j);
+        if !(lo..hi).contains(&s.ip) {
+            return None;
+        }
+        if s.ip == lo {
+            break;
+        }
+        j = j.checked_sub(1)?;
+    }
+    let c = trace.step(j.checked_sub(1)?);
+    (c.fp == caller_fp && c.sp == cfa && c.flags & 2 == 0).then_some((c.ip, c.line))
+}

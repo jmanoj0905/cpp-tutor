@@ -4,12 +4,14 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+cpp_demangle = "0.6"
 gimli = { version = "0.31", default-features = false, features = ["read", "std"] }
 object = { version = "0.36", default-features = false, features = ["read_core", "elf", "std"] }
 smallvec = "1"
 tracelog = { path = "../tracelog" }
 
 [dev-dependencies]
+cpp-tutor-cli = { path = "../cli" }
 criterion = "0.8"
 flate2 = "1"
 

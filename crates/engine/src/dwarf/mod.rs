@@ -313,6 +313,17 @@ impl DwarfModel {
             .flat_map(move |s| &self.vars[s.vars.start as usize..s.vars.end as usize])
     }
 
+    /// The variables of each scope of `f` that contains `pc`, one slice per
+    /// scope in declaration order, outermost scope (the function body) first;
+    /// `.rev()` gives innermost first. Flattened, this is [`Self::vars_in_scope`].
+    pub fn scopes_at(&self, f: FuncId, pc: u64) -> impl DoubleEndedIterator<Item = &[Var]> + '_ {
+        let r = &self.funcs[f.0 as usize].scopes;
+        self.scopes[r.start as usize..r.end as usize]
+            .iter()
+            .filter(move |s| s.lo <= pc && pc < s.hi)
+            .map(move |s| &self.vars[s.vars.start as usize..s.vars.end as usize])
+    }
+
     /// Variables at namespace scope with a location, in DIE order.
     pub fn globals(&self) -> &[Var] {
         &self.globals

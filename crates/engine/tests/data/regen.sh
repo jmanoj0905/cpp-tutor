@@ -21,4 +21,5 @@ for name in loops_returns heap_interior statics_globals ptr_literals; do
   record "$name" "tracer/equivalence/$name.cpp"
 done
 record dwarf_types "crates/engine/tests/data/dwarf_types.cpp"
+record fib "frontend/tests/fixtures/recursion/fib.cpp"
 ls -l "$here"
