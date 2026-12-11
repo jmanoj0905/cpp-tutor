@@ -1,6 +1,18 @@
 //! Call frames at a step: unwinding through the replayed stack, and each
 //! frame's variables at resolved addresses.
 //!
+//! # Usage
+//!
+//! ```ignore
+//! let syms = Symbols::load(&elf, bias)?;          // once per executable
+//! let sites = CallSites::build(&trace, &syms);    // once per trace: O(steps)
+//! let frames = frames_at(&trace, &model, &syms, &sites, step, &trace.seek(step));
+//! ```
+//!
+//! [`CallSites`] is a per-step side table (one `u32` per step) that makes the
+//! arm64 call-site recovery below O(1); build it once and reuse it for every
+//! `frames_at` call on that trace.
+//!
 //! # Unwinding
 //!
 //! Every frame is located with the executable's CFI (`.eh_frame`), read once
@@ -24,7 +36,8 @@
 //! On arm64 the return address lives only in `x30` until the prologue's
 //! `stp` (one instruction in a non-leaf, the whole function in a leaf), and
 //! the log does not carry `x30`. The call site is then recovered from the
-//! step history: the step just before this invocation's entry step, if it
+//! step history ([`CallSites`] finds the entry step in O(1)): the step just
+//! before this invocation's entry step, if it
 //! ran in the caller's frame (same FP, SP equal to our CFA, not a `ret`).
 //! A caller with no recorded steps (libc's `qsort` calling a user
 //! comparator) becomes a `???` frame, and the walk carries on up the FP
@@ -60,6 +73,7 @@ use gimli::{
 use object::{Architecture, Object, ObjectSection, ObjectSymbol, SymbolKind};
 use smallvec::SmallVec;
 use std::fmt;
+use tracelog::format::FLAG_RET;
 use tracelog::Arch;
 
 /// Hard cap on the frames of one step.
@@ -326,6 +340,12 @@ impl Symbols {
         }
     }
 
+    /// The `[lo, hi)` range of the CFI entry (FDE) covering `pc`: for user
+    /// code, its function.
+    pub fn cfi_range(&self, pc: u64) -> Option<(u64, u64)> {
+        self.fde_at(pc).map(|f| (f.lo, f.hi))
+    }
+
     fn fde_at(&self, pc: u64) -> Option<&Fde> {
         let i = self.fdes.partition_point(|f| f.lo <= pc).checked_sub(1)?;
         let f = &self.fdes[i];
@@ -397,12 +417,59 @@ fn read_u64(mem: &MemoryView, addr: u64) -> Option<u64> {
     (mem.read(addr, &mut b) != Access::Unmapped).then(|| u64::from_le_bytes(b))
 }
 
+/// Per-trace side table: for each raw step, the entry step of the function
+/// invocation it runs in, as far as the steps alone show it. Step `i` whose
+/// ip lies in a CFI range `[lo, hi)` has entry `i` if `ip == lo`, else step
+/// `i - 1`'s entry when step `i - 1` is in the same range, else none. This is
+/// exactly the walk back "while in `[lo, hi)`, until `ip == lo`", computed in
+/// one forward pass. It is only consulted while the return address is still
+/// register-only (arm64, before the prologue's `stp`, or a whole leaf), when
+/// every step back to the entry is in the function.
+pub struct CallSites {
+    /// `NONE` = no entry step.
+    entry: Vec<u32>,
+}
+
+impl CallSites {
+    const NONE: u32 = u32::MAX;
+
+    /// One pass over `trace`'s steps.
+    pub fn build(trace: &Trace, syms: &Symbols) -> CallSites {
+        let mut entry = Vec::with_capacity(trace.len());
+        let mut prev: Option<(u64, u64, u32)> = None; // (lo, hi, entry) of step i - 1
+        for i in 0..trace.len() {
+            let ip = trace.step(i).ip;
+            let e = match syms.fde_at(ip) {
+                Some(f) if ip == f.lo => i as u32,
+                Some(f) => match prev {
+                    Some((lo, hi, e)) if lo == f.lo && hi == f.hi => e,
+                    _ => Self::NONE,
+                },
+                None => Self::NONE,
+            };
+            prev = syms.fde_at(ip).map(|f| (f.lo, f.hi, e));
+            entry.push(e);
+        }
+        CallSites { entry }
+    }
+
+    /// The entry step of the invocation running at `step` (see the type docs).
+    pub fn entry(&self, step: usize) -> Option<usize> {
+        match *self.entry.get(step)? {
+            Self::NONE => None,
+            e => Some(e as usize),
+        }
+    }
+}
+
 /// The frames at raw step `step` (`< trace.len()`), outermost (`main`) first.
-/// `mem` is `trace.seek(step)`. See the module docs.
+/// `sites` is [`CallSites::build`] of the same `trace` and `syms`; `mem` is
+/// `trace.seek(step)`. See the module docs.
 pub fn frames_at<'a>(
     trace: &Trace,
     model: &'a DwarfModel,
     syms: &'a Symbols,
+    sites: &CallSites,
     step: usize,
     mem: &MemoryView,
 ) -> SmallVec<[Frame<'a>; 16]> {
@@ -557,9 +624,7 @@ pub fn frames_at<'a>(
             // arm64: the return address is still in x30.
             None => {
                 let site = match (cur.innermost, fde, caller_sp) {
-                    (true, Some(f), Some(cfa)) => {
-                        call_site(trace, step, f.lo, f.hi, caller_fp, cfa)
-                    }
+                    (true, Some(_), Some(cfa)) => call_site(trace, sites, step, caller_fp, cfa),
                     _ => None,
                 };
                 match site {
@@ -593,32 +658,18 @@ pub fn frames_at<'a>(
     out
 }
 
-/// The call site of the invocation running at `step` in `[lo, hi)`, from the
-/// history: the step just before this invocation's entry step, when it ran
+/// The call site of the invocation running at `step`, from the history: the
+/// step just before this invocation's entry step ([`CallSites`]), when it ran
 /// in the caller's frame (FP `caller_fp`, SP `cfa` as at an arm64 `bl`) and
 /// is not a `ret` (the previous invocation's last step, when an unrecorded
 /// caller calls the function again). Returns that step's (ip, line).
 fn call_site(
     trace: &Trace,
+    sites: &CallSites,
     step: usize,
-    lo: u64,
-    hi: u64,
     caller_fp: u64,
     cfa: u64,
 ) -> Option<(u64, i32)> {
-    // Before the return address is saved the function has made no calls,
-    // so every step back to its entry is in [lo, hi).
-    let mut j = step;
-    loop {
-        let s = trace.step(j);
-        if !(lo..hi).contains(&s.ip) {
-            return None;
-        }
-        if s.ip == lo {
-            break;
-        }
-        j = j.checked_sub(1)?;
-    }
-    let c = trace.step(j.checked_sub(1)?);
-    (c.fp == caller_fp && c.sp == cfa && c.flags & 2 == 0).then_some((c.ip, c.line))
+    let c = trace.step(sites.entry(step)?.checked_sub(1)?);
+    (c.fp == caller_fp && c.sp == cfa && c.flags & FLAG_RET == 0).then_some((c.ip, c.line))
 }

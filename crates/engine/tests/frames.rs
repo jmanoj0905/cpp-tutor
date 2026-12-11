@@ -3,7 +3,7 @@
 //! chain, and (with `CPP_TUTOR_DOCKER=1`) live recordings of deep recursion.
 
 use engine::dwarf::{seed_segments, DwarfModel, SeedImage};
-use engine::frames::{frames_at, Frame, Symbols};
+use engine::frames::{frames_at, CallSites, Frame, Symbols};
 use engine::{MemoryView, Segment, Trace};
 use flate2::read::GzDecoder;
 use std::io::Read;
@@ -64,8 +64,18 @@ impl Run {
         Trace::index_with_seed(&self.log, &self.seed.segments()).unwrap()
     }
 
-    fn frames<'a>(&'a self, t: &Trace, i: usize, mem: &MemoryView) -> Vec<Frame<'a>> {
-        frames_at(t, &self.m, &self.syms, i, mem).into_vec()
+    fn sites(&self, t: &Trace) -> CallSites {
+        CallSites::build(t, &self.syms)
+    }
+
+    fn frames<'a>(
+        &'a self,
+        t: &Trace,
+        sites: &CallSites,
+        i: usize,
+        mem: &MemoryView,
+    ) -> Vec<Frame<'a>> {
+        frames_at(t, &self.m, &self.syms, sites, i, mem).into_vec()
     }
 }
 
@@ -90,8 +100,9 @@ fn read_i32(mem: &MemoryView, addr: u64) -> i32 {
 /// Max frame count over every step of a run.
 fn max_depth(r: &Run) -> usize {
     let t = r.trace();
+    let sites = r.sites(&t);
     (0..t.len())
-        .map(|i| r.frames(&t, i, &t.seek(i)).len())
+        .map(|i| r.frames(&t, &sites, i, &t.seek(i)).len())
         .max()
         .unwrap()
 }
@@ -112,9 +123,10 @@ fn fixture_max_stack(rel: &str) -> usize {
 /// one pop at the top: prologue and epilogue steps keep the frame's id.
 fn assert_continuous(r: &Run) {
     let t = r.trace();
+    let sites = r.sites(&t);
     let mut prev: Option<Vec<String>> = None;
     for i in 0..t.len() {
-        let fs = r.frames(&t, i, &t.seek(i));
+        let fs = r.frames(&t, &sites, i, &t.seek(i));
         assert_eq!(fs[0].name, "main", "step {i}: {:?}", names(&fs));
         for (d, f) in fs.iter().enumerate() {
             assert_eq!(f.depth as usize, d);
@@ -134,6 +146,7 @@ fn assert_continuous(r: &Run) {
 fn sq_frame_has_param_x() {
     let r = Run::data("loops_returns");
     let t = r.trace();
+    let sites = r.sites(&t);
     let mut xs = Vec::new();
     let mut seen = 0;
     for i in 0..t.len() {
@@ -143,7 +156,7 @@ fn sq_frame_has_param_x() {
         }
         seen += 1;
         let mem = t.seek(i);
-        let fs = r.frames(&t, i, &mem);
+        let fs = r.frames(&t, &sites, i, &mem);
         assert_eq!(names(&fs), ["main", "sq(int)"], "step {i}");
         let (main, sq) = (&fs[0], &fs[1]);
         assert_eq!((main.depth, sq.depth), (0, 1));
@@ -170,15 +183,16 @@ fn locals_innermost_block_first() {
     // Today's order: the for-scope's `i` before main's own locals.
     let r = Run::data("loops_returns");
     let t = r.trace();
+    let sites = r.sites(&t);
     let i = (0..t.len())
         .find(|&i| {
             t.step(i).line == 6 && {
-                let fs = r.frames(&t, i, &t.seek(i));
+                let fs = r.frames(&t, &sites, i, &t.seek(i));
                 fs[0].vars.len() == 5
             }
         })
         .expect("a step inside the for scope");
-    let fs = r.frames(&t, i, &t.seek(i));
+    let fs = r.frames(&t, &sites, i, &t.seek(i));
     assert_eq!(var_names(&fs[0]), ["i", "s", "a", "b", "c"]);
 }
 
@@ -187,11 +201,12 @@ fn range_for_artificials_are_kept() {
     // Today's traces show `__for_range`/`__for_begin`/`__for_end` (and `this`).
     let r = Run::data("dwarf_types");
     let t = r.trace();
+    let sites = r.sites(&t);
     let found = (0..t.len()).any(|i| {
         if t.step(i).line != 14 {
             return false;
         }
-        let fs = r.frames(&t, i, &t.seek(i));
+        let fs = r.frames(&t, &sites, i, &t.seek(i));
         assert_eq!(fs.len(), 2, "step {i}: {:?}", names(&fs));
         assert_eq!(fs[1].name, "total(std::vector<int, std::allocator<int> >)");
         var_names(&fs[1]) == ["x", "__for_range", "__for_begin", "__for_end", "v", "t"]
@@ -205,10 +220,11 @@ fn statics_are_labelled_with_their_address() {
     // and `calls (static 0x4020028)` in tick(), after the frame's locals.
     let r = Run::data("statics_globals");
     let t = r.trace();
+    let sites = r.sites(&t);
     let i = (0..t.len())
         .find(|&i| t.step(i).line == 12)
         .expect("a step in tick");
-    let fs = r.frames(&t, i, &t.seek(i));
+    let fs = r.frames(&t, &sites, i, &t.seek(i));
     assert_eq!(names(&fs), ["main", "tick()"]);
     assert_eq!(var_names(&fs[0]), ["label (static 0x4020018)"]);
     assert_eq!(var_names(&fs[1]), ["calls (static 0x4020028)"]);
@@ -228,12 +244,13 @@ fn fib_frames_continuous_through_prologues() {
 fn fib_caller_frames_and_params() {
     let r = Run::data("fib");
     let t = r.trace();
+    let sites = r.sites(&t);
     // Every step inside fib: main called it from line 6, each inner fib from
     // line 3, and each frame's n is one less than its caller's (first call).
     let mut deepest = 0;
     for i in 0..t.len() {
         let mem = t.seek(i);
-        let fs = r.frames(&t, i, &mem);
+        let fs = r.frames(&t, &sites, i, &mem);
         deepest = deepest.max(fs.len());
         for (d, f) in fs.iter().enumerate().skip(1) {
             assert_eq!(f.name, "fib(int)", "step {i}");
@@ -263,6 +280,42 @@ fn fib_caller_frames_and_params() {
         deepest,
         fixture_max_stack("frontend/tests/fixtures/recursion/fib.json")
     );
+}
+
+/// The entry step by the original linear walk: back while in the CFI range
+/// of `step`'s ip, until `ip == lo`.
+fn entry_by_walk(t: &Trace, syms: &Symbols, step: usize) -> Option<usize> {
+    let (lo, hi) = syms.cfi_range(t.step(step).ip)?;
+    let mut j = step;
+    loop {
+        let ip = t.step(j).ip;
+        if !(lo..hi).contains(&ip) {
+            return None;
+        }
+        if ip == lo {
+            return Some(j);
+        }
+        j = j.checked_sub(1)?;
+    }
+}
+
+#[test]
+fn call_sites_table_matches_linear_walk() {
+    for name in ["fib", "loops_returns"] {
+        let r = Run::data(name);
+        let t = r.trace();
+        let sites = CallSites::build(&t, &r.syms);
+        let mut some = 0;
+        for i in 0..t.len() {
+            let want = entry_by_walk(&t, &r.syms, i);
+            assert_eq!(sites.entry(i), want, "{name} step {i}");
+            some += want.is_some() as usize;
+        }
+        assert!(
+            some > t.len() / 2,
+            "{name}: only {some} steps have an entry"
+        );
+    }
 }
 
 #[test]
@@ -305,7 +358,8 @@ fn corrupt_fp_stops() {
             bytes: &stack,
         }];
         let tt = Trace::index_with_seed(&log, &seg).unwrap();
-        let fs = frames_at(&tt, &r.m, &r.syms, 0, &tt.seek(0));
+        let sites = CallSites::build(&tt, &r.syms);
+        let fs = frames_at(&tt, &r.m, &r.syms, &sites, 0, &tt.seek(0));
         assert!(!fs.is_empty() && fs.len() <= 2, "{name}: {:?}", names(&fs));
         assert_eq!(fs.last().unwrap().name, "fib(int)", "{name}");
     }
