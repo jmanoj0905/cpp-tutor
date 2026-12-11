@@ -148,6 +148,21 @@ class ExactTest(unittest.TestCase):
         b = pointer_trace("0x6000")   # q points elsewhere
         self.assertIsNotNone(compare_traces.exact_diff(a, b))
 
+    def test_noise_paths_are_ignored(self):
+        """A leaf that differs between two runs of the SAME baseline (stack
+        garbage holding a per-run canary) is noise, not a regression."""
+        def with_garbage(v):
+            t = sample_trace()
+            t["trace"][1]["stack_to_render"][0]["encoded_locals"]["g"] = \
+                ["C_DATA", "0xFFF020", "size_t", v]
+            return t
+        base, base2, cand = with_garbage(11), with_garbage(22), with_garbage(33)
+        self.assertIsNotNone(compare_traces.exact_diff(base, cand))
+        self.assertIsNone(compare_traces.exact_diff(base, cand, noise=base2))
+        cand["trace"][2]["stdout"] = "changed"
+        d = compare_traces.exact_diff(base, cand, noise=base2)
+        self.assertIn("trace[2].stdout", d)
+
     def test_cli_exact_exits_nonzero_on_diff(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx, out = os.path.join(tmp, "fx"), os.path.join(tmp, "out")

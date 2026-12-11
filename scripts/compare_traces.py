@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compare tracer-corpus output against the committed fixture traces.
 
-Usage: compare_traces.py <fixtures-dir> <out-dir> [--strict | --exact]
+Usage: compare_traces.py <fixtures-dir> <out-dir>
+                         [--strict | --exact [--noise <baseline2-dir>]]
 
 For every fixture JSON with both "code" and "trace", reads
 <out-dir>/<group>__<name>.json (written by tracer-corpus.sh) and prints
@@ -12,6 +13,8 @@ Addresses are never compared.
 With --exact, a row is OK only when the two traces are identical after
 normalize() renames every address by first appearance (so aliasing still
 counts); a DIFF's note is the first differing path. Exit 1 on any DIFF.
+--noise names a second run of the baseline; paths where the two baseline
+runs differ (per-run random stack garbage) are not compared.
 """
 import json
 import os
@@ -187,39 +190,43 @@ def normalize(trace):
     return walk(trace)
 
 
-def _first_diff(a, b, path):
+def _diffs(a, b, path=""):
+    """Yield (path, message) for every difference, in walk order."""
     if type(a) is not type(b):
-        return f"{path}: {a!r} != {b!r}"
-    if isinstance(a, dict):
+        yield path, f"{a!r} != {b!r}"
+    elif isinstance(a, dict):
         for k in a:
-            if k not in b:
-                return f"{path}.{k}: only in old"
-            d = _first_diff(a[k], b[k], f"{path}.{k}")
-            if d:
-                return d
+            if k in b:
+                yield from _diffs(a[k], b[k], f"{path}.{k}")
+            else:
+                yield f"{path}.{k}", "only in old"
         for k in b:
             if k not in a:
-                return f"{path}.{k}: only in new"
-        return None
-    if isinstance(a, list):
+                yield f"{path}.{k}", "only in new"
+    elif isinstance(a, list):
         for i, (x, y) in enumerate(zip(a, b)):
-            d = _first_diff(x, y, f"{path}[{i}]")
-            if d:
-                return d
+            yield from _diffs(x, y, f"{path}[{i}]")
         if len(a) != len(b):
-            return f"{path}: length {len(a)} != {len(b)}"
-        return None
-    return None if a == b else f"{path}: {a!r} != {b!r}"
+            yield path, f"length {len(a)} != {len(b)}"
+    elif a != b:
+        yield path, f"{a!r} != {b!r}"
 
 
-def exact_diff(old, new):
+def exact_diff(old, new, noise=None):
     """None when the traces match after address normalisation, else
-    '<path>: <old> != <new>' for the first difference."""
-    d = _first_diff(normalize(old), normalize(new), "")
-    return d.lstrip(".") if d else None
+    '<path>: <old> != <new>' for the first difference. `noise` is a second
+    run of the same baseline: paths where it differs from `old` (stack
+    garbage that holds per-run random words) are not compared."""
+    n_old = normalize(old)
+    skip = ({p for p, _ in _diffs(n_old, normalize(noise))}
+            if noise is not None else set())
+    for p, msg in _diffs(n_old, normalize(new)):
+        if p not in skip:
+            return f"{p.lstrip('.')}: {msg}"
+    return None
 
 
-def compare_exact(fixtures_dir: str, out_dir: str) -> list:
+def compare_exact(fixtures_dir: str, out_dir: str, noise_dir=None) -> list:
     rows = []
     for key, old in sorted(_fixtures(fixtures_dir)):
         n_old = len(old.get("trace", []))
@@ -229,7 +236,8 @@ def compare_exact(fixtures_dir: str, out_dir: str) -> list:
                             [_classify_err(os.path.join(out_dir,
                                                         key + ".err"))]))
             continue
-        d = exact_diff(old, new)
+        noise = _load_new(noise_dir, key) if noise_dir else None
+        d = exact_diff(old, new, noise)
         rows.append(Row("DIFF" if d else "OK", key, n_old,
                         len(new.get("trace", [])), [d[:300]] if d else []))
     return rows
@@ -238,11 +246,18 @@ def compare_exact(fixtures_dir: str, out_dir: str) -> list:
 def main(argv) -> int:
     strict = "--strict" in argv
     exact = "--exact" in argv
+    noise_dir = None
+    if "--noise" in argv:
+        i = argv.index("--noise")
+        noise_dir = argv[i + 1]
+        argv = argv[:i] + argv[i + 2:]
+        exact = True
     args = [a for a in argv if a not in ("--strict", "--exact")]
     if len(args) != 2:
         print(__doc__, file=sys.stderr)
         return 2
-    rows = (compare_exact if exact else compare)(args[0], args[1])
+    rows = (compare_exact(args[0], args[1], noise_dir) if exact
+            else compare(args[0], args[1]))
     counts = {"OK": 0, "DIFF": 0, "FAIL": 0}
     for r in rows:
         print(r)
