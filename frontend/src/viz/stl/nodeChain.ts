@@ -175,8 +175,8 @@ function relabelEntry(entry: NormalizedCell): NormalizedCell {
  *  libstdc++ >= 5's `_M_storage` (an __aligned_membuf the tracer retypes as T). */
 const LIST_PAYLOAD_NAMES = ["_M_data", "_M_storage"];
 const FORWARD_LIST_PAYLOAD_NAMES = ["_M_value", "_M_storage", "_M_data"];
-const TREE_PAYLOAD_NAMES = ["_M_value_field"];
-const HASH_PAYLOAD_NAMES = ["_M_v", "_M_value", "_M_value_field"];
+const TREE_PAYLOAD_NAMES = ["_M_value_field", "_M_storage"];
+const HASH_PAYLOAD_NAMES = ["_M_v", "_M_value", "_M_value_field", "_M_storage"];
 
 function realNodeContainer(
   cell: NormalizedCell,

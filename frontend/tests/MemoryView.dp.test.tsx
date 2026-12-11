@@ -8,6 +8,7 @@ import type { ExecPoint, Trace } from "../src/types/trace";
 import { MemoryView } from "../src/viz/MemoryView";
 import { detectDpTables, collectTables } from "../src/viz/dp/detect";
 import { memoryAt } from "../src/viz/memoryModel";
+import { lastStepWhere, stepWhere } from "./shapeHelpers";
 
 const renderAt = (t: Trace, step: number) =>
   render(
@@ -211,10 +212,16 @@ describe("MemoryView DP — manual promote", () => {
   // the promotion mechanism structurally cannot reach.
   it("solve's own per-invocation memo alias has an unstable id, but is never a key in the tracked-table map", () => {
     const t = climbTopdown as Trace;
-    const shallowStep = 4; // stack_to_render depth 2 (main -> solve)
-    const deepStep = 91; // stack_to_render depth 3 (main -> solve -> solve),
-    // reached only after dozens of pushes/pops of solve's frame since step 4
-    // — genuinely different invocations, not the same one revisited.
+    const withMemo = (p: ExecPoint, i: number) =>
+      !!(p.stack_to_render[i] as any)?.encoded_locals?.memo;
+    // first step at depth 2 (main -> solve) with solve's memo in scope
+    const shallowStep = stepWhere(t.trace, (p) => p.stack_to_render.length === 2 && withMemo(p, 1));
+    // last step at depth 3 (main -> solve -> solve): reached only after
+    // dozens of pushes/pops of solve's frame since shallowStep — genuinely
+    // different invocations, not the same one revisited.
+    const deepStep = lastStepWhere(t.trace, (p) =>
+      p.stack_to_render.length === 3 && withMemo(p, 1) && withMemo(p, 2));
+    expect(deepStep - shallowStep).toBeGreaterThan(20);
     expect(t.trace[shallowStep].stack_to_render.length).toBe(2);
     expect(t.trace[deepStep].stack_to_render.length).toBe(3);
 
@@ -236,8 +243,11 @@ describe("MemoryView DP — manual promote", () => {
     expect(deepSolveMemoOuter).toBeDefined();
     expect(deepSolveMemoInner).toBeDefined();
 
-    // Pin the instability: three different invocations, three different ids.
-    expect(shallowSolveMemo!.id).not.toBe(deepSolveMemoOuter!.id);
+    // Pin the instability: a different call depth is a different id. (The
+    // depth-1 solve is main's single top-level call at both steps, so its id
+    // is the same at both; the GCC 4.8 tracer gave its `call` step a
+    // pre-prologue frame_id, which made that look like a third id.)
+    expect(shallowSolveMemo!.id).toBe(deepSolveMemoOuter!.id);
     expect(deepSolveMemoOuter!.id).not.toBe(deepSolveMemoInner!.id);
     expect(shallowSolveMemo!.id).not.toBe(deepSolveMemoInner!.id);
 

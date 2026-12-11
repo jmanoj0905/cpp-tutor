@@ -61,17 +61,26 @@ export function collectKeyedWrites(
   // materialization (prevVal undefined) and the later assignment as the one
   // real write.
   const lastValue = new Map<string, string>();
+  // Map cells observed at an earlier step. Under C++17 (P0145) the right-hand
+  // side of `memo[n] = expr;` is sequenced BEFORE `operator[]` inserts the
+  // key, so the key appears already holding its final value: insertion IS the
+  // write. A key only "materializes" (not a write) when it is present the
+  // first time its map is seen — an initializer list, a global filled before
+  // main, a by-reference alias showing up in a new frame.
+  const seenCells = new Set<string>();
 
   trace.forEach((point, step) => {
     for (const cell of mapCells(memoryAt(point))) {
       const now = projectPairs(cell);
+      const wasSeen = seenCells.has(cell.id);
+      seenCells.add(cell.id);
 
       const written: string[] = [];
       for (const [key, value] of now) {
         const compositeId = `${cell.id}::${key}`;
         const prevVal = lastValue.get(compositeId);
         lastValue.set(compositeId, value);
-        if (prevVal === undefined) continue; // key materializing, not a write
+        if (prevVal === undefined && !wasSeen) continue; // materializing, not a write
         if (prevVal === value) continue;
         written.push(key);
       }
