@@ -1,4 +1,5 @@
 import { lastLiveStep } from "./shapeHelpers";
+import structuredBindings from "./fixtures/cpp17/structured-bindings.json";
 import { describe, expect, it } from "vitest";
 import { collectionDepth, decodeMemoryValue, normalizeMemory, gridShape, findCellById, dimmedLinkSources } from "../src/viz/memoryModel";
 import type { ExecPoint } from "../src/types/trace";
@@ -523,4 +524,30 @@ it("returns empty memory for a compile-error-shaped point with no state", () => 
   expect(mem.frames).toEqual([]);
   expect(mem.heap).toEqual([]);
   expect(mem.links).toEqual([]);
+});
+
+// GCC 13 emits `auto [a, b] = pair;` as a hidden "<anon_var>" local holding
+// the pair plus one reference-like pointer per binding name.
+describe("C++17 structured bindings", () => {
+  const steps = (structuredBindings as any).trace as ExecPoint[];
+  const step = lastLiveStep(steps, "s", 6); // before main's closing brace
+  const memory = normalizeMemory(step);
+  const cells = memory.frames[0].cells;
+  const hidden = cells.find((c) => c.name === "[a, b]");
+
+  it("names the hidden object after its bindings, in declaration order", () => {
+    expect(hidden).toBeDefined();
+    expect(cells.some((c) => c.name === "<anon_var>")).toBe(false);
+  });
+
+  it("renders each binding as a reference into the hidden object's members", () => {
+    const first = findCellById(hidden ? [hidden] : [], memory.links.find((l) => l.fromName === "a")?.toId ?? "");
+    const second = findCellById(hidden ? [hidden] : [], memory.links.find((l) => l.fromName === "b")?.toId ?? "");
+    expect(cells.find((c) => c.name === "a")?.kind).toBe("reference");
+    expect(cells.find((c) => c.name === "b")?.kind).toBe("reference");
+    expect(first?.name).toBe("first");
+    expect(first?.displayValue).toBe("4");
+    expect(second?.name).toBe("second");
+    expect(second?.displayValue).toBe("5");
+  });
 });

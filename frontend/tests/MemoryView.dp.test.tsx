@@ -252,8 +252,11 @@ describe("MemoryView DP — manual promote", () => {
     expect(shallowSolveMemo!.id).not.toBe(deepSolveMemoInner!.id);
 
     // solve's own local is a bare reference/scalar, not an array-like cell —
-    // this is WHY it can never be tracked, not just an incidental fact.
-    expect(shallowSolveMemo!.kind).toBe("scalar");
+    // this is WHY it can never be tracked, not just an incidental fact. (The
+    // GCC 13 tracer shows it as the reference it is from the first step; the
+    // GCC 4.8 one first reported it unallocated, i.e. a scalar.)
+    expect(["scalar", "reference"]).toContain(shallowSolveMemo!.kind);
+    expect(shallowSolveMemo!.children ?? []).toHaveLength(0);
 
     // The actual gate: none of the unstable ids are keys in the tracked-
     // table map, so no promotable cell ever carries one of them.

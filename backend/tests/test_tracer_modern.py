@@ -278,3 +278,24 @@ def test_string_keyed_map_payload(node_trace):
     assert nodes[0][2].startswith("pair<"), nodes[0][2]
     assert 97 in _scalars(pair["first"])  # 'a'
     assert pair["second"][3] == 1
+
+
+# --- Task 14: formal parameters are marked on each frame --------------------
+
+@pytest.mark.docker
+def test_frames_list_their_formal_parameters():
+    # GCC 13 puts function-scope locals (and, one step into the body, a loop's
+    # block locals) in scope from the first step, so ordered_varnames alone
+    # can't say which names are parameters; call-tree labels need exactly them.
+    code = ("int f(int a, int c) {\n  int b = a + c;\n"
+            "  for (int i = 0; i < 1; i++) b++;\n  return b;\n}\n"
+            "int main() {\n  int r = f(2, 3);\n  return r;\n}\n")
+    r = run_trace(code, "cpp", image=IMAGE)
+    assert isinstance(r, Trace), r
+    f_frames = [fr for p in r.trace for fr in p.stack_to_render
+                if fr["func_name"].startswith("f(")]
+    main_frames = [fr for p in r.trace for fr in p.stack_to_render
+                   if fr["func_name"] == "main"]
+    assert f_frames and main_frames
+    assert all(sorted(fr.get("param_names", [None])) == ["a", "c"] for fr in f_frames)
+    assert all(fr.get("param_names") == [] for fr in main_frames)

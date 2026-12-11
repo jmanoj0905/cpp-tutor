@@ -3,7 +3,7 @@
 # never hand-edited; rerun this after any tracer change instead.
 #
 # Usage: scripts/regen-fixtures.sh [group]
-#   group: dp | graph | recursion | shapes | stl | ub | root
+#   group: cpp17 | dp | graph | recursion | shapes | stl | ub | root
 #   (no group: all of them)
 #
 # Requires the backend on :8000 (cd backend && .venv/bin/uvicorn app.api:app
@@ -14,7 +14,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 fixtures="$root/frontend/tests/fixtures"
 want="${1:-all}"
 
-for group in dp graph recursion shapes stl ub; do
+for group in cpp17 dp graph recursion shapes stl ub; do
   if [ "$want" = all ] || [ "$want" = "$group" ]; then
     echo "== $group"
     "$fixtures/$group/generate.sh"

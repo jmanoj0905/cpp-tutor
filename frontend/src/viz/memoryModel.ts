@@ -392,7 +392,7 @@ export function normalizeMemory(point: ExecPoint): NormalizedMemory {
   const globals = resolveReferences(globalsWithContainers, finalAddressMap);
   const frames = framesWithContainers.map((frame) => ({
     ...frame,
-    cells: resolveReferences(frame.cells, finalAddressMap),
+    cells: nameStructuredBindings(resolveReferences(frame.cells, finalAddressMap)),
   }));
   const heap = resolveReferences(visibleHeap, finalAddressMap);
 
@@ -405,6 +405,40 @@ export function normalizeMemory(point: ExecPoint): NormalizedMemory {
 
   return { globals, frames, heap, links };
 }
+
+/** C++17 `auto [a, b] = expr;`: GCC 13 emits the hidden object as a local
+ *  named "<anon_var>" and each binding name as a reference into one of its
+ *  members. Rename the hidden object after its bindings ("[a, b]"), ordered
+ *  by the address each binds to — member order is binding order — and point
+ *  each binding at the deepest member at its address (the first member
+ *  shares the object's own address, which address resolution maps to the
+ *  object). The hidden cell's id is unchanged, so id-keyed passes are
+ *  unaffected. Until the bindings point anywhere (before the declaration
+ *  runs) the name stays "<anon_var>". */
+function nameStructuredBindings(cells: NormalizedCell[]): NormalizedCell[] {
+  let out = cells;
+  for (const hidden of cells.filter((c) => c.name === "<anon_var>")) {
+    const inside = flattenCells([hidden]);
+    const insideIds = new Set(inside.map((c) => c.id));
+    const bindings = out
+      .filter((b) => b.kind === "reference" && b.targetId && insideIds.has(b.targetId))
+      .sort((x, y) => parseAddrHex(x.targetAddress) - parseAddrHex(y.targetAddress));
+    if (bindings.length === 0) continue;
+    const deepestAt = (addr?: string) =>
+      inside.filter((c) => c.address && parseAddrHex(c.address) === parseAddrHex(addr)).at(-1);
+    const renamed = `[${bindings.map((b) => b.name).join(", ")}]`;
+    out = out.map((c) => {
+      if (c === hidden) return { ...c, name: renamed };
+      if (!bindings.includes(c)) return c;
+      const member = deepestAt(c.targetAddress);
+      return member ? { ...c, targetId: member.id } : c;
+    });
+  }
+  return out;
+}
+
+const parseAddrHex = (addr?: string | null): number =>
+  addr ? Number.parseInt(addr, 16) : Number.NaN;
 
 function normalizeGlobals(point: ExecPoint): NormalizedCell[] {
   const globals = point.globals ?? {};

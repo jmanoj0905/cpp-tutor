@@ -80,6 +80,13 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #        every member at its base address — needed for libstdc++'s SSO
 #        std::string (_M_local_buf lives in an anonymous union) and for C
 #        unions.
+#
+# 0008-param-names: mark each frame's formal parameters. Valgrind's DWARF
+#        reader treated DW_TAG_formal_parameter and DW_TAG_variable alike, so
+#        the trace couldn't tell a parameter from a function-scope local; GCC
+#        13 puts both in scope from a function's first step. The flag rides
+#        DiVariable -> StackBlock, and each frame gains a "param_names" list
+#        that the call tree labels from.
 COPY patches/ /tmp/patches/
 RUN set -e; for p in /tmp/patches/*.patch; do \
       echo "applying $p"; patch -p1 --fuzz=0 -d /opt/tracer/valgrind < "$p"; \

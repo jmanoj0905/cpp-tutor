@@ -48,6 +48,12 @@
 // paramNames from ordered_varnames at its call/entry point (before any
 // later-scoped local exists) and every refresh formats only those names, in
 // that snapshot order, from however the live frame's locals look now.
+//
+// Sixth, GCC 13 traces: the snapshot is taken from the frame's `param_names`
+// when the tracer provides them (0008-param-names.patch), because GCC 13
+// puts function-scope locals in scope from a frame's very first step. The
+// tracer also rewrites the `call` point's frame to the callee (GCC 13
+// reported a mirror of the caller there), so no workaround is needed here.
 import type { ExecPoint } from "../types/trace";
 import { isCompilerInternal } from "./memoryModel";
 
@@ -84,6 +90,8 @@ export interface FrameIdentity {
 
 interface OptFrame extends FrameIdentity {
   ordered_varnames?: string[];
+  /** Formal parameters (GCC 13 tracer, 0008-param-names.patch). */
+  param_names?: string[];
   encoded_locals?: Record<string, unknown>;
   is_zombie?: boolean;
 }
@@ -165,7 +173,11 @@ export function buildCallTree(trace: ExecPoint[]): CallTree {
       // "Fifth subtlety" below) — later-scoped locals (e.g. a loop variable
       // that comes into scope while this frame is still top-of-stack) must
       // never enter the label, so refreshes only ever format these names.
-      const paramNames = (f.ordered_varnames ?? []).filter((n) => !isCompilerInternal(n));
+      // The GCC 13 tracer marks formal parameters outright; it also puts
+      // function-scope locals (main's `int r`) and, one step into the body, a
+      // loop's block locals in scope from the first step, so the entry
+      // snapshot alone would leak them. Older traces fall back to it.
+      const paramNames = (f.param_names ?? f.ordered_varnames ?? []).filter((n) => !isCompilerInternal(n));
       const args = argsOf(f, paramNames);
       const node: CallTreeNode = {
         id: nodes.length,
