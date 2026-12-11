@@ -332,3 +332,55 @@ describe("collectNodePayloads — placeholder fallback and rebasing", () => {
     expect(result![0].children![1].displayValue).toBe("9");
   });
 });
+
+// An unconstructed map/set (a local before its declaration runs) carries stale
+// stack bytes that GCC 13 leaves defined, so _M_node_count can read as e.g.
+// 82129024. The placeholder fallback sized itself from that and allocated tens
+// of millions of "?" cells — the test worker ran out of memory.
+describe("placeholder fallback on a garbage size", () => {
+  it("renders an implausible count as unknown instead of materialising it", () => {
+    const point: ExecPoint = {
+      line: 1, event: "step_line", func_name: "main", stdout: "",
+      ordered_globals: [], globals: {}, heap: {},
+      stack_to_render: [{
+        unique_hash: "main_0x1", frame_id: "0x1", func_name: "main",
+        ordered_varnames: ["m"],
+        encoded_locals: {
+          m: ["C_STRUCT", "0x10", "map<int, int, std::less<int>, std::allocator<std::pair<int const, int> > >",
+            ["_M_t", ["C_STRUCT", "0x10", "_Rb_tree",
+              ["_M_header", ["C_STRUCT", "0x18", "_Rb_tree_node_base",
+                ["_M_parent", ["C_DATA", "0x20", "pointer", "0x7FFF12345678"]]]],
+              ["_M_node_count", ["C_DATA", "0x40", "size_t", 82129024]]]]],
+        },
+      }] as any,
+    };
+    const m = normalizeMemory(point).frames[0].cells.find((c) => c.name === "m")!;
+    expect(m.displayValue).toBe("map<int,int> · ?");
+    expect(m.children ?? []).toHaveLength(0);
+  });
+});
+
+describe("std::list placeholder size (libstdc++ >= 5)", () => {
+  it("takes the size from the sentinel's _M_size when the node walk is incomplete", () => {
+    const point: ExecPoint = {
+      line: 1, event: "step_line", func_name: "main", stdout: "",
+      ordered_globals: [], globals: {}, heap: {}, // nodes missing from the snapshot
+      stack_to_render: [{
+        unique_hash: "main_0x1", frame_id: "0x1", func_name: "main",
+        ordered_varnames: ["l"],
+        encoded_locals: {
+          l: ["C_STRUCT", "0x10", "list<int, std::allocator<int> >",
+            ["_M_impl", ["C_STRUCT", "0x10", "_List_impl",
+              ["_M_node", ["C_STRUCT", "0x10", "_List_node_header",
+                ["<anon_field>", ["C_STRUCT", "0x10", "_List_node_base",
+                  ["_M_next", ["C_DATA", "0x10", "pointer", "0x4E53080"]],
+                  ["_M_prev", ["C_DATA", "0x18", "pointer", "0x4E530E0"]]]],
+                ["_M_size", ["C_DATA", "0x20", "size_t", 2]]]]]]],
+        },
+      }] as any,
+    };
+    const l = normalizeMemory(point).frames[0].cells.find((c) => c.name === "l")!;
+    expect(l.displayValue).toBe("list<int> · 2");
+    expect(l.placeholders).toBe(true);
+  });
+});
