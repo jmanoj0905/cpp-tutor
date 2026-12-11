@@ -118,8 +118,8 @@ function walkChainNodes(
 
 /**
  * Find a node's payload member by an accepted-names list (tracer/ABI varies:
- * `_M_data` for list on this GCC 4.8-era toolchain, `_M_value` expected for
- * forward_list, `_M_value_field` expected for tree nodes, etc). Returns the
+ * libstdc++ 13 keeps every node's value in `_M_storage`; GCC 4.8 traces used
+ * `_M_data` for list and `_M_value_field` for tree nodes). Returns the
  * first match, or undefined when no accepted name is present (old tracer /
  * payload-less snapshot) — callers must fall back to placeholders.
  */

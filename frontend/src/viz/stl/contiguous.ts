@@ -341,11 +341,12 @@ export const arrayDecoder: ContainerDecoder = {
 /**
  * std::string / std::basic_string<char> — SSO-aware and COW-aware.
  *
- * libstdc++ layouts observed in practice:
- *   • COW (old): _M_p points into the middle of a heap allocation
- *     (header precedes the char data in the same C_ARRAY buffer).
- *   • SSO (new): _M_p points into the struct's own _M_local_buf member
- *     (no heap involvement for short strings).
+ * libstdc++ layouts:
+ *   • SSO (libstdc++ >= 5, the current tracer): _M_p points into the struct's
+ *     own _M_local_buf member for short strings (no heap involvement), or to
+ *     a heap buffer for long ones.
+ *   • COW (GCC 4.8 traces, still decoded): _M_p points into the middle of a
+ *     heap allocation (header precedes the char data in the same buffer).
  *
  * Strategy: find the heap buffer whose children include the _M_p address,
  * then collect chars from that offset until the null terminator.

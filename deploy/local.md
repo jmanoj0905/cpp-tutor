@@ -40,7 +40,7 @@ docker build -t cpp-tutor-tracer:dev tracer/
 docker rm -f cpp-tutor-tracer-warm     # required: the warm container still serves the old image
 ```
 
-Rebuild after editing `tracer/Dockerfile`, any `tracer/*.patch`, or the
+Rebuild after editing `tracer/Dockerfile`, any `tracer/patches/*.patch`, or the
 `opt-cpp-backend` submodule.
 
 ## Tests

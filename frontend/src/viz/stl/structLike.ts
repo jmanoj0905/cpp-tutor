@@ -173,8 +173,10 @@ function firstPointerAddr(cell: NormalizedCell): string | undefined {
  *   _M_ptr       → raw pointer to the managed object (the pointee)
  *   _M_refcount  → _Sp_counted_base carrying _M_use_count
  *
- * NOTE: The Valgrind 3.11.0 tracer crashes (DWARF assertion) for any program that
- * uses std::shared_ptr, so this decoder is exercised via synthetic test data.
+ * Covered by the real stl/sharedptr fixture (the Valgrind 3.11 tracer crashed
+ * on any shared_ptr program) and by synthetic data. With make_shared the
+ * control block is printed through _M_ptr's int*, so _M_use_count isn't
+ * recoverable and the note falls back to "shared_ptr".
  */
 export const sharedPtrDecoder: ContainerDecoder = {
   // Anchored: the base class __shared_ptr<T, _Lp> also contains "shared_ptr<",
@@ -229,7 +231,7 @@ export const uniquePtrDecoder: ContainerDecoder = {
  * std::weak_ptr<T> — same libstdc++ layout as shared_ptr (_M_ptr + _M_refcount).
  * Does not own the object; use_count is intentionally omitted from the note.
  *
- * NOTE: Like shared_ptr, exercised via synthetic test data (tracer crash).
+ * Covered by the real stl/sharedptr fixture and by synthetic data.
  */
 export const weakPtrDecoder: ContainerDecoder = {
   match: (type) => /^(?:std::)?weak_ptr\s*</.test(type),
