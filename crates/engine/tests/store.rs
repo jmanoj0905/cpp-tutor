@@ -75,6 +75,12 @@ impl Naive {
                         },
                     );
                 }
+                // a shared dirty line never re-maps bytes of a freed block
+                for x in self.allocs.iter().filter(|x| !x.live) {
+                    for b in x.base.max(l.line_addr)..(x.base + x.size).min(l.line_addr + 64) {
+                        self.bytes.get_mut(&b).unwrap().mapped = false;
+                    }
+                }
             }
             Op::Alloc(a, n, kind) => {
                 self.allocs
@@ -411,4 +417,54 @@ fn seed_bytes_read_defined_until_overwritten() {
     assert_eq!(t.seek(0).read(g + 16, &mut one), Access::Ok);
     assert_eq!(one[0], 16);
     assert_eq!(CHECKPOINT_EVERY, 64);
+}
+
+#[test]
+fn freed_bytes_stay_unmapped_under_shared_dirty_lines() {
+    // A = [HEAP, HEAP+16) and B = [HEAP+16, HEAP+32) share one 64-byte line.
+    let (a, b) = (HEAP, HEAP + 16);
+    let line = |fill_b: u8| {
+        let mut data = [0u8; 64];
+        let mut vbits = [0u8; 64]; // A's bytes: zero data, zero validity
+        data[16..32].fill(fill_b);
+        vbits[16..32].fill(0xff);
+        DirtyLine {
+            line_addr: HEAP,
+            data,
+            vbits,
+        }
+    };
+    let mut w = writer();
+    w.alloc(a, 16, 0).unwrap();
+    w.alloc(b, 16, 0).unwrap();
+    w.step(&step(0, vec![])).unwrap();
+    w.free(a, 0).unwrap();
+    w.step(&step(1, vec![])).unwrap();
+    w.step(&step(2, vec![line(7)])).unwrap(); // writing B dirties A's line later
+    w.free(b, 0).unwrap();
+    w.alloc(HEAP + 32, 16, 0).unwrap();
+    w.step(&step(3, vec![line(9)])).unwrap(); // same step: free, then the line
+    w.end(0).unwrap();
+    let log = w.into_inner();
+    let t = Trace::index(&log).unwrap();
+    let mut buf = [0u8; 16];
+    for i in [2, 3] {
+        let v = t.seek(i);
+        assert_eq!(v.read(a, &mut buf), Access::Unmapped, "A at step {i}");
+        assert_eq!(v.vbits(a, 16), Init::Undefined);
+    }
+    let v2 = t.seek(2);
+    assert_eq!(v2.read(b, &mut buf), Access::Ok);
+    assert_eq!(buf, [7; 16]);
+    let v3 = t.seek(3);
+    assert_eq!(
+        v3.read(b, &mut buf),
+        Access::Unmapped,
+        "B freed in the same step"
+    );
+    assert_eq!(
+        v3.read(HEAP + 32, &mut buf),
+        Access::Uninit,
+        "live block keeps its line bytes"
+    );
 }

@@ -202,8 +202,40 @@ impl<'b> Mem<'b> {
 
     /// One dirty line from the log: address, 64 data bytes, 64 V-bit bytes.
     #[inline]
+    ///
+    /// Lines are 64 bytes but heap blocks are 16-byte aligned, so a line
+    /// written for one block can cover a freed neighbour (emitted as zero
+    /// data, zero validity). Those bytes stay unmapped: freed memory reads
+    /// `Unmapped` whatever later shares its line.
     pub(crate) fn write_line(&mut self, addr: u64, data: &[u8], vbits: &[u8]) {
         self.write(addr, data, Some(vbits), 0);
+        let hi = addr.saturating_add(data.len() as u64);
+        // Ends are sorted like bases (no overlap): walk back until a block
+        // ends at or below the line. No allocation.
+        let allocs = &self.allocs;
+        for (_, a) in allocs.range(..hi).rev() {
+            if a.base.saturating_add(a.size) <= addr {
+                break;
+            }
+            if a.live || a.size == 0 {
+                continue;
+            }
+            let (lo, end) = (a.base.max(addr), a.base.saturating_add(a.size).min(hi));
+            let mut cur = lo;
+            while cur < end {
+                let pn = cur >> PAGE_SHIFT;
+                let pstart = pn << PAGE_SHIFT;
+                let pend = pstart.saturating_add(PAGE_SIZE as u64).min(end);
+                // write() just put this page in the overlay
+                let i = find(&self.over, pn).expect("page written above");
+                Arc::make_mut(&mut self.over[i].1).set_mapped(
+                    (cur - pstart) as usize,
+                    (pend - pstart) as usize,
+                    false,
+                );
+                cur = pend;
+            }
+        }
     }
 
     /// Seed bytes: fully defined.
