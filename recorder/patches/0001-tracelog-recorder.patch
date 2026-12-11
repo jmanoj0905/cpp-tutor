@@ -1,0 +1,925 @@
+diff --git a/coregrind/m_threadstate.c b/coregrind/m_threadstate.c
+index 9b303bd..0300601 100644
+--- a/coregrind/m_threadstate.c
++++ b/coregrind/m_threadstate.c
+@@ -117,6 +117,19 @@ ThreadId VG_(get_running_tid)(void)
+    return VG_(running_tid);
+ }
+ 
++// cpp-tutor recorder: see pub_tool_threadstate.h.
++Int VG_(get_exit_status_for_tool)(void)
++{
++   ThreadId tid;
++   for (tid = 1; tid < VG_N_THREADS; tid++)
++      if (VG_(threads)[tid].os_state.fatalsig != 0)
++         return 128 + VG_(threads)[tid].os_state.fatalsig;
++   for (tid = 1; tid < VG_N_THREADS; tid++)
++      if (VG_(threads)[tid].os_state.exitcode != 0)
++         return (Int)VG_(threads)[tid].os_state.exitcode;
++   return 0;
++}
++
+ Bool VG_(is_running_thread)(ThreadId tid)
+ {
+    ThreadState *tst = VG_(get_ThreadState)(tid);
+diff --git a/include/pub_tool_threadstate.h b/include/pub_tool_threadstate.h
+index 437e488..b0e9d96 100644
+--- a/include/pub_tool_threadstate.h
++++ b/include/pub_tool_threadstate.h
+@@ -42,6 +42,11 @@ extern UInt VG_N_THREADS;
+ /* Get the TID of the thread which currently has the CPU. */
+ extern ThreadId VG_(get_running_tid) ( void );
+ 
++/* cpp-tutor recorder: how the client is ending, for a tool's fini (which
++   the core always calls with exitcode 0): 128 + the fatal signal if a
++   thread was killed by one, else the exit_group/exit status, else 0. */
++extern Int VG_(get_exit_status_for_tool) ( void );
++
+ #endif   // __PUB_TOOL_THREADSTATE_H
+ 
+ /*--------------------------------------------------------------------*/
+diff --git a/memcheck/Makefile.am b/memcheck/Makefile.am
+index 4a9512d..3208aca 100644
+--- a/memcheck/Makefile.am
++++ b/memcheck/Makefile.am
+@@ -27,7 +27,8 @@ MEMCHECK_SOURCES_COMMON = \
+ 	mc_main.c mc_main_asm.c \
+ 	mc_translate.c \
+ 	mc_machine.c \
+-	mc_errors.c
++	mc_errors.c \
++	mc_recorder.c
+ 
+ memcheck_@VGCONF_ARCH_PRI@_@VGCONF_OS@_SOURCES      = \
+ 	$(MEMCHECK_SOURCES_COMMON)
+diff --git a/memcheck/mc_errors.c b/memcheck/mc_errors.c
+index fecf87f..2576ad5 100644
+--- a/memcheck/mc_errors.c
++++ b/memcheck/mc_errors.c
+@@ -459,11 +459,96 @@ void MC_(pp_LossRecord)(UInt n_this_record, UInt n_total_records,
+    pp_LossRecord (n_this_record, n_total_records, l, /* xml */ False);
+ }
+ 
++/* cpp-tutor recorder: log the errors the old tracer reported, with the
++   message text it used (minus its "ERROR: " prefix) and the faulting
++   address.  Kind codes are FORMAT.md's: 0 other, 1 invalid read,
++   2 invalid write, 3 invalid free, 4 uninitialised value use,
++   5 mismatched free, 6 overlap. */
++static void rec_log_error ( const Error* err, const MC_Error* extra )
++{
++   HChar msg[512];
++   UInt  kind = 0;
++   SizeT szB  = 0;
++   Addr  a    = 0;
++   if (!MC_(rec_enabled)) return;
++   switch (VG_(get_error_kind)(err)) {
++      case Err_Value:
++         kind = 4; szB = extra->Err.Value.szB;
++         VG_(snprintf)(msg, sizeof msg,
++                       "Use of uninitialised value of size %lu", szB);
++         break;
++      case Err_Cond:
++         kind = 4;
++         VG_(snprintf)(msg, sizeof msg, "Conditional jump or move depends"
++                       " on uninitialised value(s)");
++         break;
++      case Err_RegParam:
++         kind = 4;
++         VG_(snprintf)(msg, sizeof msg,
++                       "Syscall param %s contains uninitialised byte(s)",
++                       VG_(get_error_string)(err));
++         break;
++      case Err_MemParam:
++         kind = extra->Err.MemParam.isAddrErr ? 0 : 4;
++         a = VG_(get_error_address)(err);
++         VG_(snprintf)(msg, sizeof msg,
++                       "Syscall param %s points to %s byte(s)",
++                       VG_(get_error_string)(err),
++                       extra->Err.MemParam.isAddrErr
++                          ? "unaddressable" : "uninitialised");
++         break;
++      case Err_Free:
++         kind = 3; a = VG_(get_error_address)(err);
++         VG_(snprintf)(msg, sizeof msg,
++                       "Invalid free() / delete / delete[] / realloc()");
++         break;
++      case Err_FreeMismatch:
++         kind = 5; a = VG_(get_error_address)(err);
++         VG_(snprintf)(msg, sizeof msg,
++                       "Mismatched free() / delete / delete []");
++         break;
++      case Err_Addr:
++         kind = extra->Err.Addr.isWrite ? 2 : 1;
++         szB  = extra->Err.Addr.szB;
++         a    = VG_(get_error_address)(err);
++         VG_(snprintf)(msg, sizeof msg, "Invalid %s of size %lu",
++                       extra->Err.Addr.isWrite ? "write" : "read", szB);
++         break;
++      case Err_Overlap:
++         kind = 6; szB = extra->Err.Overlap.szB;
++         a = extra->Err.Overlap.dst;
++         if (szB == 0)
++            VG_(snprintf)(msg, sizeof msg,
++                          "Source and destination overlap in %s(%#lx, %#lx)",
++                          VG_(get_error_string)(err),
++                          extra->Err.Overlap.dst, extra->Err.Overlap.src);
++         else
++            VG_(snprintf)(msg, sizeof msg,
++                          "Source and destination overlap in %s(%#lx, %#lx, %lu)",
++                          VG_(get_error_string)(err),
++                          extra->Err.Overlap.dst, extra->Err.Overlap.src,
++                          szB);
++         break;
++      case Err_FishyValue:
++         VG_(snprintf)(msg, sizeof msg, "Argument '%s' of function %s has a "
++                       "fishy (possibly negative) value: %ld",
++                       extra->Err.FishyValue.argument_name,
++                       extra->Err.FishyValue.function_name,
++                       (SSizeT)extra->Err.FishyValue.value);
++         break;
++      default:
++         return;   /* the old tracer did not report the other kinds */
++   }
++   MC_(rec_error)(kind, szB, a, msg);
++}
++
+ void MC_(pp_Error) ( const Error* err )
+ {
+    const Bool xml  = VG_(clo_xml); /* a shorthand */
+    MC_Error* extra = VG_(get_error_extra)(err);
+ 
++   rec_log_error(err, extra);
++
+    switch (VG_(get_error_kind)(err)) {
+       case Err_CoreMem:
+          /* What the hell *is* a CoreMemError? jrs 2005-May-18 */
+diff --git a/memcheck/mc_include.h b/memcheck/mc_include.h
+index c00b7d7..40a432d 100644
+--- a/memcheck/mc_include.h
++++ b/memcheck/mc_include.h
+@@ -146,6 +146,28 @@ void MC_(copy_address_range_state) ( Addr src, Addr dst, SizeT len );
+ 
+ void MC_(xtmemory_report) ( const HChar* filename, Bool fini );
+ 
++/* cpp-tutor recorder (mc_recorder.c): writes the tracelog format. */
++extern Bool  MC_(rec_enabled);
++extern HChar MC_(rec_source_filename)[256];
++extern const HChar* MC_(rec_log_path);
++void MC_(rec_init) ( void );
++void MC_(rec_fini) ( void );
++void MC_(rec_mark_range) ( Addr a, SizeT len );
++VG_REGPARM(2) void MC_(rec_dirty) ( Addr a, UWord szB );
++void MC_(rec_step) ( Addr ip, ULong ret_reg, ULong sp, ULong fp,
++                     UWord line, UWord flags );
++void MC_(rec_alloc) ( Addr a, SizeT szB, UInt kind, Bool bytes_written,
++                      SizeT written_szB );
++void MC_(rec_free) ( Addr a, UInt kind );
++void MC_(rec_error) ( UInt kind, SizeT szB, Addr a, const HChar* msg );
++void MC_(rec_pre_syscall) ( ThreadId tid, UInt sysno, UWord* args,
++                            UInt nArgs );
++void MC_(rec_post_syscall) ( ThreadId tid, UInt sysno, UWord* args,
++                             UInt nArgs, SysRes res );
++/* mc_main.c: validity of the 64 bytes at a (0xff defined, 0x00 undefined
++   or unaddressable), one byte per data byte. */
++void MC_(rec_line_validity) ( Addr a, UChar* out64 );
++
+ void MC_(print_malloc_stats) ( void );
+ /* nr of free operations done */
+ SizeT MC_(get_cmalloc_n_frees) ( void );
+diff --git a/memcheck/mc_main.c b/memcheck/mc_main.c
+index c0144b4..77cda4f 100644
+--- a/memcheck/mc_main.c
++++ b/memcheck/mc_main.c
+@@ -4616,6 +4616,21 @@ static
+ void mc_post_mem_write(CorePart part, ThreadId tid, Addr a, SizeT len)
+ {
+    MC_(make_mem_defined)(a, len);
++   /* cpp-tutor recorder: syscall results, signal frames, ... */
++   MC_(rec_mark_range)(a, len);
++}
++
++/* cpp-tutor recorder: validity of one 64-byte line for the log, inverted
++   from Memcheck's V bits (1 = undefined) to 0xff = defined; unaddressable
++   bytes read as 0x00. */
++void MC_(rec_line_validity) ( Addr a, UChar* out64 )
++{
++   Int i;
++   for (i = 0; i < 64; i++) {
++      UChar vbits8;
++      Bool  ok = get_vbits8(a + i, &vbits8);
++      out64[i] = ok ? (UChar)~vbits8 : 0x00;
++   }
+ }
+ 
+ 
+@@ -6188,6 +6203,15 @@ static Bool mc_process_cmd_line_options(const HChar* arg)
+    else if VG_XACT_CLO(arg, "--leak-resolution=high",
+                        MC_(clo_leak_resolution), Vg_HighRes) {}
+ 
++   /* cpp-tutor recorder */
++   else if VG_STR_CLO(arg, "--source-filename", tmp_str) {
++      VG_(strncpy)(MC_(rec_source_filename), tmp_str,
++                   sizeof(MC_(rec_source_filename)) - 1);
++   }
++   else if VG_STR_CLO(arg, "--tracelog", tmp_str) {
++      MC_(rec_log_path) = tmp_str;
++   }
++
+    else if VG_STR_CLOM(cloPD, arg, "--ignore-ranges", tmp_str) {
+       Bool ok = parse_ignore_ranges(tmp_str);
+       if (!ok) {
+@@ -8185,6 +8209,11 @@ static void ocache_sarp_Clear_Origins ( Addr a, UWord len ) {
+ 
+ static void mc_post_clo_init ( void )
+ {
++   /* cpp-tutor recorder: open the log; leak checking stays off. */
++   MC_(rec_init)();
++   if (MC_(rec_enabled))
++      MC_(clo_leak_check) = LC_Off;
++
+    /* If we've been asked to emit XML, mash around various other
+       options so as to constrain the output somewhat. */
+    if (VG_(clo_xml)) {
+@@ -8455,6 +8484,8 @@ static void mc_print_stats (void)
+ 
+ static void mc_fini ( Int exitcode )
+ {
++   MC_(rec_fini)();
++
+    MC_(xtmemory_report) (VG_(clo_xtree_memory_file), True);
+    MC_(print_malloc_stats)();
+ 
+@@ -8598,6 +8629,8 @@ static void mc_pre_clo_init(void)
+    VG_(needs_sanity_checks)       (mc_cheap_sanity_check,
+                                    mc_expensive_sanity_check);
+    VG_(needs_print_stats)         (mc_print_stats);
++   VG_(needs_syscall_wrapper)     (MC_(rec_pre_syscall),
++                                   MC_(rec_post_syscall));
+    VG_(needs_info_location)       (MC_(pp_describe_addr));
+    VG_(needs_malloc_replacement)  (MC_(malloc),
+                                    MC_(__builtin_new),
+diff --git a/memcheck/mc_malloc_wrappers.c b/memcheck/mc_malloc_wrappers.c
+index 737837d..3217d4b 100644
+--- a/memcheck/mc_malloc_wrappers.c
++++ b/memcheck/mc_malloc_wrappers.c
+@@ -357,6 +357,16 @@ UInt MC_(n_where_pointers) (void)
+ /*--- client_malloc(), etc                                 ---*/
+ /*------------------------------------------------------------*/
+ 
++/* cpp-tutor recorder: MC_AllocKind -> FORMAT.md ALLOC/FREE kind. */
++static UInt rec_alloc_kind ( MC_AllocKind kind )
++{
++   switch (kind) {
++      case MC_AllocNew:    return 1;
++      case MC_AllocNewVec: return 2;
++      default:             return 0;
++   }
++}
++
+ /* Allocate memory and note change in memory available */
+ void* MC_(new_block) ( ThreadId tid,
+                        Addr p, SizeT szB, SizeT alignB,
+@@ -398,6 +408,10 @@ void* MC_(new_block) ( ThreadId tid,
+       MC_(make_mem_undefined_w_otag)( p, szB, ecu | MC_OKIND_HEAP );
+    }
+ 
++   /* cpp-tutor recorder: kind 0 malloc, 1 new, 2 new[] (FORMAT.md). */
++   if (kind != MC_AllocCustom)
++      MC_(rec_alloc)( p, szB, rec_alloc_kind(kind), is_zeroed, szB );
++
+    return (void*)p;
+ }
+ 
+@@ -532,6 +546,8 @@ void MC_(handle_free) ( ThreadId tid, Addr p, UInt rzB, MC_AllocKind kind )
+          record_freemismatch_error ( tid, mc );
+       }
+       die_and_free_mem ( tid, mc, rzB );
++      if (kind != MC_AllocCustom)
++         MC_(rec_free)( p, rec_alloc_kind(kind) );   // cpp-tutor recorder
+    }
+ }
+ 
+@@ -691,6 +707,12 @@ void* MC_(realloc) ( ThreadId tid, void* p_old, SizeT new_szB )
+          old memory are reported. */
+       die_and_free_mem ( tid, old_mc, MC_(Malloc_Redzone_SzB) );
+ 
++      /* cpp-tutor recorder: the old block goes, the new one (kind 3,
++         realloc) holds a host-side copy of the retained bytes. */
++      MC_(rec_free)( (Addr)p_old, 0 );
++      MC_(rec_alloc)( a_new, new_szB, 3, True,
++                      old_szB < new_szB ? old_szB : new_szB );
++
+    } else {
+       /* Could not allocate new client memory.
+          Re-insert the old_mc (with the old ptr) in the HT, as old_mc was
+diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
+new file mode 100644
+index 0000000..8562c17
+--- /dev/null
++++ b/memcheck/mc_recorder.c
+@@ -0,0 +1,423 @@
++/* cpp-tutor recorder: writes the tracelog binary format (version 1).
++
++   The normative layout is crates/tracelog/FORMAT.md in the cpp-tutor repo.
++   This file records facts only: step records (ip, sp, fp, line, return
++   register, flags, dirty 64-byte lines with their bytes and validity),
++   allocation and free events, Memcheck errors, stdout/stderr writes, the
++   MAX_STEPS marker and the exit code.  It never decodes a value.
++
++   The log writer is plain C over VG_(write) with a 64 KiB buffer. */
++
++#include "pub_tool_basics.h"
++#include "pub_tool_poolalloc.h"     // For mc_include.h
++#include "pub_tool_hashtable.h"     // For mc_include.h
++#include "pub_tool_aspacemgr.h"
++#include "pub_tool_clientstate.h"
++#include "pub_tool_libcassert.h"
++#include "pub_tool_libcbase.h"
++#include "pub_tool_libcfile.h"
++#include "pub_tool_libcprint.h"
++#include "pub_tool_machine.h"
++#include "pub_tool_mallocfree.h"
++#include "pub_tool_options.h"
++#include "pub_tool_replacemalloc.h"
++#include "pub_tool_threadstate.h"
++#include "pub_tool_tooliface.h"
++#include "pub_tool_vki.h"
++#include "pub_tool_vkiscnums.h"
++#include "pub_tool_xarray.h"
++
++#include "mc_include.h"
++
++/*------------------------------------------------------------*/
++/*--- State                                                ---*/
++/*------------------------------------------------------------*/
++
++Bool  MC_(rec_enabled)        = False;
++HChar MC_(rec_source_filename)[256];
++const HChar* MC_(rec_log_path) = NULL;
++
++#define REC_TAG_STEP      1
++#define REC_TAG_ALLOC     2
++#define REC_TAG_FREE      3
++#define REC_TAG_ERROR     4
++#define REC_TAG_STDOUT    5
++#define REC_TAG_MAX_STEPS 6
++#define REC_TAG_END       7
++
++#define REC_LINE   64
++#define REC_MASK   (~(Addr)(REC_LINE - 1))
++
++/* Raw-instruction cap: every instrumented user-code IMark counts, exactly
++   as the old tracer's MAX_STEPS in mc_translate.c. */
++#define REC_MAX_STEPS 30000
++
++static Int   rec_fd = -1;
++static UChar rec_buf[65536];
++static UInt  rec_n = 0;
++
++static ULong rec_n_steps = 0;
++static Bool  rec_any_step = False;
++static UWord rec_last_line = 0;
++static Addr  rec_last_sp = 0, rec_last_fp = 0;
++
++/*------------------------------------------------------------*/
++/*--- Buffered writer                                      ---*/
++/*------------------------------------------------------------*/
++
++static void rec_write_all ( const UChar* p, UInt n )
++{
++   while (n > 0) {
++      Int w = VG_(write)(rec_fd, p, n);
++      if (w <= 0) return;    /* disk full or closed: drop, never abort */
++      p += w;
++      n -= (UInt)w;
++   }
++}
++
++static void rec_flush ( void )
++{
++   if (rec_fd >= 0 && rec_n > 0)
++      rec_write_all(rec_buf, rec_n);
++   rec_n = 0;
++}
++
++static __inline__ void rec_put ( const void* p, UInt n )
++{
++   if (rec_n + n > sizeof(rec_buf)) {
++      rec_flush();
++      if (n > sizeof(rec_buf)) {
++         rec_write_all(p, n);
++         return;
++      }
++   }
++   VG_(memcpy)(rec_buf + rec_n, p, n);
++   rec_n += n;
++}
++
++static __inline__ void rec_u8 ( UChar b )
++{
++   if (rec_n + 1 > sizeof(rec_buf)) rec_flush();
++   rec_buf[rec_n++] = b;
++}
++
++static __inline__ void rec_varint ( ULong v )
++{
++   UChar tmp[10];
++   UInt  k = 0;
++   do {
++      UChar b = (UChar)(v & 0x7f);
++      v >>= 7;
++      if (v) b |= 0x80;
++      tmp[k++] = b;
++   } while (v);
++   rec_put(tmp, k);
++}
++
++static __inline__ void rec_zigzag ( Long v )
++{
++   rec_varint(((ULong)v << 1) ^ (ULong)(v >> 63));
++}
++
++static void rec_bytes ( const void* p, SizeT n )
++{
++   rec_varint(n);
++   rec_put(p, (UInt)n);
++}
++
++/*------------------------------------------------------------*/
++/*--- Dirty-line set                                       ---*/
++/*------------------------------------------------------------*/
++
++/* Open-addressed hash set of 64-byte line addresses dirtied since the
++   last step record, plus the slots in insertion order so clearing costs
++   only the lines that were set.  Line addresses are 64-aligned, so 1 is
++   never a valid key and serves as the empty marker. */
++#define REC_EMPTY ((Addr)1)
++
++static Addr* rec_ht       = NULL;
++static UInt  rec_ht_cap   = 0;     /* power of two */
++static UInt* rec_slots    = NULL;  /* slot index per dirty line, in order */
++static UInt  rec_n_dirty  = 0;
++static Addr  rec_last_mark = REC_EMPTY;
++
++static __inline__ UInt rec_hash ( Addr line )
++{
++   ULong h = (ULong)(line >> 6) * 0x9E3779B97F4A7C15ULL;
++   return (UInt)(h >> 32);
++}
++
++static void rec_ht_init ( UInt cap )
++{
++   UInt i;
++   rec_ht     = VG_(malloc)("mc.rec.ht", cap * sizeof(Addr));
++   rec_slots  = VG_(malloc)("mc.rec.slots", (cap / 2) * sizeof(UInt));
++   rec_ht_cap = cap;
++   for (i = 0; i < cap; i++) rec_ht[i] = REC_EMPTY;
++}
++
++static void rec_ht_grow ( void )
++{
++   Addr* old_ht    = rec_ht;
++   UInt* old_slots = rec_slots;
++   UInt  n = rec_n_dirty, i;
++   rec_ht_init(rec_ht_cap * 2);
++   rec_n_dirty = 0;
++   for (i = 0; i < n; i++) {
++      Addr line = old_ht[old_slots[i]];
++      UInt s = rec_hash(line) & (rec_ht_cap - 1);
++      while (rec_ht[s] != REC_EMPTY) s = (s + 1) & (rec_ht_cap - 1);
++      rec_ht[s] = line;
++      rec_slots[rec_n_dirty++] = s;
++   }
++   VG_(free)(old_ht);
++   VG_(free)(old_slots);
++}
++
++static void rec_mark_line ( Addr line )
++{
++   UInt s;
++   if (line == rec_last_mark) return;
++   rec_last_mark = line;
++   s = rec_hash(line) & (rec_ht_cap - 1);
++   while (True) {
++      Addr k = rec_ht[s];
++      if (k == line) return;
++      if (k == REC_EMPTY) break;
++      s = (s + 1) & (rec_ht_cap - 1);
++   }
++   rec_ht[s] = line;
++   rec_slots[rec_n_dirty++] = s;
++   if (rec_n_dirty * 2 >= rec_ht_cap) rec_ht_grow();
++}
++
++void MC_(rec_mark_range) ( Addr a, SizeT len )
++{
++   Addr l, last;
++   if (!MC_(rec_enabled) || len == 0) return;
++   l    = a & REC_MASK;
++   last = (a + len - 1) & REC_MASK;
++   if (last < l) return;           /* wrapped around the address space */
++   for (;;) {
++      rec_mark_line(l);
++      if (l == last) break;
++      l += REC_LINE;
++   }
++}
++
++/* Called from instrumented guest stores (every size, CAS, LL/SC and the
++   memory effects of dirty helpers), in all code. */
++VG_REGPARM(2) void MC_(rec_dirty) ( Addr a, UWord szB )
++{
++   Addr l = a & REC_MASK;
++   if (LIKELY(l == rec_last_mark && ((a + szB - 1) & REC_MASK) == l))
++      return;
++   MC_(rec_mark_range)(a, szB);
++}
++
++/*------------------------------------------------------------*/
++/*--- Records                                              ---*/
++/*------------------------------------------------------------*/
++
++static void rec_emit_lines ( void )
++{
++   UInt  i;
++   UChar line[8 + 2 * REC_LINE];
++   rec_varint(rec_n_dirty);
++   for (i = 0; i < rec_n_dirty; i++) {
++      UInt  s = rec_slots[i];
++      Addr  a = rec_ht[s];
++      ULong a64 = (ULong)a;
++      Int   b;
++      for (b = 0; b < 8; b++) line[b] = (UChar)(a64 >> (8 * b));
++      if (VG_(am_is_valid_for_client)(a, REC_LINE, VKI_PROT_READ)) {
++         VG_(memcpy)(line + 8, (void*)a, REC_LINE);
++         MC_(rec_line_validity)(a, line + 8 + REC_LINE);
++      } else {
++         VG_(memset)(line + 8, 0, 2 * REC_LINE);
++      }
++      rec_put(line, sizeof(line));
++      rec_ht[s] = REC_EMPTY;
++   }
++   rec_n_dirty   = 0;
++   rec_last_mark = REC_EMPTY;
++}
++
++static void rec_close ( void )
++{
++   rec_flush();
++   if (rec_fd >= 0) VG_(close)(rec_fd);
++   rec_fd = -1;
++   MC_(rec_enabled) = False;
++}
++
++/* One dirty call per instrumented user-code IMark.  Arguments are passed
++   by value from the IR (regparms 0: six args fit amd64 and arm64). */
++void MC_(rec_step) ( Addr ip, ULong ret_reg, ULong sp, ULong fp,
++                     UWord line, UWord flags )
++{
++   Addr lo, hi;
++   if (!MC_(rec_enabled)) return;
++
++   rec_n_steps++;
++   if (rec_n_steps > REC_MAX_STEPS) {
++      rec_u8(REC_TAG_MAX_STEPS);
++      rec_close();
++      VG_(exit)(0);
++   }
++
++   if (rec_any_step && flags == 0 && line == rec_last_line
++       && sp == rec_last_sp && fp == rec_last_fp)
++      return;
++
++   /* Stack memory that Memcheck re-marked undefined (or that the core
++      set up) without a guest store: the region between the previous
++      step's SP and this one when the stack grew, plus the red zone.  On
++      the first step, everything from SP to the top of the stack. */
++   lo = (Addr)sp - VG_STACK_REDZONE_SZB;
++   if (!rec_any_step) {
++      hi = VG_(thread_get_stack_max)(VG_(get_running_tid)());
++      if (hi > lo + 256 * 1024) hi = lo + 256 * 1024;
++   } else {
++      hi = (Addr)rec_last_sp - VG_STACK_REDZONE_SZB;
++   }
++   if (hi > lo) MC_(rec_mark_range)(lo, hi - lo);
++
++   rec_any_step  = True;
++   rec_last_line = line;
++   rec_last_sp   = sp;
++   rec_last_fp   = fp;
++
++   rec_u8(REC_TAG_STEP);
++   rec_varint(ip);
++   rec_varint(sp);
++   rec_varint(fp);
++   rec_zigzag((Long)(Int)line);
++   rec_varint(ret_reg);
++   rec_varint(flags);
++   rec_emit_lines();
++}
++
++void MC_(rec_alloc) ( Addr a, SizeT szB, UInt kind, Bool bytes_written,
++                      SizeT written_szB )
++{
++   if (!MC_(rec_enabled)) return;
++   rec_u8(REC_TAG_ALLOC);
++   rec_varint(a);
++   rec_varint(szB);
++   rec_varint(kind);
++   /* Fresh malloc/new blocks only change V-bits (to undefined), which the
++      ALLOC event itself implies.  calloc zeroing and realloc copying
++      change bytes host-side, so those lines are dirtied. */
++   if (bytes_written) MC_(rec_mark_range)(a, written_szB);
++}
++
++void MC_(rec_free) ( Addr a, UInt kind )
++{
++   if (!MC_(rec_enabled)) return;
++   rec_u8(REC_TAG_FREE);
++   rec_varint(a);
++   rec_varint(kind);
++}
++
++void MC_(rec_error) ( UInt kind, SizeT szB, Addr a, const HChar* msg )
++{
++   if (!MC_(rec_enabled)) return;
++   rec_u8(REC_TAG_ERROR);
++   rec_varint(kind);
++   rec_varint(szB);
++   rec_varint(a);
++   rec_bytes(msg, VG_(strlen)(msg));
++}
++
++static void rec_stdout ( UWord fd, const void* p, SizeT n )
++{
++   if (!MC_(rec_enabled) || n == 0) return;
++   rec_u8(REC_TAG_STDOUT);
++   rec_varint(fd);
++   rec_bytes(p, n);
++}
++
++/*------------------------------------------------------------*/
++/*--- Syscall wrapper: write/writev to fd 1 and 2          ---*/
++/*------------------------------------------------------------*/
++
++void MC_(rec_pre_syscall) ( ThreadId tid, UInt sysno, UWord* args,
++                            UInt nArgs )
++{
++}
++
++void MC_(rec_post_syscall) ( ThreadId tid, UInt sysno, UWord* args,
++                             UInt nArgs, SysRes res )
++{
++   SizeT left;
++   if (!MC_(rec_enabled) || sr_isError(res)) return;
++   if (nArgs < 3 || (args[0] != 1 && args[0] != 2)) return;
++   left = (SizeT)sr_Res(res);
++   if (left == 0) return;
++   if (sysno == __NR_write) {
++      rec_stdout(args[0], (const void*)args[1], left);
++   } else if (sysno == __NR_writev) {
++      const struct vki_iovec* iov = (const struct vki_iovec*)args[1];
++      UWord i, cnt = args[2];
++      for (i = 0; i < cnt && left > 0; i++) {
++         SizeT n = iov[i].iov_len < left ? iov[i].iov_len : left;
++         rec_stdout(args[0], iov[i].iov_base, n);
++         left -= n;
++      }
++   }
++}
++
++/*------------------------------------------------------------*/
++/*--- Open / close                                         ---*/
++/*------------------------------------------------------------*/
++
++void MC_(rec_init) ( void )
++{
++   SysRes r;
++   const HChar* exe = VG_(args_the_exename) ? VG_(args_the_exename) : "";
++   static const UChar magic[4] = { 'C', 'P', 'T', 'L' };
++   UChar hdr[4];
++
++   if (!MC_(rec_log_path)) return;
++   if (MC_(rec_source_filename)[0] == 0) {
++      VG_(fmsg)("--tracelog requires --source-filename\n");
++      VG_(exit)(1);
++   }
++   r = VG_(open)(MC_(rec_log_path),
++                 VKI_O_CREAT | VKI_O_TRUNC | VKI_O_WRONLY,
++                 VKI_S_IRUSR | VKI_S_IWUSR | VKI_S_IRGRP | VKI_S_IROTH);
++   if (sr_isError(r)) {
++      VG_(fmsg)("cannot open --tracelog file '%s'\n", MC_(rec_log_path));
++      VG_(exit)(1);
++   }
++   rec_fd = (Int)sr_Res(r);
++   rec_ht_init(4096);
++   MC_(rec_enabled) = True;
++
++   rec_put(magic, 4);
++   hdr[0] = 1; hdr[1] = 0;              /* version 1, u16 LE */
++#  if defined(VGA_amd64)
++   hdr[2] = 1;
++#  elif defined(VGA_arm64)
++   hdr[2] = 2;
++#  else
++#    error "cpp-tutor recorder: unsupported guest arch"
++#  endif
++   hdr[3] = REC_LINE;
++   rec_put(hdr, 4);
++   rec_bytes(exe, VG_(strlen)(exe));
++   /* Write the header now: a run killed before the first 64 KiB fill
++      still leaves a readable (empty) log. */
++   rec_flush();
++}
++
++void MC_(rec_fini) ( void )
++{
++   Int code;
++   if (!MC_(rec_enabled)) return;
++   code = VG_(get_exit_status_for_tool)();
++   rec_u8(REC_TAG_END);
++   rec_zigzag((Long)code);
++   rec_close();
++}
+diff --git a/memcheck/mc_translate.c b/memcheck/mc_translate.c
+index ab74b64..656013c 100644
+--- a/memcheck/mc_translate.c
++++ b/memcheck/mc_translate.c
+@@ -38,6 +38,8 @@
+ #include "pub_tool_mallocfree.h"
+ #include "pub_tool_libcbase.h"
+ 
++#include "pub_tool_debuginfo.h"   // cpp-tutor recorder: file/line lookup
++#include "pub_tool_guest.h"       // cpp-tutor recorder: register offsets
+ #include "mc_include.h"
+ 
+ 
+@@ -8898,6 +8900,76 @@ static void preInstrumentationAnalysis ( /*OUT*/HowUsed** useEnvP,
+ }
+ 
+ 
++/*------------------------------------------------------------*/
++/*--- cpp-tutor recorder instrumentation                   ---*/
++/*------------------------------------------------------------*/
++
++/* Return-value register and frame pointer, read at each recorded step. */
++#if defined(VGA_amd64)
++#  define REC_RET_REG_OFFSET (offsetof(VexGuestArchState, guest_RAX))
++#  define REC_FP_REG_OFFSET  (offsetof(VexGuestArchState, guest_RBP))
++#elif defined(VGA_arm64)
++#  define REC_RET_REG_OFFSET (offsetof(VexGuestArchState, guest_X0))
++#  define REC_FP_REG_OFFSET  (offsetof(VexGuestArchState, guest_X29))
++#else
++#  error "cpp-tutor recorder: unsupported guest arch"
++#endif
++
++#define REC_FLAG_SB_FIRST 1u
++#define REC_FLAG_RET      2u
++
++/* Step hook.  The file and line are resolved here, at translation time,
++   and only IMarks in the user's source file get a call. */
++static void rec_instrument_imark ( MCEnv* mce, const IRStmt* st,
++                                   const VexGuestLayout* layout,
++                                   UWord flags )
++{
++   const HChar* file;
++   UInt         linenum;
++   Int          line;
++   Addr         ip = (Addr)st->Ist.IMark.addr;
++   DiEpoch      ep = VG_(current_DiEpoch)();
++   IRAtom      *ret, *sp, *fp;
++   IRDirty*     di;
++
++   if (!VG_(get_filename)(ep, ip, &file)
++       || !VG_STREQ(file, MC_(rec_source_filename)))
++      return;
++   line = VG_(get_linenum)(ep, ip, &linenum) ? (Int)linenum : -999;
++
++   /* Dirty-call args must be flat atoms, so each Get goes to a temp. */
++   ret = assignNew('C', mce, Ity_I64, IRExpr_Get(REC_RET_REG_OFFSET, Ity_I64));
++   sp  = assignNew('C', mce, Ity_I64, IRExpr_Get(layout->offset_SP, Ity_I64));
++   fp  = assignNew('C', mce, Ity_I64, IRExpr_Get(REC_FP_REG_OFFSET, Ity_I64));
++   di  = unsafeIRDirty_0_N(
++            0/*regparms*/, "MC_(rec_step)",
++            VG_(fnptr_to_fnentry)( &MC_(rec_step) ),
++            mkIRExprVec_6( mkIRExpr_HWord(ip), ret, sp, fp,
++                           mkIRExpr_HWord((HWord)(Word)line),
++                           mkIRExpr_HWord(flags) ));
++   stmt('V', mce, IRStmt_Dirty(di));
++}
++
++/* Dirty-line hook for one guest memory write of szB bytes at addr,
++   optionally guarded.  Applies to all code, not just the user's file. */
++static void rec_instrument_store ( MCEnv* mce, IRAtom* addr, Int szB,
++                                   IRAtom* guard )
++{
++   IRDirty* di;
++   if (szB <= 0) return;
++   di = unsafeIRDirty_0_N(
++           2/*regparms*/, "MC_(rec_dirty)",
++           VG_(fnptr_to_fnentry)( &MC_(rec_dirty) ),
++           mkIRExprVec_2( addr, mkIRExpr_HWord((HWord)szB) ));
++   if (guard) di->guard = guard;
++   stmt('V', mce, IRStmt_Dirty(di));
++}
++
++static Int rec_sizeofAtom ( MCEnv* mce, IRAtom* a )
++{
++   return sizeofIRType(typeOfIRExpr(mce->sb->tyenv, a));
++}
++
+ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+                         IRSB* sb_in, 
+                         const VexGuestLayout* layout, 
+@@ -9115,6 +9187,16 @@ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+       }
+    }
+ 
++   /* cpp-tutor recorder: the last IMark carries the return flag when the
++      superblock ends in a return; the first carries the superblock flag. */
++   Int  rec_last_imark  = -1;
++   Bool rec_first_imark = True;
++   if (MC_(rec_enabled)) {
++      for (j = sb_in->stmts_used - 1; j >= 0; j--) {
++         if (sb_in->stmts[j]->tag == Ist_IMark) { rec_last_imark = j; break; }
++      }
++   }
++
+    /* Iterate over the remaining stmts to generate instrumentation. */
+ 
+    tl_assert(sb_in->stmts_used > 0);
+@@ -9165,6 +9247,10 @@ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+             break;
+ 
+          case Ist_Store:
++            if (MC_(rec_enabled))
++               rec_instrument_store( &mce, st->Ist.Store.addr,
++                                     rec_sizeofAtom(&mce, st->Ist.Store.data),
++                                     NULL );
+             do_shadow_Store( &mce, st->Ist.Store.end,
+                                    st->Ist.Store.addr, 0/* addr bias */,
+                                    st->Ist.Store.data,
+@@ -9173,6 +9259,11 @@ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+             break;
+ 
+          case Ist_StoreG:
++            if (MC_(rec_enabled))
++               rec_instrument_store(
++                  &mce, st->Ist.StoreG.details->addr,
++                  rec_sizeofAtom(&mce, st->Ist.StoreG.details->data),
++                  st->Ist.StoreG.details->guard );
+             do_shadow_StoreG( &mce, st->Ist.StoreG.details );
+             break;
+ 
+@@ -9185,6 +9276,14 @@ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+             break;
+ 
+          case Ist_IMark:
++            if (MC_(rec_enabled)) {
++               UWord flags = 0;
++               if (rec_first_imark) flags |= REC_FLAG_SB_FIRST;
++               if (i == rec_last_imark && sb_in->jumpkind == Ijk_Ret)
++                  flags |= REC_FLAG_RET;
++               rec_first_imark = False;
++               rec_instrument_imark( &mce, st, layout, flags );
++            }
+             break;
+ 
+          case Ist_NoOp:
+@@ -9192,6 +9291,12 @@ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+             break;
+ 
+          case Ist_Dirty:
++            if (MC_(rec_enabled)
++                && (st->Ist.Dirty.details->mFx == Ifx_Write
++                    || st->Ist.Dirty.details->mFx == Ifx_Modify))
++               rec_instrument_store( &mce, st->Ist.Dirty.details->mAddr,
++                                     st->Ist.Dirty.details->mSize,
++                                     st->Ist.Dirty.details->guard );
+             do_shadow_Dirty( &mce, st->Ist.Dirty.details );
+             break;
+ 
+@@ -9202,6 +9307,12 @@ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+             break;
+ 
+          case Ist_CAS:
++            if (MC_(rec_enabled))
++               rec_instrument_store(
++                  &mce, st->Ist.CAS.details->addr,
++                  rec_sizeofAtom(&mce, st->Ist.CAS.details->dataLo)
++                     * (st->Ist.CAS.details->dataHi ? 2 : 1),
++                  NULL );
+             do_shadow_CAS( &mce, st->Ist.CAS.details );
+             /* Note, do_shadow_CAS copies the CAS itself to the output
+                block, because it needs to add instrumentation both
+@@ -9212,6 +9323,10 @@ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+             break;
+ 
+          case Ist_LLSC:
++            if (MC_(rec_enabled) && st->Ist.LLSC.storedata)
++               rec_instrument_store(
++                  &mce, st->Ist.LLSC.addr,
++                  rec_sizeofAtom(&mce, st->Ist.LLSC.storedata), NULL );
+             do_shadow_LLSC( &mce,
+                             st->Ist.LLSC.end,
+                             st->Ist.LLSC.result,

@@ -1,0 +1,245 @@
+//! Recorder end-to-end tests. They run the `cpp-tutor-recorder:dev` image, so
+//! they only run when `CPP_TUTOR_DOCKER=1`; otherwise each one passes as a
+//! no-op.
+//!
+//!   CPP_TUTOR_DOCKER=1 cargo test -p cpp-tutor-cli --test record
+
+use cpp_tutor_cli::record::{record, Lang, Recording};
+use std::path::PathBuf;
+use tracelog::{LogReader, Record};
+
+fn docker() -> bool {
+    std::env::var("CPP_TUTOR_DOCKER").as_deref() == Ok("1")
+}
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read(rel: &str) -> String {
+    std::fs::read_to_string(repo().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+/// Owned copy of the records we assert on (the reader borrows the file).
+#[derive(Debug, Clone, PartialEq)]
+enum Ev {
+    Step { line: i32, flags: u8 },
+    Alloc { addr: u64, size: u64, kind: u8 },
+    Free { addr: u64 },
+    Error { kind: u8, addr: u64, message: String },
+    Stdout { fd: u8, bytes: Vec<u8> },
+    MaxSteps,
+    End { exit_code: i32 },
+}
+
+struct Log {
+    evs: Vec<Ev>,
+    truncated: bool,
+}
+
+fn load(rec: &Recording) -> Log {
+    assert!(rec.compile_error.is_none(), "unexpected compile error: {:?}", rec.compile_error);
+    let bytes = std::fs::read(&rec.log).unwrap_or_else(|e| panic!("{}: {e}", rec.log.display()));
+    let reader = LogReader::new(&bytes).expect("log header");
+    let mut it = reader.records();
+    let mut evs = Vec::new();
+    for r in it.by_ref() {
+        evs.push(match r {
+            Record::Step { line, flags, .. } => Ev::Step { line, flags },
+            Record::Alloc { addr, size, kind } => Ev::Alloc { addr, size, kind },
+            Record::Free { addr, .. } => Ev::Free { addr },
+            Record::Error { kind, addr, message, .. } => Ev::Error {
+                kind,
+                addr,
+                message: String::from_utf8_lossy(message).into_owned(),
+            },
+            Record::Stdout { fd, bytes } => Ev::Stdout { fd, bytes: bytes.to_vec() },
+            Record::MaxSteps => Ev::MaxSteps,
+            Record::End { exit_code } => Ev::End { exit_code },
+        });
+    }
+    Log { evs, truncated: it.truncated() }
+}
+
+fn stdout_of(log: &Log) -> String {
+    let mut out = Vec::new();
+    for e in &log.evs {
+        if let Ev::Stdout { fd: 1, bytes } = e {
+            out.extend_from_slice(bytes);
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn program_stdout(rec: &Recording) -> String {
+    std::fs::read_to_string(rec.dir.join("program.stdout")).unwrap_or_default()
+}
+
+#[test]
+fn loops_returns_records_ret_steps() {
+    if !docker() {
+        return;
+    }
+    let src = read("tracer/equivalence/loops_returns.cpp");
+    let rec = record(&src, Lang::Cpp, "").expect("record");
+    let log = load(&rec);
+    // `int sq(int x) { return x * x; }` is line 2; it is called 3 times.
+    let rets = log
+        .evs
+        .iter()
+        .filter(|e| matches!(e, Ev::Step { line: 2, flags } if flags & 2 != 0))
+        .count();
+    assert!(rets >= 3, "only {rets} return steps on sq's line");
+    assert_eq!(stdout_of(&log), program_stdout(&rec));
+    assert!(matches!(log.evs.last(), Some(Ev::End { exit_code: 0 })), "{:?}", log.evs.last());
+}
+
+#[test]
+fn heap_interior_records_alloc_and_free() {
+    if !docker() {
+        return;
+    }
+    let src = read("tracer/equivalence/heap_interior.cpp");
+    let log = load(&record(&src, Lang::Cpp, "").expect("record"));
+    // new int[6] -> 24 bytes, kind 2 (new[]), later freed by delete[].
+    let i = log
+        .evs
+        .iter()
+        .position(|e| matches!(e, Ev::Alloc { size: 24, kind: 2, .. }))
+        .expect("ALLOC of 24 bytes, kind new[]");
+    let Ev::Alloc { addr, .. } = log.evs[i] else { unreachable!() };
+    assert!(
+        log.evs[i + 1..].contains(&Ev::Free { addr }),
+        "no FREE of {addr:#x} after its ALLOC"
+    );
+}
+
+#[test]
+fn ub_invalid_write_records_error_with_address() {
+    if !docker() {
+        return;
+    }
+    let src = read("frontend/tests/fixtures/ub/invalid-write.cpp");
+    let log = load(&record(&src, Lang::Cpp, "").expect("record"));
+    let err = log
+        .evs
+        .iter()
+        .find_map(|e| match e {
+            Ev::Error { kind, addr, message } => Some((*kind, *addr, message.clone())),
+            _ => None,
+        })
+        .expect("an ERROR record");
+    assert!(err.2.starts_with("Invalid write of size"), "{err:?}");
+    assert_eq!(err.0, 2, "kind invalid write");
+    assert_ne!(err.1, 0, "error address");
+}
+
+#[test]
+fn crash_keeps_log_readable() {
+    if !docker() {
+        return;
+    }
+    let src = "int main(){ int* p = nullptr; *p = 1; }\n";
+    let log = load(&record(src, Lang::Cpp, "").expect("record"));
+    assert!(log.evs.iter().any(|e| matches!(e, Ev::Step { .. })), "no steps before the crash");
+    if log.truncated {
+        return; // a clean truncation is acceptable
+    }
+    let n = log.evs.len();
+    assert!(n >= 2);
+    match (&log.evs[n - 2], &log.evs[n - 1]) {
+        (Ev::Error { message, .. }, Ev::End { exit_code }) => {
+            assert!(message.starts_with("Invalid write of size 4"), "{message}");
+            assert_ne!(*exit_code, 0);
+        }
+        other => panic!("log ends with {other:?}"),
+    }
+}
+
+#[test]
+fn stdin_is_fed() {
+    if !docker() {
+        return;
+    }
+    // dp/input-fill: the fixture stores no stdin (the program reads none),
+    // so it records with empty input and its output must match.
+    let src = read("frontend/tests/fixtures/dp/input-fill.cpp");
+    let rec = record(&src, Lang::Cpp, "").expect("record");
+    let log = load(&rec);
+    assert_eq!(stdout_of(&log), "10\n");
+    assert_eq!(stdout_of(&log), program_stdout(&rec));
+
+    // A program that does read stdin echoes what it was fed.
+    let echo = "#include <iostream>\nint main(){ int n; std::cin >> n; \
+                std::cout << \"got \" << n * 2 << std::endl; }\n";
+    let rec = record(echo, Lang::Cpp, "21\n").expect("record");
+    let log = load(&rec);
+    assert_eq!(stdout_of(&log), "got 42\n");
+}
+
+#[test]
+fn spin_hits_max_steps() {
+    if !docker() {
+        return;
+    }
+    let src = read("tracer/equivalence/spin.cpp");
+    let log = load(&record(&src, Lang::Cpp, "").expect("record"));
+    assert!(!log.truncated);
+    assert_eq!(log.evs.last(), Some(&Ev::MaxSteps));
+}
+
+#[test]
+fn compile_error_is_reported() {
+    if !docker() {
+        return;
+    }
+    let src = read("frontend/tests/fixtures/dp/compile-error.cpp");
+    let fixture = read("frontend/tests/fixtures/dp/compile-error.json");
+    // The fixture is {"status": "compile_error", "message": ..., "line": N}.
+    let at = fixture.find("\"line\":").expect("fixture line") + "\"line\":".len();
+    let digits: String = fixture[at..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let want: u32 = digits.parse().expect("fixture line number");
+    let rec = record(&src, Lang::Cpp, "").expect("record");
+    let ce = rec.compile_error.expect("compile error");
+    assert_eq!(ce.line, Some(want), "{ce:?}");
+    // ... and its message, which the old pipeline produced the same way.
+    let m = fixture.find("\"message\":\"").expect("fixture message") + "\"message\":\"".len();
+    let want_msg = &fixture[m..m + fixture[m..].find('"').expect("message end")];
+    assert_eq!(ce.message, want_msg);
+}
+
+#[test]
+fn c_programs_record_too() {
+    if !docker() {
+        return;
+    }
+    let src = "#include <stdio.h>\nint main(void) { printf(\"hi %d\\n\", 7); return 3; }\n";
+    let log = load(&record(src, Lang::C, "").expect("record"));
+    assert_eq!(stdout_of(&log), "hi 7\n");
+    assert_eq!(log.evs.last(), Some(&Ev::End { exit_code: 3 }));
+}
+
+#[test]
+fn watchdog_kills_and_keeps_partial_log() {
+    if !docker() {
+        return;
+    }
+    use cpp_tutor_cli::record::{record_with, Limits};
+    use std::time::{Duration, Instant};
+    // Wall time spent outside the user's code: few steps, no MAX_STEPS.
+    let src = "#include <cstdio>\n#include <unistd.h>\nint main() {\n  \
+               printf(\"start\\n\");\n  sleep(120);\n  printf(\"never\\n\");\n}\n";
+    let limits = Limits { wall: Duration::from_secs(4), ..Limits::default() };
+    let t = Instant::now();
+    let rec = record_with(src, Lang::Cpp, "", &limits).expect("record");
+    assert!(t.elapsed() < Duration::from_secs(30), "watchdog took {:?}", t.elapsed());
+    assert!(rec.dir.join("watchdog").is_file());
+    let log = load(&rec);
+    // The header is written at startup, so even an unflushed tail leaves a
+    // readable log; it must not claim the program ended.
+    assert!(!log.evs.iter().any(|e| matches!(e, Ev::End { .. })));
+}

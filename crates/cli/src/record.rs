@@ -1,0 +1,396 @@
+//! `record`: compile and record a program in the recorder image.
+//!
+//! A run lives in `$HOME/.cache/cpp-tutor/runs/<hash>/`, keyed by the source,
+//! language, stdin and the recorder image id, and is reused on a hit. A miss
+//! records into a temp dir next to it and renames it into place, so a run
+//! dir is always complete.
+
+use std::collections::hash_map::DefaultHasher;
+use std::fmt;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const IMAGE: &str = "cpp-tutor-recorder:dev";
+/// Wall budget for compile + record, as the old tracer's VALGRIND_WALL_SECONDS.
+pub const WALL_TIMEOUT: Duration = Duration::from_secs(180);
+/// Log size past which the run is killed and the partial log kept, as the
+/// old tracer's VGTRACE_BYTE_BUDGET.
+pub const LOG_BUDGET: u64 = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Lang {
+    C,
+    Cpp,
+}
+
+impl Lang {
+    /// The `record.sh` argument.
+    pub fn arg(self) -> &'static str {
+        match self {
+            Lang::C => "c",
+            Lang::Cpp => "cpp",
+        }
+    }
+    /// The source file name, which is also `--source-filename`.
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Lang::C => "usercode.c",
+            Lang::Cpp => "usercode.cpp",
+        }
+    }
+    /// `.c` is C; anything else is C++.
+    pub fn from_path(p: &Path) -> Lang {
+        match p.extension().and_then(|e| e.to_str()) {
+            Some("c") => Lang::C,
+            _ => Lang::Cpp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError {
+    pub message: String,
+    pub line: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Recording {
+    pub dir: PathBuf,
+    pub exe: PathBuf,
+    pub log: PathBuf,
+    pub compile_error: Option<CompileError>,
+}
+
+#[derive(Debug)]
+pub enum RecordError {
+    /// `$HOME` is unset.
+    NoHome,
+    /// `docker image inspect` failed: the recorder image is not built.
+    ImageMissing(String),
+    Io(std::io::Error),
+    /// `record.sh` exited with an unexpected status.
+    Recorder { status: Option<i32>, stderr: String },
+}
+
+impl fmt::Display for RecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RecordError::NoHome => write!(f, "HOME is not set"),
+            RecordError::ImageMissing(e) => write!(
+                f,
+                "recorder image {IMAGE} not found (docker build -t {IMAGE} recorder/): {e}"
+            ),
+            RecordError::Io(e) => write!(f, "{e}"),
+            RecordError::Recorder { status, stderr } => {
+                write!(f, "recorder failed (status {status:?}): {stderr}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RecordError {}
+
+impl From<std::io::Error> for RecordError {
+    fn from(e: std::io::Error) -> Self {
+        RecordError::Io(e)
+    }
+}
+
+/// Watchdog limits for one run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Limits {
+    pub wall: Duration,
+    pub log_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { wall: WALL_TIMEOUT, log_bytes: LOG_BUDGET }
+    }
+}
+
+/// Marker written last into a finished run dir: `ok` or `compile_error`.
+const STATUS_FILE: &str = "status";
+
+pub fn runs_dir() -> Result<PathBuf, RecordError> {
+    let home = std::env::var_os("HOME").ok_or(RecordError::NoHome)?;
+    Ok(PathBuf::from(home).join(".cache/cpp-tutor/runs"))
+}
+
+fn image_id() -> Result<String, RecordError> {
+    let out = Command::new("docker")
+        .args(["image", "inspect", "-f", "{{.Id}}", IMAGE])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| RecordError::ImageMissing(e.to_string()))?;
+    if !out.status.success() {
+        return Err(RecordError::ImageMissing(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Cache key. DefaultHasher is stable within a build, which is all a cache
+/// needs: a different toolchain at worst re-records.
+/// Non-default limits are part of the key, so a run cut short by a test's
+/// tight limit never stands in for a full one.
+fn run_key(src: &str, lang: Lang, stdin: &str, image: &str, limits: &Limits) -> String {
+    let mut h = DefaultHasher::new();
+    "cpp-tutor-record-v1".hash(&mut h);
+    src.hash(&mut h);
+    lang.hash(&mut h);
+    stdin.hash(&mut h);
+    image.hash(&mut h);
+    if *limits != Limits::default() {
+        limits.hash(&mut h);
+    }
+    format!("{:016x}", h.finish())
+}
+
+fn recording_at(dir: PathBuf, lang: Lang) -> Result<Recording, RecordError> {
+    let status = fs::read_to_string(dir.join(STATUS_FILE))?;
+    let compile_error = if status.trim() == "compile_error" {
+        let stderr = fs::read(dir.join("gcc.stderr")).unwrap_or_default();
+        Some(parse_compile_error(&String::from_utf8_lossy(&stderr), lang))
+    } else {
+        None
+    };
+    Ok(Recording {
+        exe: dir.join("usercode.exe"),
+        log: dir.join("run.tlog"),
+        dir,
+        compile_error,
+    })
+}
+
+pub fn record(src: &str, lang: Lang, stdin: &str) -> Result<Recording, RecordError> {
+    record_with(src, lang, stdin, &Limits::default())
+}
+
+/// [`record`] with explicit watchdog limits.
+pub fn record_with(
+    src: &str,
+    lang: Lang,
+    stdin: &str,
+    limits: &Limits,
+) -> Result<Recording, RecordError> {
+    let image = image_id()?;
+    let runs = runs_dir()?;
+    let key = run_key(src, lang, stdin, &image, limits);
+    let dir = runs.join(&key);
+    if dir.join(STATUS_FILE).is_file() {
+        return recording_at(dir, lang);
+    }
+
+    fs::create_dir_all(&runs)?;
+    let tmp = runs.join(format!("{key}.tmp-{}", std::process::id()));
+    if tmp.exists() {
+        fs::remove_dir_all(&tmp)?;
+    }
+    fs::create_dir_all(&tmp)?;
+    fs::write(tmp.join(lang.file_name()), src)?;
+
+    let result = run_container(&tmp, &key, lang, stdin, limits);
+    let status = match result {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
+    };
+    fs::write(tmp.join(STATUS_FILE), status)?;
+
+    if dir.exists() {
+        // Another process finished the same run first; use theirs.
+        let _ = fs::remove_dir_all(&tmp);
+    } else if let Err(e) = fs::rename(&tmp, &dir) {
+        if !dir.join(STATUS_FILE).is_file() {
+            return Err(e.into());
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    recording_at(dir, lang)
+}
+
+/// Runs `record.sh` in a fresh container on `dir`. Returns the status-file
+/// word (`ok` or `compile_error`).
+fn run_container(
+    dir: &Path,
+    key: &str,
+    lang: Lang,
+    stdin: &str,
+    limits: &Limits,
+) -> Result<&'static str, RecordError> {
+    let name = format!("cpp-tutor-rec-{key}-{}", std::process::id());
+    let mount = format!("{}:/work", dir.display());
+    let out = fs::File::create(dir.join("docker.stdout"))?;
+    let err = fs::File::create(dir.join("docker.stderr"))?;
+    let mut child = Command::new("docker")
+        .args(["run", "--rm", "-i", "--name", &name])
+        .args(["--net=none", "--cap-drop", "all", "--memory=4g", "--cpus=1"])
+        .args(["--pids-limit=128", "-v", &mount, IMAGE])
+        .args(["/recorder/record.sh", lang.arg()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
+        .spawn()?;
+
+    // Feed stdin from a thread and close it, as run_cpp_backend.py does; a
+    // program that never reads it just makes the write fail at exit.
+    let input = stdin.as_bytes().to_vec();
+    let mut pipe = child.stdin.take().expect("piped stdin");
+    let feeder = thread::spawn(move || {
+        let _ = pipe.write_all(&input);
+    });
+
+    // Watchdog: wall clock and log size. A kill keeps the partial log,
+    // which the reader delivers up to its last complete record.
+    let log = dir.join("run.tlog");
+    let deadline = Instant::now() + limits.wall;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break Some(s);
+        }
+        let too_big = fs::metadata(&log).map(|m| m.len() > limits.log_bytes).unwrap_or(false);
+        if too_big || Instant::now() > deadline {
+            // Killing the docker client does not stop the container.
+            let _ = Command::new("docker")
+                .args(["kill", &name])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::write(
+                dir.join("watchdog"),
+                if too_big { "log budget\n" } else { "wall timeout\n" },
+            );
+            break None;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let _ = feeder.join();
+
+    match status.map(|s| s.code()) {
+        None => Ok("ok"), // killed by the watchdog: partial log kept
+        Some(Some(0)) => Ok("ok"),
+        Some(Some(2)) => Ok("compile_error"),
+        Some(code) => Err(RecordError::Recorder {
+            status: code,
+            stderr: fs::read_to_string(dir.join("docker.stderr")).unwrap_or_default(),
+        }),
+    }
+}
+
+/// Parses GCC's stderr the way `run_cpp_backend.py` does: the first line
+/// matching `usercode.<ext>:(\d+):(\d+):.+?(error:.*$)` wins; failing that,
+/// the first line containing `undefined ` (a linker error) gives its last
+/// `:`-separated field, and its line number when the first field names the
+/// source file.
+pub fn parse_compile_error(stderr: &str, lang: Lang) -> CompileError {
+    let fname = lang.file_name();
+    for line in stderr.lines() {
+        if let Some((lineno, msg)) = match_error_line(line, fname) {
+            return CompileError { message: msg, line: Some(lineno) };
+        }
+        if line.contains("undefined ") {
+            let parts: Vec<&str> = line.split(':').collect();
+            let message = parts.last().map(|s| s.trim()).unwrap_or("").to_string();
+            let mut lineno = None;
+            if parts[0].contains(fname) && parts.len() > 1 {
+                lineno = parts[1].trim().parse::<u32>().ok();
+            }
+            return CompileError { message, line: lineno };
+        }
+    }
+    CompileError { message: "unknown compiler error".to_string(), line: None }
+}
+
+/// `fname:(\d+):(\d+):.+?(error:.*$)`, searched anywhere in `line`.
+fn match_error_line(line: &str, fname: &str) -> Option<(u32, String)> {
+    let mut from = 0;
+    while let Some(off) = line[from..].find(fname) {
+        let start = from + off;
+        from = start + 1;
+        let rest = &line[start + fname.len()..];
+        let Some(rest) = rest.strip_prefix(':') else { continue };
+        let (lineno, rest) = split_digits(rest);
+        let Some(rest) = rest.strip_prefix(':') else { continue };
+        let (col, rest) = split_digits(rest);
+        let Some(rest) = rest.strip_prefix(':') else { continue };
+        if lineno.is_empty() || col.is_empty() {
+            continue;
+        }
+        // `.+?` needs at least one character before `error:`.
+        let Some(first) = rest.chars().next() else { continue };
+        let skip = first.len_utf8();
+        let Some(at) = rest[skip..].find("error:") else { continue };
+        let Ok(n) = lineno.parse::<u32>() else { continue };
+        return Some((n, rest[skip + at..].trim().to_string()));
+    }
+    None
+}
+
+fn split_digits(s: &str) -> (&str, &str) {
+    let n = s.bytes().take_while(u8::is_ascii_digit).count();
+    s.split_at(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_first_error_line() {
+        let s = "usercode.cpp: In function 'int solve(int)':\n\
+                 usercode.cpp:10:25: error: 'INT_MAX' was not declared in this scope\n\
+                 usercode.cpp:12:3: error: later\n";
+        let ce = parse_compile_error(s, Lang::Cpp);
+        assert_eq!(ce.line, Some(10));
+        assert_eq!(ce.message, "error: 'INT_MAX' was not declared in this scope");
+    }
+
+    #[test]
+    fn fatal_error_and_c_file_name() {
+        let s = "usercode.c:1:10: fatal error: nope.h: No such file or directory\n";
+        let ce = parse_compile_error(s, Lang::C);
+        assert_eq!(ce.line, Some(1));
+        assert_eq!(ce.message, "error: nope.h: No such file or directory");
+        // The C++ name does not match a C diagnostic.
+        assert_eq!(parse_compile_error(s, Lang::Cpp).line, None);
+    }
+
+    #[test]
+    fn linker_error() {
+        let s = "/usr/bin/ld: /tmp/ccX.o: in function `main':\n\
+                 usercode.cpp:2: undefined reference to `f()'\n";
+        let ce = parse_compile_error(s, Lang::Cpp);
+        assert_eq!(ce.message, "undefined reference to `f()'");
+        assert_eq!(ce.line, Some(2));
+    }
+
+    #[test]
+    fn unknown_error() {
+        let ce = parse_compile_error("collect2: something odd\n", Lang::Cpp);
+        assert_eq!(ce, CompileError { message: "unknown compiler error".into(), line: None });
+    }
+
+    #[test]
+    fn key_depends_on_every_input() {
+        let d = Limits::default();
+        let k = run_key("a", Lang::Cpp, "", "img", &d);
+        assert_eq!(k, run_key("a", Lang::Cpp, "", "img", &d));
+        assert_ne!(k, run_key("b", Lang::Cpp, "", "img", &d));
+        assert_ne!(k, run_key("a", Lang::C, "", "img", &d));
+        assert_ne!(k, run_key("a", Lang::Cpp, "x", "img", &d));
+        assert_ne!(k, run_key("a", Lang::Cpp, "", "img2", &d));
+        let tight = Limits { wall: Duration::from_secs(1), ..d };
+        assert_ne!(k, run_key("a", Lang::Cpp, "", "img", &tight));
+    }
+}

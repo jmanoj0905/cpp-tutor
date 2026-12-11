@@ -1,0 +1,76 @@
+# cpp-tutor recorder: stock Valgrind 3.28 + recorder/patches, GCC 13.
+# Compiles the user's program and records it to a tracelog (see
+# crates/tracelog/FORMAT.md); the Rust engine does all decoding on the host.
+# Build: docker build -t cpp-tutor-recorder:dev recorder/
+
+FROM ubuntu:24.04 AS builder
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential automake curl ca-certificates patch bzip2 \
+ && rm -rf /var/lib/apt/lists/*
+
+# Same tarball and checksum as tracer/Dockerfile.
+ARG VALGRIND_VERSION=3.28.0
+ARG VALGRIND_SHA256=9f7a18d128f05d3a80fea53e6953f34aad7200a425ceaee46099a8a798a7dd9c
+RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
+      https://sourceware.org/pub/valgrind/valgrind-${VALGRIND_VERSION}.tar.bz2 \
+ && echo "${VALGRIND_SHA256}  /tmp/valgrind.tar.bz2" | sha256sum -c - \
+ && mkdir -p /src/valgrind \
+ && tar xjf /tmp/valgrind.tar.bz2 -C /src/valgrind --strip-components=1 \
+ && rm /tmp/valgrind.tar.bz2
+
+# The patch series, applied in file-name order with zero fuzz, against STOCK
+# Valgrind (not on top of tracer/patches).
+#
+# 0001-tracelog-recorder: Memcheck records facts into the tracelog binary
+#        format and never decodes a value.
+#        - Steps: an IMark's file and line are resolved at translation
+#          time, and only IMarks in --source-filename get a helper call
+#          (ip, return register RAX/X0, SP, FP RBP/X29, line, flags). Every
+#          call counts toward MAX_STEPS (30000); a STEP record is written
+#          when line, SP or FP changed, at a superblock's first IMark (loop
+#          back-edges), or at an Ijk_Ret superblock's last IMark.
+#        - Dirty lines: every guest store, guarded store, CAS, LL/SC and
+#          dirty-helper memory write marks its 64-byte lines through a
+#          helper (all code, libc included), as do post_mem_write
+#          (syscalls, signal frames), calloc zeroing and realloc copies.
+#          Stack the core or Memcheck re-marks without a store (newly
+#          pushed frames plus the red zone; everything above SP at the
+#          first step) is marked at each step. Each STEP carries the bytes
+#          and validity of its dirty lines, then the set is cleared.
+#        - Events: ALLOC/FREE from the malloc replacements (a fresh
+#          malloc/new block is undefined by implication, so it is not
+#          dirtied), Memcheck errors from MC_(pp_Error) with their
+#          addresses (the kinds the old tracer reported), write/writev to
+#          fd 1 and 2 from a syscall wrapper, MAX_STEPS, and END with the
+#          exit status (128 + signal for a fatal signal, via a small core
+#          accessor, since the tool's fini always gets 0).
+#        - VG_(needs_var_info) is NOT called; leak checking is off.
+COPY patches/ /tmp/patches/
+RUN set -e; for p in /tmp/patches/*.patch; do \
+      echo "applying $p"; patch -p1 --fuzz=0 -d /src/valgrind < "$p"; \
+    done
+
+WORKDIR /src/valgrind
+RUN ./autogen.sh && ./configure --prefix=/opt/valgrind/inst \
+ && make -j"$(nproc)" && make install \
+ && cd /opt/valgrind/inst/libexec/valgrind \
+ && find . -maxdepth 1 -type f \
+      ! -name 'memcheck-*' ! -name 'vgpreload_core-*' \
+      ! -name 'vgpreload_memcheck-*' ! -name 'default.supp' \
+      ! -name 'getoff-*' -delete \
+ && rm -rf /opt/valgrind/inst/include /opt/valgrind/inst/lib/pkgconfig \
+           /opt/valgrind/inst/lib/valgrind /opt/valgrind/inst/share
+
+FROM ubuntu:24.04
+# g++/gcc 13 for the user's program; libc6-dbg because Valgrind needs it at
+# startup; coreutils provides stdbuf. No Python.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    g++ gcc libc6-dev libc6-dbg \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /opt/valgrind/inst /opt/valgrind/inst
+COPY record.sh /recorder/record.sh
+RUN chmod 0755 /recorder/record.sh && useradd -m recorder
+# A UTF-8 locale makes GCC quote names as ‘x’, as the old tracer's messages do.
+ENV CPP_TUTOR_CXX_STD=c++17 CPP_TUTOR_C_STD=c17 LANG=C.UTF-8
+USER recorder
+WORKDIR /work

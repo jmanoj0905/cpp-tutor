@@ -3,8 +3,13 @@ name = "cpp-tutor-cli"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "cpp_tutor_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "cpp-tutor"
 path = "src/main.rs"
 
 [dependencies]
+tracelog = { path = "../tracelog" }
