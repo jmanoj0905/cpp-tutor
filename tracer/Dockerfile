@@ -87,6 +87,17 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #        13 puts both in scope from a function's first step. The flag rides
 #        DiVariable -> StackBlock, and each frame gains a "param_names" list
 #        that the call tree labels from.
+#
+# 0009-fast-pointer-classify: classify a printed pointer's target without
+#        naming it. The printer called VG_(describe_addr) on every pointer
+#        value only to learn heap block vs. client segment, and that call
+#        starts with VG_(get_data_description), a search through every
+#        variable of every frame and loaded object for a NAME the printer
+#        never uses (86-94% of Valgrind time on trie, shortestPathDAG and
+#        islands). Null, client-arena and thread-stack targets are now
+#        recognised first (stack before arena, so a malloc'd pthread stack
+#        stays a stack); only the rest (globals, .rodata) still go
+#        through describe_addr. Output is byte-identical.
 COPY patches/ /tmp/patches/
 RUN set -e; for p in /tmp/patches/*.patch; do \
       echo "applying $p"; patch -p1 --fuzz=0 -d /opt/tracer/valgrind < "$p"; \

@@ -1,0 +1,78 @@
+diff --git a/coregrind/m_debuginfo/tytypes.c b/coregrind/m_debuginfo/tytypes.c
+index c336245..b3a70bc 100644
+--- a/coregrind/m_debuginfo/tytypes.c
++++ b/coregrind/m_debuginfo/tytypes.c
+@@ -47,6 +47,8 @@
+ #include "pub_core_oset.h" // pgbovine
+ 
+ #include "pub_tool_mallocfree.h" // pgbovine - potential abstration violation with _tool_.h include, ergh
++#include "pub_core_mallocfree.h" // cpp-tutor: VG_(describe_arena_addr)
++#include "pub_tool_machine.h"    // cpp-tutor: thread stack iteration
+ 
+ /* Does this TyEnt denote a type, as opposed to some other kind of
+    thing? */
+@@ -794,6 +796,55 @@ static TyEnt* pg_resolve_node_override(const XArray* tyents,
+ 
+ 
+ // pgbovine version of ML_(pp_TyEnt_C_ishly)
++// cpp-tutor: classify a printed pointer's target without naming it.
++// VG_(describe_addr) starts with VG_(get_data_description), which searches
++// every variable of every frame and loaded object to NAME the address; the
++// printer below only needs to know heap block vs. client segment vs.
++// anything else, and that search dominated tracing time on pointer-heavy
++// programs. The printer branches the same way as with VG_(describe_addr):
++//  - null: address only. describe_addr could only say otherwise if page
++//    zero were mapped, which vm.mmap_min_addr forbids the unprivileged
++//    tracer user.
++//  - thread stack (incl. redzone, the same range describe_addr checks):
++//    describe_addr says Addr_Variable or Addr_Stack, both of which print
++//    the address only, as Addr_Undescribed does. Checked before the arena
++//    so a malloc'd pthread stack still counts as a stack.
++//  - client arena: describe_addr reaches the same arena check, since a
++//    heap address is not a variable, data symbol or stack address (a
++//    global whose DWARF location derefs into the heap would be, but GCC
++//    emits DW_OP_addr for globals); block_szB and rwoffset are copied
++//    exactly as m_addrinfo.c does.
++//  - anything else (globals, .rodata literals): the original call.
++static void pg_describe_ptr(Addr a, /*OUT*/AddrInfo* ai)
++{
++   if (a == 0) {
++      ai->tag = Addr_Undescribed;
++      return;
++   }
++   {
++      ThreadId tid;
++      Addr stack_min, stack_max;
++      VG_(thread_stack_reset_iter)(&tid);
++      while (VG_(thread_stack_next)(&tid, &stack_min, &stack_max)) {
++         if (stack_min - VG_STACK_REDZONE_SZB <= a && a <= stack_max) {
++            ai->tag = Addr_Undescribed;
++            return;
++         }
++      }
++   }
++   {
++      AddrArenaInfo aai;
++      VG_(describe_arena_addr)(a, &aai);
++      if (aai.name != NULL) {
++         ai->tag = Addr_Block;
++         ai->Addr.Block.block_szB = aai.block_szB;
++         ai->Addr.Block.rwoffset = aai.rwoffset;
++         return;
++      }
++   }
++   VG_(describe_addr)(VG_(current_DiEpoch)(), a, ai);
++}
++
+ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+                          UWord cuOff,
+                          Addr data_addr,
+@@ -968,7 +1019,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+          // and traverse it so that we can visualize it.
+ 
+          AddrInfo ai;
+-         VG_(describe_addr)(VG_(current_DiEpoch)(), ptr_val, &ai);
++         pg_describe_ptr(ptr_val, &ai);
+ 
+          // pgbovine/cpp-tutor: if the static pointee type is a known
+          // container node base (e.g. _List_node_base) and there's an
