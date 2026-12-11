@@ -1,13 +1,11 @@
-diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
---- a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
-+++ b/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
-@@ -388,9 +388,340 @@
-       vg_assert(0); // unhandled
-   }
-   vg_assert(0); // unhandled
-+}
-+
-+
+diff --git a/coregrind/m_debuginfo/tytypes.c b/coregrind/m_debuginfo/tytypes.c
+index 319cb77..0587f89 100644
+--- a/coregrind/m_debuginfo/tytypes.c
++++ b/coregrind/m_debuginfo/tytypes.c
+@@ -390,6 +390,337 @@ SizeT pg_get_elt_size(const XArray* /* of TyEnt */ ents,
+ }
+ 
+ 
 +// pgbovine/cpp-tutor: node-payload recovery helpers.
 +
 +static const HChar* pg_type_name(TyEnt* e)
@@ -87,13 +85,13 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
 +      }
 +   }
 +   return NULL;
- }
- 
++}
++
 +static TyEnt* pg_find_struct_by_name(const XArray* tyents, const HChar* name)
 +{
 +   return pg_find_type_by_name(tyents, name, True);
 +}
- 
++
 +/* Extract the Nth top-level (depth-0) template argument from a name like
 + * "map<int, int, ...>" -> "int". Writes "" into `out` if no arg exists.
 + * Trims surrounding whitespace. */
@@ -342,10 +340,10 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
  // pgbovine version of ML_(pp_TyEnt_C_ishly)
  void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
                           UWord cuOff,
-@@ -565,9 +875,36 @@
+@@ -564,9 +895,36 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
  
           AddrInfo ai;
-          VG_(describe_addr)(ptr_val, &ai);
+          VG_(describe_addr)(VG_(current_DiEpoch)(), ptr_val, &ai);
 +
 +         // pgbovine/cpp-tutor: if the static pointee type is a known
 +         // container node base (e.g. _List_node_base) and there's an
@@ -380,7 +378,7 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
  
             Addr block_base_addr = ptr_val - ai.Addr.Block.rwoffset;
  
-@@ -612,7 +949,7 @@
+@@ -611,7 +969,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
                 } else {
                   VG_(fprintf)(trace_fp, ",\n  ");
                 }
@@ -389,7 +387,7 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
                                    is_mem_defined_func, encoded_addrs, trace_fp);
                 cur_addr += element_size;
               }
-@@ -683,7 +1020,7 @@
+@@ -682,7 +1040,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
                       VG_(fprintf)(trace_fp, ",\n  ");
                     }
  
@@ -398,7 +396,7 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
                                        is_mem_defined_func, encoded_addrs, trace_fp);
  
                     // if it's a '\0' character, then BREAK out of the
-@@ -770,6 +1107,28 @@
+@@ -769,6 +1127,28 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
           // TODO: handle unions later, let's just focus on structs for now
           vg_assert(ent->Te.TyStOrUn.isStruct);
  
@@ -427,7 +425,7 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
           VG_(fprintf)(trace_fp,
                        "{\"addr\":\"%p\", \"kind\":\"struct\", \"type\":\"%s\", \"val\": {\n  ",
                        (void*)data_addr,
-@@ -827,17 +1186,21 @@
+@@ -826,17 +1206,21 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
             }
  
             Addr field_base_addr = data_addr + field_offset;

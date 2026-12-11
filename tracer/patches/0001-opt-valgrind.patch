@@ -1,0 +1,3234 @@
+diff --git a/coregrind/m_debuginfo/debuginfo.c b/coregrind/m_debuginfo/debuginfo.c
+index 87bce8b..6f48eac 100644
+--- a/coregrind/m_debuginfo/debuginfo.c
++++ b/coregrind/m_debuginfo/debuginfo.c
+@@ -75,6 +75,1406 @@
+ #define DEBUG_EPOCHS 0
+ 
+ 
++#include "pub_tool_libcbase.h"
++#include "pub_tool_mallocfree.h"
++
++// pgbovine - super hacky -- INLINED json.h and json.c from here:
++// http://git.ozlabs.org/?p=ccan;a=tree;f=ccan/json;hb=HEAD
++// http://stackoverflow.com/a/6588482
++// BEGIN json.c -- changed slightly to use Valgrind's libc functions
++
++/*
++  Copyright (C) 2011 Joseph A. Adams (joeyadams3.14159@gmail.com)
++  All rights reserved.
++
++  Permission is hereby granted, free of charge, to any person obtaining a copy
++  of this software and associated documentation files (the "Software"), to deal
++  in the Software without restriction, including without limitation the rights
++  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++  copies of the Software, and to permit persons to whom the Software is
++  furnished to do so, subject to the following conditions:
++
++  The above copyright notice and this permission notice shall be included in
++  all copies or substantial portions of the Software.
++
++  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++  THE SOFTWARE.
++*/
++
++#include <stdint.h>
++
++#define out_of_memory() do {                    \
++    VG_(printf)("JSON lib: Out of memory.\n");    \
++    vg_assert(0);                     \
++  } while (0)
++
++/* Sadly, strdup is not portable. */
++static char *json_strdup(const char *str)
++{
++  char *ret = (char*) VG_(malloc)("json_strdup", VG_(strlen)(str) + 1);
++  if (ret == NULL)
++    out_of_memory();
++  VG_(strcpy)(ret, str);
++  return ret;
++}
++
++/* String buffer */
++
++typedef struct
++{
++  char *cur;
++  char *end;
++  char *start;
++} SB;
++
++static void sb_init(SB *sb)
++{
++  sb->start = (char*) VG_(malloc)("sb_init", 17);
++  if (sb->start == NULL)
++    out_of_memory();
++  sb->cur = sb->start;
++  sb->end = sb->start + 16;
++}
++
++/* sb and need may be evaluated multiple times. */
++#define sb_need(sb, need) do {                  \
++    if ((sb)->end - (sb)->cur < (need))     \
++      sb_grow(sb, need);                  \
++  } while (0)
++
++static void sb_grow(SB *sb, int need)
++{
++  size_t length = sb->cur - sb->start;
++  size_t alloc = sb->end - sb->start;
++  
++  do {
++    alloc *= 2;
++  } while (alloc < length + need);
++  
++  sb->start = (char*) VG_(realloc)("sb_grow", sb->start, alloc + 1);
++  if (sb->start == NULL)
++    out_of_memory();
++  sb->cur = sb->start + length;
++  sb->end = sb->start + alloc;
++}
++
++static void sb_put(SB *sb, const char *bytes, int count)
++{
++  sb_need(sb, count);
++  VG_(memcpy)(sb->cur, bytes, count);
++  sb->cur += count;
++}
++
++#define sb_putc(sb, c) do {         \
++    if ((sb)->cur >= (sb)->end) \
++      sb_grow(sb, 1);         \
++    *(sb)->cur++ = (c);         \
++  } while (0)
++
++static void sb_puts(SB *sb, const char *str)
++{
++  sb_put(sb, str, VG_(strlen)(str));
++}
++
++static char *sb_finish(SB *sb)
++{
++  *sb->cur = 0;
++  vg_assert(sb->start <= sb->cur && VG_(strlen)(sb->start) == (size_t)(sb->cur - sb->start));
++  return sb->start;
++}
++
++static void sb_free(SB *sb)
++{
++  VG_(free)(sb->start);
++}
++
++/*
++ * Unicode helper functions
++ *
++ * These are taken from the ccan/charset module and customized a bit.
++ * Putting them here means the compiler can (choose to) inline them,
++ * and it keeps ccan/json from having a dependency.
++ */
++
++/*
++ * Type for Unicode codepoints.
++ * We need our own because wchar_t might be 16 bits.
++ */
++typedef uint32_t uchar_t;
++
++/*
++ * Validate a single UTF-8 character starting at @s.
++ * The string must be null-terminated.
++ *
++ * If it's valid, return its length (1 thru 4).
++ * If it's invalid or clipped, return 0.
++ *
++ * This function implements the syntax given in RFC3629, which is
++ * the same as that given in The Unicode Standard, Version 6.0.
++ *
++ * It has the following properties:
++ *
++ *  * All codepoints U+0000..U+10FFFF may be encoded,
++ *    except for U+D800..U+DFFF, which are reserved
++ *    for UTF-16 surrogate pair encoding.
++ *  * UTF-8 byte sequences longer than 4 bytes are not permitted,
++ *    as they exceed the range of Unicode.
++ *  * The sixty-six Unicode "non-characters" are permitted
++ *    (namely, U+FDD0..U+FDEF, U+xxFFFE, and U+xxFFFF).
++ */
++static int utf8_validate_cz(const char *s)
++{
++  unsigned char c = *s++;
++  
++  if (c <= 0x7F) {        /* 00..7F */
++    return 1;
++  } else if (c <= 0xC1) { /* 80..C1 */
++    /* Disallow overlong 2-byte sequence. */
++    return 0;
++  } else if (c <= 0xDF) { /* C2..DF */
++    /* Make sure subsequent byte is in the range 0x80..0xBF. */
++    if (((unsigned char)*s++ & 0xC0) != 0x80)
++      return 0;
++    
++    return 2;
++  } else if (c <= 0xEF) { /* E0..EF */
++    /* Disallow overlong 3-byte sequence. */
++    if (c == 0xE0 && (unsigned char)*s < 0xA0)
++      return 0;
++    
++    /* Disallow U+D800..U+DFFF. */
++    if (c == 0xED && (unsigned char)*s > 0x9F)
++      return 0;
++    
++    /* Make sure subsequent bytes are in the range 0x80..0xBF. */
++    if (((unsigned char)*s++ & 0xC0) != 0x80)
++      return 0;
++    if (((unsigned char)*s++ & 0xC0) != 0x80)
++      return 0;
++    
++    return 3;
++  } else if (c <= 0xF4) { /* F0..F4 */
++    /* Disallow overlong 4-byte sequence. */
++    if (c == 0xF0 && (unsigned char)*s < 0x90)
++      return 0;
++    
++    /* Disallow codepoints beyond U+10FFFF. */
++    if (c == 0xF4 && (unsigned char)*s > 0x8F)
++      return 0;
++    
++    /* Make sure subsequent bytes are in the range 0x80..0xBF. */
++    if (((unsigned char)*s++ & 0xC0) != 0x80)
++      return 0;
++    if (((unsigned char)*s++ & 0xC0) != 0x80)
++      return 0;
++    if (((unsigned char)*s++ & 0xC0) != 0x80)
++      return 0;
++    
++    return 4;
++  } else {                /* F5..FF */
++    return 0;
++  }
++}
++
++/* Validate a null-terminated UTF-8 string. */
++static bool utf8_validate(const char *s)
++{
++  int len;
++  
++  for (; *s != 0; s += len) {
++    len = utf8_validate_cz(s);
++    if (len == 0)
++      return false;
++  }
++  
++  return true;
++}
++
++/*
++ * Read a single UTF-8 character starting at @s,
++ * returning the length, in bytes, of the character read.
++ *
++ * This function assumes input is valid UTF-8,
++ * and that there are enough characters in front of @s.
++ */
++static int utf8_read_char(const char *s, uchar_t *out)
++{
++  const unsigned char *c = (const unsigned char*) s;
++  
++  vg_assert(utf8_validate_cz(s));
++
++  if (c[0] <= 0x7F) {
++    /* 00..7F */
++    *out = c[0];
++    return 1;
++  } else if (c[0] <= 0xDF) {
++    /* C2..DF (unless input is invalid) */
++    *out = ((uchar_t)c[0] & 0x1F) << 6 |
++           ((uchar_t)c[1] & 0x3F);
++    return 2;
++  } else if (c[0] <= 0xEF) {
++    /* E0..EF */
++    *out = ((uchar_t)c[0] &  0xF) << 12 |
++           ((uchar_t)c[1] & 0x3F) << 6  |
++           ((uchar_t)c[2] & 0x3F);
++    return 3;
++  } else {
++    /* F0..F4 (unless input is invalid) */
++    *out = ((uchar_t)c[0] &  0x7) << 18 |
++           ((uchar_t)c[1] & 0x3F) << 12 |
++           ((uchar_t)c[2] & 0x3F) << 6  |
++           ((uchar_t)c[3] & 0x3F);
++    return 4;
++  }
++}
++
++/*
++ * Write a single UTF-8 character to @s,
++ * returning the length, in bytes, of the character written.
++ *
++ * @unicode must be U+0000..U+10FFFF, but not U+D800..U+DFFF.
++ *
++ * This function will write up to 4 bytes to @out.
++ */
++static int utf8_write_char(uchar_t unicode, char *out)
++{
++  unsigned char *o = (unsigned char*) out;
++  
++  vg_assert(unicode <= 0x10FFFF && !(unicode >= 0xD800 && unicode <= 0xDFFF));
++
++  if (unicode <= 0x7F) {
++    /* U+0000..U+007F */
++    *o++ = unicode;
++    return 1;
++  } else if (unicode <= 0x7FF) {
++    /* U+0080..U+07FF */
++    *o++ = 0xC0 | unicode >> 6;
++    *o++ = 0x80 | (unicode & 0x3F);
++    return 2;
++  } else if (unicode <= 0xFFFF) {
++    /* U+0800..U+FFFF */
++    *o++ = 0xE0 | unicode >> 12;
++    *o++ = 0x80 | (unicode >> 6 & 0x3F);
++    *o++ = 0x80 | (unicode & 0x3F);
++    return 3;
++  } else {
++    /* U+10000..U+10FFFF */
++    *o++ = 0xF0 | unicode >> 18;
++    *o++ = 0x80 | (unicode >> 12 & 0x3F);
++    *o++ = 0x80 | (unicode >> 6 & 0x3F);
++    *o++ = 0x80 | (unicode & 0x3F);
++    return 4;
++  }
++}
++
++/*
++ * Compute the Unicode codepoint of a UTF-16 surrogate pair.
++ *
++ * @uc should be 0xD800..0xDBFF, and @lc should be 0xDC00..0xDFFF.
++ * If they aren't, this function returns false.
++ */
++static bool from_surrogate_pair(uint16_t uc, uint16_t lc, uchar_t *unicode)
++{
++  if (uc >= 0xD800 && uc <= 0xDBFF && lc >= 0xDC00 && lc <= 0xDFFF) {
++    *unicode = 0x10000 + ((((uchar_t)uc & 0x3FF) << 10) | (lc & 0x3FF));
++    return true;
++  } else {
++    return false;
++  }
++}
++
++/*
++ * Construct a UTF-16 surrogate pair given a Unicode codepoint.
++ *
++ * @unicode must be U+10000..U+10FFFF.
++ */
++static void to_surrogate_pair(uchar_t unicode, uint16_t *uc, uint16_t *lc)
++{
++  uchar_t n;
++  
++  vg_assert(unicode >= 0x10000 && unicode <= 0x10FFFF);
++  
++  n = unicode - 0x10000;
++  *uc = ((n >> 10) & 0x3FF) | 0xD800;
++  *lc = (n & 0x3FF) | 0xDC00;
++}
++
++#define is_space(c) ((c) == '\t' || (c) == '\n' || (c) == '\r' || (c) == ' ')
++#define is_digit(c) ((c) >= '0' && (c) <= '9')
++
++static bool parse_value     (const char **sp, JsonNode        **out);
++static bool parse_string    (const char **sp, char            **out);
++static bool parse_number    (const char **sp, double           *out);
++static bool parse_array     (const char **sp, JsonNode        **out);
++static bool parse_object    (const char **sp, JsonNode        **out);
++static bool parse_hex16     (const char **sp, uint16_t         *out);
++
++static bool expect_literal  (const char **sp, const char *str);
++static void skip_space      (const char **sp);
++
++static void emit_value              (SB *out, const JsonNode *node);
++static void emit_value_indented     (SB *out, const JsonNode *node, const char *space, int indent_level);
++static void emit_string             (SB *out, const char *str);
++static void emit_number             (SB *out, double num);
++static void emit_array              (SB *out, const JsonNode *array);
++static void emit_array_indented     (SB *out, const JsonNode *array, const char *space, int indent_level);
++static void emit_object             (SB *out, const JsonNode *object);
++static void emit_object_indented    (SB *out, const JsonNode *object, const char *space, int indent_level);
++
++static int write_hex16(char *out, uint16_t val);
++
++static JsonNode *mknode(JsonTag tag);
++static void append_node(JsonNode *parent, JsonNode *child);
++static void prepend_node(JsonNode *parent, JsonNode *child);
++static void append_member(JsonNode *object, char *key, JsonNode *value);
++
++/* Assertion-friendly validity checks */
++static bool tag_is_valid(unsigned int tag);
++static bool number_is_valid(const char *num);
++
++JsonNode *json_decode(const char *json)
++{
++  const char *s = json;
++  JsonNode *ret;
++  
++  skip_space(&s);
++  if (!parse_value(&s, &ret))
++    return NULL;
++  
++  skip_space(&s);
++  if (*s != 0) {
++    json_delete(ret);
++    return NULL;
++  }
++  
++  return ret;
++}
++
++char *json_encode(const JsonNode *node)
++{
++  return json_stringify(node, NULL);
++}
++
++char *json_encode_string(const char *str)
++{
++  SB sb;
++  sb_init(&sb);
++  
++  emit_string(&sb, str);
++  
++  return sb_finish(&sb);
++}
++
++char *json_stringify(const JsonNode *node, const char *space)
++{
++  SB sb;
++  sb_init(&sb);
++  
++  if (space != NULL)
++    emit_value_indented(&sb, node, space, 0);
++  else
++    emit_value(&sb, node);
++  
++  return sb_finish(&sb);
++}
++
++void json_delete(JsonNode *node)
++{
++  if (node != NULL) {
++    json_remove_from_parent(node);
++    
++    switch (node->tag) {
++      case JSON_STRING:
++        VG_(free)(node->string_);
++        break;
++      case JSON_ARRAY:
++      case JSON_OBJECT:
++      {
++        JsonNode *child, *next;
++        for (child = node->children.head; child != NULL; child = next) {
++          next = child->next;
++          json_delete(child);
++        }
++        break;
++      }
++      default:;
++    }
++    
++    VG_(free)(node);
++  }
++}
++
++bool json_validate(const char *json)
++{
++  const char *s = json;
++  
++  skip_space(&s);
++  if (!parse_value(&s, NULL))
++    return false;
++  
++  skip_space(&s);
++  if (*s != 0)
++    return false;
++  
++  return true;
++}
++
++JsonNode *json_find_element(JsonNode *array, int index)
++{
++  JsonNode *element;
++  int i = 0;
++  
++  if (array == NULL || array->tag != JSON_ARRAY)
++    return NULL;
++  
++  json_foreach(element, array) {
++    if (i == index)
++      return element;
++    i++;
++  }
++  
++  return NULL;
++}
++
++JsonNode *json_find_member(JsonNode *object, const char *name)
++{
++  JsonNode *member;
++  
++  if (object == NULL || object->tag != JSON_OBJECT)
++    return NULL;
++  
++  json_foreach(member, object)
++    if (VG_(strcmp)(member->key, name) == 0)
++      return member;
++  
++  return NULL;
++}
++
++JsonNode *json_first_child(const JsonNode *node)
++{
++  if (node != NULL && (node->tag == JSON_ARRAY || node->tag == JSON_OBJECT))
++    return node->children.head;
++  return NULL;
++}
++
++static JsonNode *mknode(JsonTag tag)
++{
++  JsonNode *ret = (JsonNode*) VG_(calloc)("mknode", 1, sizeof(JsonNode));
++  if (ret == NULL)
++    out_of_memory();
++  ret->tag = tag;
++  return ret;
++}
++
++JsonNode *json_mknull(void)
++{
++  return mknode(JSON_NULL);
++}
++
++JsonNode *json_mkbool(bool b)
++{
++  JsonNode *ret = mknode(JSON_BOOL);
++  ret->bool_ = b;
++  return ret;
++}
++
++static JsonNode *mkstring(char *s)
++{
++  JsonNode *ret = mknode(JSON_STRING);
++  ret->string_ = s;
++  return ret;
++}
++
++JsonNode *json_mkstring(const char *s)
++{
++  return mkstring(json_strdup(s));
++}
++
++JsonNode *json_mknumber(double n)
++{
++  JsonNode *node = mknode(JSON_NUMBER);
++  node->number_ = n;
++  return node;
++}
++
++JsonNode *json_mkarray(void)
++{
++  return mknode(JSON_ARRAY);
++}
++
++JsonNode *json_mkobject(void)
++{
++  return mknode(JSON_OBJECT);
++}
++
++static void append_node(JsonNode *parent, JsonNode *child)
++{
++  child->parent = parent;
++  child->prev = parent->children.tail;
++  child->next = NULL;
++  
++  if (parent->children.tail != NULL)
++    parent->children.tail->next = child;
++  else
++    parent->children.head = child;
++  parent->children.tail = child;
++}
++
++static void prepend_node(JsonNode *parent, JsonNode *child)
++{
++  child->parent = parent;
++  child->prev = NULL;
++  child->next = parent->children.head;
++  
++  if (parent->children.head != NULL)
++    parent->children.head->prev = child;
++  else
++    parent->children.tail = child;
++  parent->children.head = child;
++}
++
++static void append_member(JsonNode *object, char *key, JsonNode *value)
++{
++  value->key = key;
++  append_node(object, value);
++}
++
++void json_append_element(JsonNode *array, JsonNode *element)
++{
++  vg_assert(array->tag == JSON_ARRAY);
++  vg_assert(element->parent == NULL);
++  
++  append_node(array, element);
++}
++
++void json_prepend_element(JsonNode *array, JsonNode *element)
++{
++  vg_assert(array->tag == JSON_ARRAY);
++  vg_assert(element->parent == NULL);
++  
++  prepend_node(array, element);
++}
++
++void json_append_member(JsonNode *object, const char *key, JsonNode *value)
++{
++  vg_assert(object->tag == JSON_OBJECT);
++  vg_assert(value->parent == NULL);
++  
++  append_member(object, json_strdup(key), value);
++}
++
++void json_prepend_member(JsonNode *object, const char *key, JsonNode *value)
++{
++  vg_assert(object->tag == JSON_OBJECT);
++  vg_assert(value->parent == NULL);
++  
++  value->key = json_strdup(key);
++  prepend_node(object, value);
++}
++
++void json_remove_from_parent(JsonNode *node)
++{
++  JsonNode *parent = node->parent;
++  
++  if (parent != NULL) {
++    if (node->prev != NULL)
++      node->prev->next = node->next;
++    else
++      parent->children.head = node->next;
++    if (node->next != NULL)
++      node->next->prev = node->prev;
++    else
++      parent->children.tail = node->prev;
++    
++    VG_(free)(node->key);
++    
++    node->parent = NULL;
++    node->prev = node->next = NULL;
++    node->key = NULL;
++  }
++}
++
++static bool parse_value(const char **sp, JsonNode **out)
++{
++  const char *s = *sp;
++  
++  switch (*s) {
++    case 'n':
++      if (expect_literal(&s, "null")) {
++        if (out)
++          *out = json_mknull();
++        *sp = s;
++        return true;
++      }
++      return false;
++    
++    case 'f':
++      if (expect_literal(&s, "false")) {
++        if (out)
++          *out = json_mkbool(false);
++        *sp = s;
++        return true;
++      }
++      return false;
++    
++    case 't':
++      if (expect_literal(&s, "true")) {
++        if (out)
++          *out = json_mkbool(true);
++        *sp = s;
++        return true;
++      }
++      return false;
++    
++    case '"': {
++      char *str;
++      if (parse_string(&s, out ? &str : NULL)) {
++        if (out)
++          *out = mkstring(str);
++        *sp = s;
++        return true;
++      }
++      return false;
++    }
++    
++    case '[':
++      if (parse_array(&s, out)) {
++        *sp = s;
++        return true;
++      }
++      return false;
++    
++    case '{':
++      if (parse_object(&s, out)) {
++        *sp = s;
++        return true;
++      }
++      return false;
++    
++    default: {
++      double num;
++      if (parse_number(&s, out ? &num : NULL)) {
++        if (out)
++          *out = json_mknumber(num);
++        *sp = s;
++        return true;
++      }
++      return false;
++    }
++  }
++}
++
++static bool parse_array(const char **sp, JsonNode **out)
++{
++  const char *s = *sp;
++  JsonNode *ret = out ? json_mkarray() : NULL;
++  JsonNode *element;
++  
++  if (*s++ != '[')
++    goto failure;
++  skip_space(&s);
++  
++  if (*s == ']') {
++    s++;
++    goto success;
++  }
++  
++  for (;;) {
++    if (!parse_value(&s, out ? &element : NULL))
++      goto failure;
++    skip_space(&s);
++    
++    if (out)
++      json_append_element(ret, element);
++    
++    if (*s == ']') {
++      s++;
++      goto success;
++    }
++    
++    if (*s++ != ',')
++      goto failure;
++    skip_space(&s);
++  }
++  
++success:
++  *sp = s;
++  if (out)
++    *out = ret;
++  return true;
++
++failure:
++  json_delete(ret);
++  return false;
++}
++
++static bool parse_object(const char **sp, JsonNode **out)
++{
++  const char *s = *sp;
++  JsonNode *ret = out ? json_mkobject() : NULL;
++  char *key;
++  JsonNode *value;
++  
++  if (*s++ != '{')
++    goto failure;
++  skip_space(&s);
++  
++  if (*s == '}') {
++    s++;
++    goto success;
++  }
++  
++  for (;;) {
++    if (!parse_string(&s, out ? &key : NULL))
++      goto failure;
++    skip_space(&s);
++    
++    if (*s++ != ':')
++      goto failure_free_key;
++    skip_space(&s);
++    
++    if (!parse_value(&s, out ? &value : NULL))
++      goto failure_free_key;
++    skip_space(&s);
++    
++    if (out)
++      append_member(ret, key, value);
++    
++    if (*s == '}') {
++      s++;
++      goto success;
++    }
++    
++    if (*s++ != ',')
++      goto failure;
++    skip_space(&s);
++  }
++  
++success:
++  *sp = s;
++  if (out)
++    *out = ret;
++  return true;
++
++failure_free_key:
++  if (out)
++    VG_(free)(key);
++failure:
++  json_delete(ret);
++  return false;
++}
++
++bool parse_string(const char **sp, char **out)
++{
++  const char *s = *sp;
++  SB sb;
++  char throwaway_buffer[4];
++    /* enough space for a UTF-8 character */
++  char *b;
++  
++  if (*s++ != '"')
++    return false;
++  
++  if (out) {
++    sb_init(&sb);
++    sb_need(&sb, 4);
++    b = sb.cur;
++  } else {
++    b = throwaway_buffer;
++  }
++  
++  while (*s != '"') {
++    unsigned char c = *s++;
++    
++    /* Parse next character, and write it to b. */
++    if (c == '\\') {
++      c = *s++;
++      switch (c) {
++        case '"':
++        case '\\':
++        case '/':
++          *b++ = c;
++          break;
++        case 'b':
++          *b++ = '\b';
++          break;
++        case 'f':
++          *b++ = '\f';
++          break;
++        case 'n':
++          *b++ = '\n';
++          break;
++        case 'r':
++          *b++ = '\r';
++          break;
++        case 't':
++          *b++ = '\t';
++          break;
++        case 'u':
++        {
++          uint16_t uc, lc;
++          uchar_t unicode;
++          
++          if (!parse_hex16(&s, &uc))
++            goto failed;
++          
++          if (uc >= 0xD800 && uc <= 0xDFFF) {
++            /* Handle UTF-16 surrogate pair. */
++            if (*s++ != '\\' || *s++ != 'u' || !parse_hex16(&s, &lc))
++              goto failed; /* Incomplete surrogate pair. */
++            if (!from_surrogate_pair(uc, lc, &unicode))
++              goto failed; /* Invalid surrogate pair. */
++          } else if (uc == 0) {
++            /* Disallow "\u0000". */
++            goto failed;
++          } else {
++            unicode = uc;
++          }
++          
++          b += utf8_write_char(unicode, b);
++          break;
++        }
++        default:
++          /* Invalid escape */
++          goto failed;
++      }
++    } else if (c <= 0x1F) {
++      /* Control characters are not allowed in string literals. */
++      goto failed;
++    } else {
++      /* Validate and echo a UTF-8 character. */
++      int len;
++      
++      s--;
++      len = utf8_validate_cz(s);
++      if (len == 0)
++        goto failed; /* Invalid UTF-8 character. */
++      
++      while (len--)
++        *b++ = *s++;
++    }
++    
++    /*
++     * Update sb to know about the new bytes,
++     * and set up b to write another character.
++     */
++    if (out) {
++      sb.cur = b;
++      sb_need(&sb, 4);
++      b = sb.cur;
++    } else {
++      b = throwaway_buffer;
++    }
++  }
++  s++;
++  
++  if (out)
++    *out = sb_finish(&sb);
++  *sp = s;
++  return true;
++
++failed:
++  if (out)
++    sb_free(&sb);
++  return false;
++}
++
++/*
++ * The JSON spec says that a number shall follow this precise pattern
++ * (spaces and quotes added for readability):
++ *   '-'? (0 | [1-9][0-9]*) ('.' [0-9]+)? ([Ee] [+-]? [0-9]+)?
++ *
++ * However, some JSON parsers are more liberal.  For instance, PHP accepts
++ * '.5' and '1.'.  JSON.parse accepts '+3'.
++ *
++ * This function takes the strict approach.
++ */
++bool parse_number(const char **sp, double *out)
++{
++  const char *s = *sp;
++
++  /* '-'? */
++  if (*s == '-')
++    s++;
++
++  /* (0 | [1-9][0-9]*) */
++  if (*s == '0') {
++    s++;
++  } else {
++    if (!is_digit(*s))
++      return false;
++    do {
++      s++;
++    } while (is_digit(*s));
++  }
++
++  /* ('.' [0-9]+)? */
++  if (*s == '.') {
++    s++;
++    if (!is_digit(*s))
++      return false;
++    do {
++      s++;
++    } while (is_digit(*s));
++  }
++
++  /* ([Ee] [+-]? [0-9]+)? */
++  if (*s == 'E' || *s == 'e') {
++    s++;
++    if (*s == '+' || *s == '-')
++      s++;
++    if (!is_digit(*s))
++      return false;
++    do {
++      s++;
++    } while (is_digit(*s));
++  }
++
++  if (out)
++    *out = VG_(strtod)(*sp, NULL);
++
++  *sp = s;
++  return true;
++}
++
++static void skip_space(const char **sp)
++{
++  const char *s = *sp;
++  while (is_space(*s))
++    s++;
++  *sp = s;
++}
++
++static void emit_value(SB *out, const JsonNode *node)
++{
++  vg_assert(tag_is_valid(node->tag));
++  switch (node->tag) {
++    case JSON_NULL:
++      sb_puts(out, "null");
++      break;
++    case JSON_BOOL:
++      sb_puts(out, node->bool_ ? "true" : "false");
++      break;
++    case JSON_STRING:
++      emit_string(out, node->string_);
++      break;
++    case JSON_NUMBER:
++      emit_number(out, node->number_);
++      break;
++    case JSON_ARRAY:
++      emit_array(out, node);
++      break;
++    case JSON_OBJECT:
++      emit_object(out, node);
++      break;
++    default:
++      vg_assert(false);
++  }
++}
++
++void emit_value_indented(SB *out, const JsonNode *node, const char *space, int indent_level)
++{
++  vg_assert(tag_is_valid(node->tag));
++  switch (node->tag) {
++    case JSON_NULL:
++      sb_puts(out, "null");
++      break;
++    case JSON_BOOL:
++      sb_puts(out, node->bool_ ? "true" : "false");
++      break;
++    case JSON_STRING:
++      emit_string(out, node->string_);
++      break;
++    case JSON_NUMBER:
++      emit_number(out, node->number_);
++      break;
++    case JSON_ARRAY:
++      emit_array_indented(out, node, space, indent_level);
++      break;
++    case JSON_OBJECT:
++      emit_object_indented(out, node, space, indent_level);
++      break;
++    default:
++      vg_assert(false);
++  }
++}
++
++static void emit_array(SB *out, const JsonNode *array)
++{
++  const JsonNode *element;
++  
++  sb_putc(out, '[');
++  json_foreach(element, array) {
++    emit_value(out, element);
++    if (element->next != NULL)
++      sb_putc(out, ',');
++  }
++  sb_putc(out, ']');
++}
++
++static void emit_array_indented(SB *out, const JsonNode *array, const char *space, int indent_level)
++{
++  const JsonNode *element = array->children.head;
++  int i;
++  
++  if (element == NULL) {
++    sb_puts(out, "[]");
++    return;
++  }
++  
++  sb_puts(out, "[\n");
++  while (element != NULL) {
++    for (i = 0; i < indent_level + 1; i++)
++      sb_puts(out, space);
++    emit_value_indented(out, element, space, indent_level + 1);
++    
++    element = element->next;
++    sb_puts(out, element != NULL ? ",\n" : "\n");
++  }
++  for (i = 0; i < indent_level; i++)
++    sb_puts(out, space);
++  sb_putc(out, ']');
++}
++
++static void emit_object(SB *out, const JsonNode *object)
++{
++  const JsonNode *member;
++  
++  sb_putc(out, '{');
++  json_foreach(member, object) {
++    emit_string(out, member->key);
++    sb_putc(out, ':');
++    emit_value(out, member);
++    if (member->next != NULL)
++      sb_putc(out, ',');
++  }
++  sb_putc(out, '}');
++}
++
++static void emit_object_indented(SB *out, const JsonNode *object, const char *space, int indent_level)
++{
++  const JsonNode *member = object->children.head;
++  int i;
++  
++  if (member == NULL) {
++    sb_puts(out, "{}");
++    return;
++  }
++  
++  sb_puts(out, "{\n");
++  while (member != NULL) {
++    for (i = 0; i < indent_level + 1; i++)
++      sb_puts(out, space);
++    emit_string(out, member->key);
++    sb_puts(out, ": ");
++    emit_value_indented(out, member, space, indent_level + 1);
++    
++    member = member->next;
++    sb_puts(out, member != NULL ? ",\n" : "\n");
++  }
++  for (i = 0; i < indent_level; i++)
++    sb_puts(out, space);
++  sb_putc(out, '}');
++}
++
++void emit_string(SB *out, const char *str)
++{
++  bool escape_unicode = false;
++  const char *s = str;
++  char *b;
++  
++  // modified by pgbovine to remove the original assertion and instead to simply
++  // print out an unknown symbol like "???" for non-UTF8-encodable strings:
++  //vg_assert(utf8_validate(str));
++  if (!utf8_validate(str)) {
++    sb_need(out, 14);
++    b = out->cur;
++    *b++ = '"';
++    *b++ = '?';
++    *b++ = '?';
++    *b++ = '?';
++    *b++ = '"';
++    out->cur = b;
++    return; // exit early!!!
++  }
++  
++  /*
++   * 14 bytes is enough space to write up to two
++   * \uXXXX escapes and two quotation marks.
++   */
++  sb_need(out, 14);
++  b = out->cur;
++  
++  *b++ = '"';
++  while (*s != 0) {
++    unsigned char c = *s++;
++    
++    /* Encode the next character, and write it to b. */
++    switch (c) {
++      case '"':
++        *b++ = '\\';
++        *b++ = '"';
++        break;
++      case '\\':
++        *b++ = '\\';
++        *b++ = '\\';
++        break;
++      case '\b':
++        *b++ = '\\';
++        *b++ = 'b';
++        break;
++      case '\f':
++        *b++ = '\\';
++        *b++ = 'f';
++        break;
++      case '\n':
++        *b++ = '\\';
++        *b++ = 'n';
++        break;
++      case '\r':
++        *b++ = '\\';
++        *b++ = 'r';
++        break;
++      case '\t':
++        *b++ = '\\';
++        *b++ = 't';
++        break;
++      default: {
++        int len;
++        
++        s--;
++        len = utf8_validate_cz(s);
++        
++        if (len == 0) {
++          /*
++           * Handle invalid UTF-8 character gracefully in production
++           * by writing a replacement character (U+FFFD)
++           * and skipping a single byte.
++           *
++           * This should never happen when assertions are enabled
++           * due to the assertion at the beginning of this function.
++           */
++          vg_assert(false);
++          if (escape_unicode) {
++            VG_(strcpy)(b, "\\uFFFD");
++            b += 6;
++          } else {
++            *b++ = 0xEF;
++            *b++ = 0xBF;
++            *b++ = 0xBD;
++          }
++          s++;
++        } else if (c < 0x1F || (c >= 0x80 && escape_unicode)) {
++          /* Encode using \u.... */
++          uint32_t unicode;
++          
++          s += utf8_read_char(s, &unicode);
++          
++          if (unicode <= 0xFFFF) {
++            *b++ = '\\';
++            *b++ = 'u';
++            b += write_hex16(b, unicode);
++          } else {
++            /* Produce a surrogate pair. */
++            uint16_t uc, lc;
++            vg_assert(unicode <= 0x10FFFF);
++            to_surrogate_pair(unicode, &uc, &lc);
++            *b++ = '\\';
++            *b++ = 'u';
++            b += write_hex16(b, uc);
++            *b++ = '\\';
++            *b++ = 'u';
++            b += write_hex16(b, lc);
++          }
++        } else {
++          /* Write the character directly. */
++          while (len--)
++            *b++ = *s++;
++        }
++        
++        break;
++      }
++    }
++  
++    /*
++     * Update *out to know about the new bytes,
++     * and set up b to write another encoded character.
++     */
++    out->cur = b;
++    sb_need(out, 14);
++    b = out->cur;
++  }
++  *b++ = '"';
++  
++  out->cur = b;
++}
++
++static void emit_number(SB *out, double num)
++{
++  /*
++   * This isn't exactly how JavaScript renders numbers,
++   * but it should produce valid JSON for reasonable numbers
++   * preserve precision well enough, and avoid some oddities
++   * like 0.3 -> 0.299999999999999988898 .
++   */
++  char buf[64];
++  VG_(sprintf)(buf, "%.16g", num);
++  
++  if (number_is_valid(buf))
++    sb_puts(out, buf);
++  else
++    sb_puts(out, "null");
++}
++
++static bool tag_is_valid(unsigned int tag)
++{
++  return (/* tag >= JSON_NULL && */ tag <= JSON_OBJECT);
++}
++
++static bool number_is_valid(const char *num)
++{
++  return (parse_number(&num, NULL) && *num == '\0');
++}
++
++static bool expect_literal(const char **sp, const char *str)
++{
++  const char *s = *sp;
++  
++  while (*str != '\0')
++    if (*s++ != *str++)
++      return false;
++  
++  *sp = s;
++  return true;
++}
++
++/*
++ * Parses exactly 4 hex characters (capital or lowercase).
++ * Fails if any input chars are not [0-9A-Fa-f].
++ */
++static bool parse_hex16(const char **sp, uint16_t *out)
++{
++  const char *s = *sp;
++  uint16_t ret = 0;
++  uint16_t i;
++  uint16_t tmp;
++  char c;
++
++  for (i = 0; i < 4; i++) {
++    c = *s++;
++    if (c >= '0' && c <= '9')
++      tmp = c - '0';
++    else if (c >= 'A' && c <= 'F')
++      tmp = c - 'A' + 10;
++    else if (c >= 'a' && c <= 'f')
++      tmp = c - 'a' + 10;
++    else
++      return false;
++
++    ret <<= 4;
++    ret += tmp;
++  }
++  
++  if (out)
++    *out = ret;
++  *sp = s;
++  return true;
++}
++
++/*
++ * Encodes a 16-bit number into hexadecimal,
++ * writing exactly 4 hex chars.
++ */
++static int write_hex16(char *out, uint16_t val)
++{
++  const char *hex = "0123456789ABCDEF";
++  
++  *out++ = hex[(val >> 12) & 0xF];
++  *out++ = hex[(val >> 8)  & 0xF];
++  *out++ = hex[(val >> 4)  & 0xF];
++  *out++ = hex[ val        & 0xF];
++  
++  return 4;
++}
++
++bool json_check(const JsonNode *node, char errmsg[256])
++{
++  #define problem(...) do { \
++      if (errmsg != NULL) \
++        VG_(snprintf)(errmsg, 256, __VA_ARGS__); \
++      return false; \
++    } while (0)
++  
++  if (node->key != NULL && !utf8_validate(node->key))
++    problem("key contains invalid UTF-8");
++  
++  if (!tag_is_valid(node->tag))
++    problem("tag is invalid (%u)", node->tag);
++  
++  if (node->tag == JSON_BOOL) {
++    if (node->bool_ != false && node->bool_ != true)
++      problem("bool_ is neither false (%d) nor true (%d)", (int)false, (int)true);
++  } else if (node->tag == JSON_STRING) {
++    if (node->string_ == NULL)
++      problem("string_ is NULL");
++    if (!utf8_validate(node->string_))
++      problem("string_ contains invalid UTF-8");
++  } else if (node->tag == JSON_ARRAY || node->tag == JSON_OBJECT) {
++    JsonNode *head = node->children.head;
++    JsonNode *tail = node->children.tail;
++    
++    if (head == NULL || tail == NULL) {
++      if (head != NULL)
++        problem("tail is NULL, but head is not");
++      if (tail != NULL)
++        problem("head is NULL, but tail is not");
++    } else {
++      JsonNode *child;
++      JsonNode *last = NULL;
++      
++      if (head->prev != NULL)
++        problem("First child's prev pointer is not NULL");
++      
++      for (child = head; child != NULL; last = child, child = child->next) {
++        if (child == node)
++          problem("node is its own child");
++        if (child->next == child)
++          problem("child->next == child (cycle)");
++        if (child->next == head)
++          problem("child->next == head (cycle)");
++        
++        if (child->parent != node)
++          problem("child does not point back to parent");
++        if (child->next != NULL && child->next->prev != child)
++          problem("child->next does not point back to child");
++        
++        if (node->tag == JSON_ARRAY && child->key != NULL)
++          problem("Array element's key is not NULL");
++        if (node->tag == JSON_OBJECT && child->key == NULL)
++          problem("Object member's key is NULL");
++        
++        if (!json_check(child, errmsg))
++          return false;
++      }
++      
++      if (last != tail)
++        problem("tail does not match pointer found by starting at head and following next links");
++    }
++  }
++  
++  return true;
++  
++  #undef problem
++}
++
++// END json.c
++
++
+ /*------------------------------------------------------------*/
+ /*--- The _svma / _avma / _image / _bias naming scheme     ---*/
+ /*------------------------------------------------------------*/
+@@ -4423,6 +5823,140 @@ Bool consider_vars_in_frame ( /*MOD*/XArray* /* of HChar */ dname1,
+    return False;
+ }
+ 
++
++// pgbovine - copied and pasted from consider_vars_in_frame above
++Bool VG_(pg_traverse_local_var) (const HChar* varname, Addr data_addr,
++                                 Addr ip, Addr sp, Addr fp,
++                                 Bool is_static, /* True if this is a static var declared within a function */
++                                 int is_mem_defined_func(Addr, SizeT, Addr*, UInt*),
++                                 OSet* encoded_addrs, Bool prefix_with_comma, VgFile* trace_fp)
++{
++   Word       i;
++   DebugInfo* di;
++   RegSummary regs;
++   Bool debug = False;
++
++   static UInt n_search = 0;
++   static UInt n_steps = 0;
++   n_search++;
++   if (debug)
++      VG_(printf)("QQQQ: cvif: ip,sp,fp %#lx,%#lx,%#lx\n", ip,sp,fp);
++   /* first, find the DebugInfo that pertains to 'ip'. */
++   for (di = debugInfo_list; di; di = di->next) {
++      n_steps++;
++      /* text segment missing? unlikely, but handle it .. */
++      if (!di->text_present || di->text_size == 0)
++         continue;
++      /* Ok.  So does this text mapping bracket the ip? */
++      if (di->text_avma <= ip && ip < di->text_avma + di->text_size)
++         break;
++   }
++ 
++   /* Didn't find it.  Strange -- means ip is a code address outside
++      of any mapped text segment.  Unlikely but not impossible -- app
++      could be generating code to run. */
++   if (!di)
++      return False;
++
++   if (0 && ((n_search & 0x1) == 0))
++      VG_(printf)("consider_vars_in_frame: %u searches, "
++                  "%u DebugInfos looked at\n", 
++                  n_search, n_steps);
++   /* Start of performance-enhancing hack: once every ??? (chosen
++      hackily after profiling) successful searches, move the found
++      DebugInfo one step closer to the start of the list.  This makes
++      future searches cheaper. */
++   if ((n_search & 0xFFFF) == 0) {
++      /* Move si one step closer to the start of the list. */
++      move_DebugInfo_one_step_forward( di );
++   }
++   /* End of performance-enhancing hack. */
++
++   /* any var info at all? */
++   if (!di->varinfo)
++      return False;
++
++   /* Work through the scopes from most deeply nested outwards,
++      looking for code address ranges that bracket 'ip'.  The
++      variables on each such address range found are in scope right
++      now.  Don't descend to level zero as that is the global
++      scope. */
++   regs.ip = ip;
++   regs.sp = sp;
++   regs.fp = fp;
++
++   /* "for each scope, working outwards ..." */
++   for (i = VG_(sizeXA)(di->varinfo) - 1; i >= 1; i--) {
++      XArray*      vars;
++      Word         j;
++      DiAddrRange* arange;
++      OSet*        this_scope 
++         = *(OSet**)VG_(indexXA)( di->varinfo, i );
++      if (debug)
++         VG_(printf)("QQQQ:   considering scope %ld\n", (Word)i);
++      if (!this_scope)
++         continue;
++      /* Find the set of variables in this scope that
++         bracket the program counter. */
++      arange = VG_(OSetGen_LookupWithCmp)(
++                  this_scope, &ip, 
++                  ML_(cmp_for_DiAddrRange_range)
++               );
++      if (!arange)
++         continue;
++      /* stay sane */
++      vg_assert(arange->aMin <= arange->aMax);
++      /* It must bracket the ip we asked for, else
++         ML_(cmp_for_DiAddrRange_range) is somehow broken. */
++      vg_assert(arange->aMin <= ip && ip <= arange->aMax);
++      /* It must have an attached XArray of DiVariables. */
++      vars = arange->vars;
++      vg_assert(vars);
++      /* But it mustn't cover the entire address range.  We only
++         expect that to happen for the global scope (level 0), which
++         we're not looking at here.  Except, it may cover the entire
++         address range, but in that case the vars array must be
++         empty. */
++      vg_assert(! (arange->aMin == (Addr)0
++                   && arange->aMax == ~(Addr)0
++                   && VG_(sizeXA)(vars) > 0) );
++      for (j = 0; j < VG_(sizeXA)( vars ); j++) {
++         DiVariable* var = (DiVariable*)VG_(indexXA)( vars, j );
++         PtrdiffT    offset;
++         if (debug)
++            VG_(printf)("QQQQ:    var:name=%s %#lx-%#lx %#lx\n",
++                        var->name,arange->aMin,arange->aMax,ip);
++         if (data_address_is_in_var( &offset, di->admin_tyents,
++                                     var,
++                                     // super tricky! if is_static, then don't
++                                     // pass anything as RegSummary, which will
++                                     // force a lookup in GLOBAL scope, which is
++                                     // correct since static vars are 'global' (#tricky)
++                                     is_static ? NULL : &regs,
++                                     data_addr, di )) {
++            // pgbovine
++            if (prefix_with_comma) { // only do this on a successful print!
++              VG_(fprintf)(trace_fp, ",");
++            }
++
++            if (is_static) {
++              VG_(fprintf)(trace_fp, "  \"%s (static %p)\": ", varname, data_addr);
++            } else {
++              VG_(fprintf)(trace_fp, "  \"%s\": ", varname);
++            }
++            ML_(pg_pp_varinfo)(di->admin_tyents, var->typeR, data_addr,
++                               is_mem_defined_func, encoded_addrs, trace_fp);
++            VG_(fprintf)(trace_fp, "\n");
++
++            return True;
++         }
++      }
++   }
++
++   return False;
++}
++
++
+ /* Try to form some description of DATA_ADDR by looking at the DWARF3
+    debug info we have.  This considers all global variables, and 8
+    frames in the stacks of all threads.  Result is written at the ends
+@@ -4713,6 +6247,7 @@ void analyse_deps ( /*MOD*/XArray* /* of FrameBlock */ blocks,
+          if (var->name)
+             VG_(strncpy)( &block.name[0], var->name, sizeof(block.name)-1 );
+          block.name[ sizeof(block.name)-1 ] = 0;
++         block.fullname = var->name; // pgbovine (since name truncates to N bytes)
+          VG_(addToXA)( blocks, &block );
+       }
+       else
+@@ -4732,6 +6267,7 @@ void analyse_deps ( /*MOD*/XArray* /* of FrameBlock */ blocks,
+          if (var->name)
+             VG_(strncpy)( &block.name[0], var->name, sizeof(block.name)-1 );
+          block.name[ sizeof(block.name)-1 ] = 0;
++         block.fullname = var->name; // pgbovine (since name truncates to N bytes)
+          VG_(addToXA)( blocks, &block );
+       }
+       else {
+@@ -4853,6 +6389,137 @@ VG_(di_get_stack_blocks_at_ip)( Addr ip, Bool arrays_only )
+ }
+ 
+ 
++// pgbovine - adapted from VG_(di_get_stack_blocks_at_ip)
++UWord pg_get_di_handle_at_ip(Addr ip)
++{
++   /* This is a derivation of consider_vars_in_frame() above. */
++   DebugInfo* di;
++   Bool debug = False;
++
++   static UInt n_search = 0;
++   static UInt n_steps = 0;
++   n_search++;
++   if (debug)
++      VG_(printf)("QQQQ: dgsbai: ip %#lx\n", ip);
++   /* first, find the DebugInfo that pertains to 'ip'. */
++   for (di = debugInfo_list; di; di = di->next) {
++      n_steps++;
++      /* text segment missing? unlikely, but handle it .. */
++      if (!di->text_present || di->text_size == 0)
++         continue;
++      /* Ok.  So does this text mapping bracket the ip? */
++      if (di->text_avma <= ip && ip < di->text_avma + di->text_size)
++         break;
++   }
++
++   /* Didn't find it.  Strange -- means ip is a code address outside
++      of any mapped text segment.  Unlikely but not impossible -- app
++      could be generating code to run. */
++   if (!di)
++      return 0; /* currently empty */
++
++   if (0 && ((n_search & 0x1) == 0))
++      VG_(printf)("VG_(di_get_stack_blocks_at_ip): %u searches, "
++                  "%u DebugInfos looked at\n",
++                  n_search, n_steps);
++   /* Start of performance-enhancing hack: once every ??? (chosen
++      hackily after profiling) successful searches, move the found
++      DebugInfo one step closer to the start of the list.  This makes
++      future searches cheaper. */
++   if ((n_search & 0xFFFF) == 0) {
++      /* Move si one step closer to the start of the list. */
++      move_DebugInfo_one_step_forward( di );
++   }
++   /* End of performance-enhancing hack. */
++
++   /* any var info at all? */
++   if (!di->varinfo)
++      return 0; /* currently empty */
++
++   return di->handle;
++}
++
++
++Bool VG_(pg_traverse_global_var)(const HChar* varname, Addr data_addr,
++                                 int is_mem_defined_func(Addr, SizeT, Addr*, UInt*),
++                                 OSet* encoded_addrs, Bool prefix_with_comma, VgFile* trace_fp) {
++  // adapted from VG_(get_data_description)
++
++  /* First, see if data_addr is (or is part of) a global variable.
++     Loop over the DebugInfos we have.  Check data_addr against the
++     outermost scope of all of them, as that should be a global
++     scope. */
++  for (DebugInfo* di = debugInfo_list; di != NULL; di = di->next) {
++    OSet*        global_scope;
++    Word         gs_size;
++    Addr         zero;
++    DiAddrRange* global_arange;
++    Word         i;
++    XArray*      vars;
++
++    /* text segment missing? unlikely, but handle it .. */
++    if (!di->text_present || di->text_size == 0)
++      continue;
++    /* any var info at all? */
++    if (!di->varinfo)
++      continue;
++    /* perhaps this object didn't contribute any vars at all? */
++    if (VG_(sizeXA)( di->varinfo ) == 0)
++      continue;
++    global_scope = *(OSet**)VG_(indexXA)( di->varinfo, 0 );
++    vg_assert(global_scope);
++    gs_size = VG_(OSetGen_Size)( global_scope );
++    /* The global scope might be completely empty if this
++       compilation unit declared locals but nothing global. */
++    if (gs_size == 0)
++      continue;
++    /* But if it isn't empty, then it must contain exactly one
++       element, which covers the entire address range. */
++    vg_assert(gs_size == 1);
++    /* Fish out the global scope and check it is as expected. */
++    zero = 0;
++    global_arange = VG_(OSetGen_Lookup)( global_scope, &zero );
++    /* The global range from (Addr)0 to ~(Addr)0 must exist */
++    vg_assert(global_arange);
++    vg_assert(global_arange->aMin == (Addr)0
++              && global_arange->aMax == ~(Addr)0);
++    /* Any vars in this range? */
++    if (!global_arange->vars)
++      continue;
++    /* Ok, there are some vars in the global scope of this
++       DebugInfo.  Wade through them and see if the data addresses
++       of any of them bracket data_addr. */
++    vars = global_arange->vars;
++    for (i = 0; i < VG_(sizeXA)( vars ); i++) {
++      PtrdiffT offset;
++      DiVariable* var = (DiVariable*)VG_(indexXA)( vars, i );
++      vg_assert(var->name);
++      /* Note we use a NULL RegSummary* here.  It can't make any
++         sense for a global variable to have a location expression
++         which depends on a SP/FP/IP value.  So don't supply any.
++         This means, if the evaluation of the location
++         expression/list requires a register, we have to let it
++         fail. */
++      if (data_address_is_in_var( &offset, di->admin_tyents, var,
++                                  NULL/* RegSummary* */,
++                                  data_addr, di )) {
++        if (prefix_with_comma) { // only do this on a successful print!
++          VG_(fprintf)(trace_fp, ",");
++        }
++        VG_(fprintf)(trace_fp, "  \"%s\": ", varname);
++        ML_(pg_pp_varinfo)(di->admin_tyents, var->typeR, data_addr,
++                           is_mem_defined_func, encoded_addrs, trace_fp);
++        VG_(fprintf)(trace_fp, "\n");
++
++        return True;
++      }
++    }
++  }
++
++  return False;
++}
++
++
+ /* Get an array of GlobalBlock which describe the global blocks owned
+    by the shared object characterised by the given di_handle.  Asserts
+    if the handle is invalid.  The caller is responsible for freeing
+@@ -4977,6 +6644,8 @@ VG_(di_get_global_blocks_from_dihandle) ( ULong di_handle, Bool  arrays_only )
+             vg_assert(gb.name[ sizeof(gb.name)-1 ] == 0);
+             vg_assert(gb.soname[ sizeof(gb.soname)-1 ] == 0);
+ 
++            gb.fullname = var->name; // pgbovine (since name truncates to N bytes)
++
+             VG_(addToXA)( gvars, &gb );
+ 
+          } /* for (varIx = 0; varIx < nVars; varIx++) */
+diff --git a/coregrind/m_debuginfo/priv_tytypes.h b/coregrind/m_debuginfo/priv_tytypes.h
+index 97c7cc9..d96effb 100644
+--- a/coregrind/m_debuginfo/priv_tytypes.h
++++ b/coregrind/m_debuginfo/priv_tytypes.h
+@@ -155,6 +155,13 @@ void ML_(pp_TyEnts)( const XArray* tyents, const HChar* who );
+ void ML_(pp_TyEnt_C_ishly)( const XArray* /* of TyEnt */ tyents,
+                             UWord cuOff );
+ 
++// pgbovine
++void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
++                         UWord cuOff,
++                         Addr data_addr,
++                         int is_mem_defined_func(Addr, SizeT, Addr*, UInt*),
++                         OSet* encoded_addrs, VgFile* trace_fp);
++
+ /* Generates a total ordering on TyEnts based only on their .cuOff
+    fields. */
+ Word ML_(TyEnt__cmp_by_cuOff_only) ( const TyEnt* te1, const TyEnt* te2 );
+diff --git a/coregrind/m_debuginfo/tytypes.c b/coregrind/m_debuginfo/tytypes.c
+index 61e8ff4..84c7ae5 100644
+--- a/coregrind/m_debuginfo/tytypes.c
++++ b/coregrind/m_debuginfo/tytypes.c
+@@ -42,6 +42,11 @@
+ #include "priv_d3basics.h"     /* ML_(evaluate_Dwarf3_Expr) et al */
+ #include "priv_tytypes.h"      /* self */
+ 
++#include "pub_core_execontext.h" // pgbovine
++#include "pub_core_addrinfo.h" // pgbovine
++#include "pub_core_oset.h" // pgbovine
++
++#include "pub_tool_mallocfree.h" // pgbovine - potential abstration violation with _tool_.h include, ergh
+ 
+ /* Does this TyEnt denote a type, as opposed to some other kind of
+    thing? */
+@@ -319,6 +324,616 @@ void ML_(pp_TyEnt_C_ishly)( const XArray* /* of TyEnt */ tyents,
+ }
+ 
+ 
++// pgbovine version of pp_TyBound_C_ishly
++/*
++static void pg_pp_TyBound( const XArray* tyents, UWord cuOff )
++{
++   TyEnt* ent = ML_(TyEnts__index_by_cuOff)( tyents, NULL, cuOff );
++   if (!ent) {
++      VG_(printf)("**bounds-have-invalid-cuOff**");
++      return;
++   }
++   vg_assert(ent->tag == Te_Bound);
++   if (ent->Te.Bound.knownL && ent->Te.Bound.knownU
++       && ent->Te.Bound.boundL == 0) {
++      VG_(printf)("[%lld]", 1 + ent->Te.Bound.boundU);
++   }
++   else
++   if (ent->Te.Bound.knownL && (!ent->Te.Bound.knownU) 
++       && ent->Te.Bound.boundL == 0) {
++      VG_(printf)("[]");
++   }
++   else
++      ML_(pp_TyEnt)( ent );
++}
++*/
++
++SizeT pg_get_elt_size(const XArray* /* of TyEnt */ ents,
++                      UWord cuOff_to_find);
++SizeT pg_get_elt_size(const XArray* /* of TyEnt */ ents,
++                      UWord cuOff_to_find)
++{
++  TyEnt* ent = ML_(TyEnts__index_by_cuOff)(ents, NULL, cuOff_to_find);
++
++  switch (ent->tag) {
++    case Te_TyBase:
++      return ent->Te.TyBase.szB;
++    case Te_TyPtr:
++    case Te_TyRef:
++      return ent->Te.TyPorR.szB;
++    case Te_TyEnum:
++      return ent->Te.TyEnum.szB;
++    case Te_TyStOrUn:
++      return ent->Te.TyStOrUn.szB;
++    case Te_TyTyDef:
++      return pg_get_elt_size(ents, ent->Te.TyTyDef.typeR); // recurse!
++    case Te_TyQual: // qualifier such as 'const', 'volatile', and 'restrict'
++      return pg_get_elt_size(ents, ent->Te.TyQual.typeR); // recurse!
++    case Te_TyVoid:
++        return 1; // display elements with a faux size of 1 byte
++
++    // TODO: handle these in the future
++    case Te_EMPTY:
++    case Te_INDIR:
++    case Te_UNKNOWN:
++    case Te_Atom:
++    case Te_Field:
++    case Te_Bound:
++    case Te_TyPtrMbr:
++    case Te_TyRvalRef:
++    case Te_TyArray:
++    case Te_TyFn:
++      VG_(printf)("UNHANDLED ent->tag: %d", ent->tag);
++      vg_assert(0); // unhandled
++  }
++  vg_assert(0); // unhandled
++}
++
++
++// pgbovine version of ML_(pp_TyEnt_C_ishly)
++void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
++                         UWord cuOff,
++                         Addr data_addr,
++                         int is_mem_defined_func(Addr, SizeT, Addr*, UInt*),
++                         OSet* encoded_addrs,
++                         VgFile* trace_fp)
++{
++   TyEnt* ent = ML_(TyEnts__index_by_cuOff)( tyents, NULL, cuOff );
++   if (!ent) {
++      vg_assert(0); // pgbovine - die hard
++      VG_(printf)("**type-has-invalid-cuOff**");
++      return;
++   }
++
++   Addr bad_addr;
++   UInt otag = 0;
++   int res;
++
++   switch (ent->tag) {
++      case Te_TyVoid:
++         // display a void type as an UNSIGNED BYTE since there's no
++         // better way to do it :/
++         ent->tag = Te_TyBase;
++         ent->Te.TyBase.name = "void byte";
++         ent->Te.TyBase.szB = 1;   // 1 byte long
++         ent->Te.TyBase.enc = 'U'; // display as unsigned
++         // super hacky, DO NOT do a 'break' here; instead, fall through
++         // to Te_TyBase since we are now masquerading as a Te_TyBase ... whoa!
++
++      case Te_TyBase:
++         if (!ent->Te.TyBase.name) goto unhandled;
++
++         // record that this block has been rendered
++         if (!VG_(OSetWord_Contains)(encoded_addrs, (UWord)data_addr)) {
++           VG_(OSetWord_Insert)(encoded_addrs, (UWord)data_addr);
++         }
++
++         VG_(fprintf)(trace_fp,
++                     "{\"addr\":\"%p\", \"kind\":\"base\", \"type\":\"%s\", \"size\":%u, \"val\":",
++                     (void*)data_addr,
++                     ent->Te.TyBase.name,
++                     ent->Te.TyBase.szB);
++
++         // check whether this memory has been allocated and/or initialized
++         res = is_mem_defined_func(data_addr, ent->Te.TyBase.szB,
++                                       &bad_addr, &otag);
++         if (res == 6 /* MC_AddrErr enum value */) {
++           VG_(fprintf)(trace_fp, "\"<UNALLOCATED>\"}");
++           return; // early!
++         } else if (res == 7 /* MC_ValueErr enum value */) {
++           VG_(fprintf)(trace_fp, "\"<UNINITIALIZED>\"}");
++           return; // early!
++         } else {
++           tl_assert(res == 5 /* MC_Ok enum value */);
++         }
++
++         if (ent->Te.TyBase.enc == 'S') {
++           if (ent->Te.TyBase.szB == sizeof(char)) {
++             // print as a JSON string to properly handle special characters
++             char val = *((char*)data_addr);
++             char str[3];
++             // special-case for rendering the '\0' null terminator
++             if (val == '\0') {
++               str[0] = '\\';
++               str[1] = '0';
++               str[2] = '\0';
++             } else {
++               str[0] = val;
++               str[1] = '\0';
++             }
++             JsonNode* node = json_mkstring(str);
++             char* encoded = json_encode(node);
++             VG_(fprintf)(trace_fp, "%s", encoded);
++             VG_(free)(encoded);
++             json_delete(node);
++           } else if (ent->Te.TyBase.szB == sizeof(short)) {
++             VG_(fprintf)(trace_fp, "%d", *((short*)data_addr));
++           } else if (ent->Te.TyBase.szB == sizeof(int)) {
++             VG_(fprintf)(trace_fp, "%d", *((int*)data_addr));
++           } else if (ent->Te.TyBase.szB == sizeof(long int)) {
++             VG_(fprintf)(trace_fp, "%ld", *((long int*)data_addr));
++           } else if (ent->Te.TyBase.szB == sizeof(long long int)) {
++             VG_(fprintf)(trace_fp, "%lld", *((long long int*)data_addr));
++           } else {
++             // what other stuff is here?!?
++             vg_assert(0);
++           }
++         } else if (ent->Te.TyBase.enc == 'U') {
++           if (ent->Te.TyBase.szB == sizeof(unsigned char)) {
++             VG_(fprintf)(trace_fp, "%u", *((unsigned char*)data_addr));
++           } else if (ent->Te.TyBase.szB == sizeof(unsigned short)) {
++             VG_(fprintf)(trace_fp, "%u", *((unsigned short*)data_addr));
++           } else if (ent->Te.TyBase.szB == sizeof(unsigned int)) {
++             VG_(fprintf)(trace_fp, "%u", *((unsigned int*)data_addr));
++           } else if (ent->Te.TyBase.szB == sizeof(unsigned long int)) {
++             VG_(fprintf)(trace_fp, "%lu", *((unsigned long int*)data_addr));
++           } else if (ent->Te.TyBase.szB == sizeof(unsigned long long int)) {
++             VG_(fprintf)(trace_fp, "%llu", *((unsigned long long int*)data_addr));
++           } else {
++             // what other stuff is here?!?
++             vg_assert(0);
++           }
++         } else if (ent->Te.TyBase.enc == 'F') {
++           // careful about subtleties around floats and doubles and stuff ..
++           if (ent->Te.TyBase.szB == sizeof(float)) {
++             VG_(fprintf)(trace_fp, "%f", *((float*)data_addr));
++           } else if (ent->Te.TyBase.szB == sizeof(double)) {
++             VG_(fprintf)(trace_fp, "%f", *((double*)data_addr));
++           } else if (ent->Te.TyBase.szB == sizeof(long double)) {
++             // TODO: doesn't currently work for some reason :(
++             // long doubles are shown as uninit or junky values :(
++             VG_(fprintf)(trace_fp, "%Lf", *((long double*)data_addr));
++           } else {
++             // what other stuff is here?!?
++             vg_assert(0);
++           }
++         } else if (ent->Te.TyBase.enc == 'C') {
++           // complex floats are unhandled right now
++           vg_assert(0); // unhandled
++         } else {
++           vg_assert(0); // are there any cases left?
++         }
++
++         VG_(fprintf)(trace_fp, "}");
++         break;
++      case Te_TyPtr:
++      case Te_TyRef: /* TODO: maybe tag this as a special C++ reference type later? */
++         // record that this block has been rendered
++         if (!VG_(OSetWord_Contains)(encoded_addrs, (UWord)data_addr)) {
++           VG_(OSetWord_Insert)(encoded_addrs, (UWord)data_addr);
++         }
++
++         VG_(fprintf)(trace_fp,
++                      "{\"addr\":\"%p\", \"kind\":\"pointer\", \"size\":%u, \"val\":",
++                      (void*)data_addr,
++                      ent->Te.TyPorR.szB);
++
++         // check whether this memory has been allocated and/or initialized
++         res = is_mem_defined_func(data_addr, ent->Te.TyPorR.szB,
++                                   &bad_addr, &otag);
++
++         if (res == 6 /* MC_AddrErr enum value */) {
++           VG_(fprintf)(trace_fp, "\"<UNALLOCATED>\"}");
++           return; // early!
++         } else if (res == 7 /* MC_ValueErr enum value */) {
++           VG_(fprintf)(trace_fp, "\"<UNINITIALIZED>\"}");
++           return; // early!
++         } else {
++           tl_assert(res == 5 /* MC_Ok enum value */);
++         }
++
++         // ok so now we know data_addr is legit, so we can dereference
++         // it to get its value
++         Addr ptr_val = *((Addr*)data_addr);
++         VG_(fprintf)(trace_fp, "\"%p\"", (void*)ptr_val);
++
++         // what do we do now? ptr_val is either a pointer:
++         // - that's invalid (e.g., null, garbage)
++         // - to the stack
++         // - to the global area
++         // - to the heap
++         //
++         // if it's a pointer to the stack or global area, then if that
++         // variable is in scope, then it will already be printed out
++         // elsewhere, so we just need to print the pointer value so
++         // that the visualization knows to draw an arrow to there.
++         //
++         // if it's a pointer to the heap AND this heap object hasn't
++         // yet been traversed (to be visualized), then we need to go in
++         // and traverse it so that we can visualize it.
++
++         AddrInfo ai;
++         VG_(describe_addr)(VG_(current_DiEpoch)(), ptr_val, &ai);
++         if (ai.tag == Addr_Block) {
++           // if this is a heap pointer ...
++           SizeT element_size = pg_get_elt_size(tyents, ent->Te.TyPorR.typeR);
++
++           Addr block_base_addr = ptr_val - ai.Addr.Block.rwoffset;
++
++           //VG_(printf)("<heap ptr %p, sz: %d, base: %p, off: %d, eltsize: %d>",
++           //            (void*)ptr_val,
++           //            (int)ai.Addr.Block.block_szB /* total block size in bytes; doesn't mean
++           //                                            all has been allocated by malloc, tho */,
++           //            (void*)block_base_addr,
++           //            (int)ai.Addr.Block.rwoffset /* offset in bytes */,
++           //            (int)element_size);
++
++           vg_assert(encoded_addrs);
++
++           // avoid rendering duplicates, to prevent redundancies and infinite loops
++           if (!VG_(OSetWord_Contains)(encoded_addrs,
++                                       (UWord)block_base_addr)) {
++             VG_(OSetWord_Insert)(encoded_addrs,
++                                  (UWord)block_base_addr);
++
++             VG_(fprintf)(trace_fp, ", \"deref_val\":\n");
++
++             VG_(fprintf)(trace_fp,
++                          "{\"addr\":\"%p\", \"kind\":\"heap_block\", \"val\": [\n  ",
++                          (void*)block_base_addr);
++
++             // scan until we find first UNALLOC address, and use that as
++             // the upper bound of the heap array
++             // TODO: any risk of overrun into other blocks? hopefully
++             // not, due to redzones
++             Addr cur_addr = block_base_addr;
++             Bool first_elt = True;
++             while (1) {
++               res = is_mem_defined_func(cur_addr, element_size,
++                                         &bad_addr, &otag);
++               if (res == 6 /* MC_AddrErr enum value */) {
++                 //VG_(printf)("\n  UNALLOC");
++                 break; // break on first unallocated byte since that marks the end of the block (hopefully!)
++               }
++
++               if (first_elt) {
++                 first_elt = False;
++               } else {
++                 VG_(fprintf)(trace_fp, ",\n  ");
++               }
++               ML_(pg_pp_varinfo)(tyents, ent->Te.TyPorR.typeR, cur_addr,
++                                  is_mem_defined_func, encoded_addrs, trace_fp);
++               cur_addr += element_size;
++             }
++
++             VG_(fprintf)(trace_fp, "]}");
++           } else {
++             //VG_(printf)("heap pointer already encoded!\n");
++           }
++
++           VG_(fprintf)(trace_fp, "}");
++         } else if (ai.tag == Addr_SegmentKind) {
++           // this is a pointer to some global client area, i think
++           //
++           // there aren't any redzones, so use heuristics to figure
++           // out what to print out here. the most common is a string
++           // literal like "hello world", so in that case, just end
++           // at the null terminator.
++           //VG_(printf)("<client segment ptr %p, tag: %d R:%d, W:%d, X:%d>", (void*)ptr_val,
++           //            (int)ai.tag,
++           //            (int)ai.Addr.SegmentKind.hasR,
++           //            (int)ai.Addr.SegmentKind.hasW,
++           //            (int)ai.Addr.SegmentKind.hasX);
++
++           // avoid rendering duplicates, to prevent redundancies and infinite loops
++           if (!VG_(OSetWord_Contains)(encoded_addrs,
++                                       (UWord)ptr_val)) {
++             VG_(OSetWord_Insert)(encoded_addrs, (UWord)ptr_val);
++
++             TyEnt* element_ent = ML_(TyEnts__index_by_cuOff)(tyents, NULL, ent->Te.TyPorR.typeR);
++             SizeT element_size = pg_get_elt_size(tyents, ent->Te.TyPorR.typeR);
++
++             // strip all type qualifiers from element before
++             // dereferencing it, so that we can print values like:
++             // const char* = "abc";
++             while (element_ent->tag == Te_TyQual) {
++               element_ent = ML_(TyEnts__index_by_cuOff)(tyents, NULL, element_ent->Te.TyQual.typeR);
++             }
++
++             // only try to print out string literals like "hello world"
++             // since there's a clear null-terminator boundary. other
++             // values don't have clear boundaries, so we can't just
++             // probe ahead to find the end (because globals don't have
++             // redzones, i don't think)
++             if (element_ent->tag == Te_TyBase &&
++                 element_ent->Te.TyBase.enc == 'S' &&
++                 element_ent->Te.TyBase.szB == sizeof(char)) {
++
++               VG_(fprintf)(trace_fp, ", \"deref_val\":\n");
++
++               // note that we use the 'heap_block' kind even though
++               // *technically* these global strings aren't on the heap;
++               // they're in a special 'globals' area; but whatevers!
++               VG_(fprintf)(trace_fp, "{\"addr\":\"%p\", \"kind\":\"heap_block\", \"val\": [\n  ",
++                            (void*)ptr_val);
++
++               Addr cur_addr = ptr_val;
++               Bool first_elt = True;
++               while (1) {
++                 res = is_mem_defined_func(cur_addr, element_size,
++                                           &bad_addr, &otag);
++                 if (res == 6 /* MC_AddrErr enum value */) {
++                   //VG_(printf)("\n  UNALLOC");
++                   break; // break on first unallocated byte
++                 } else {
++                   if (first_elt) {
++                     first_elt = False;
++                   } else {
++                     VG_(fprintf)(trace_fp, ",\n  ");
++                   }
++
++                   ML_(pg_pp_varinfo)(tyents, ent->Te.TyPorR.typeR, cur_addr,
++                                      is_mem_defined_func, encoded_addrs, trace_fp);
++
++                   // if it's a '\0' character, then BREAK out of the
++                   // loop since that terminates the string
++                   if (*((char*)cur_addr) == '\0') {
++                     break;
++                   }
++                 }
++                 cur_addr += element_size;
++               }
++
++               VG_(fprintf)(trace_fp, "]}");
++             } else {
++               // don't do anything!
++             }
++           }
++
++           VG_(fprintf)(trace_fp, "}");
++         } else {
++           VG_(fprintf)(trace_fp, "}");
++           //VG_(printf)("<other ptr %p, tag: %d>", (void*)ptr_val, (int)ai.tag);
++         }
++         break;
++      case Te_TyPtrMbr:
++         vg_assert(0); // unhandled
++         //ML_(pg_pp_varinfo)(tyents, ent->Te.TyPorR.typeR, data_addr /* stent */,
++         //                   is_mem_defined_func, encoded_addrs, trace_fp);
++         //VG_(printf)("*");
++         break;
++      case Te_TyRvalRef:
++         vg_assert(0); // unhandled
++         //ML_(pg_pp_varinfo)(tyents, ent->Te.TyPorR.typeR, data_addr /* stent */,
++         //                   is_mem_defined_func, encoded_addrs, trace_fp);
++         //VG_(printf)("&&");
++         break;
++      case Te_TyEnum:
++         // right now print enums as integers, but in the future, try to
++         // pretty-print their symbolic names somehow
++
++         // (lots of unfortunate copy-paste from Te_TyBase case above)
++
++         // record that this block has been rendered
++         if (!VG_(OSetWord_Contains)(encoded_addrs, (UWord)data_addr)) {
++           VG_(OSetWord_Insert)(encoded_addrs, (UWord)data_addr);
++         }
++
++         VG_(fprintf)(trace_fp,
++                     "{\"addr\":\"%p\", \"kind\":\"base\", \"type\":\"%s\", \"size\":%u, \"val\":",
++                     (void*)data_addr,
++                     ent->Te.TyEnum.name ? ent->Te.TyEnum.name : "anonymous enum",
++                     ent->Te.TyEnum.szB);
++
++         // check whether this memory has been allocated and/or initialized
++         res = is_mem_defined_func(data_addr, ent->Te.TyEnum.szB,
++                                       &bad_addr, &otag);
++         if (res == 6 /* MC_AddrErr enum value */) {
++           VG_(fprintf)(trace_fp, "\"<UNALLOCATED>\"}");
++           return; // early!
++         } else if (res == 7 /* MC_ValueErr enum value */) {
++           VG_(fprintf)(trace_fp, "\"<UNINITIALIZED>\"}");
++           return; // early!
++         } else {
++           tl_assert(res == 5 /* MC_Ok enum value */);
++         }
++
++         if (ent->Te.TyEnum.szB <= sizeof(int)) {
++           VG_(fprintf)(trace_fp, "%d", *((int*)data_addr));
++         } else if (ent->Te.TyEnum.szB == sizeof(long int)) {
++           VG_(fprintf)(trace_fp, "%ld", *((long int*)data_addr));
++         } else if (ent->Te.TyEnum.szB == sizeof(long long int)) {
++           VG_(fprintf)(trace_fp, "%lld", *((long long int*)data_addr));
++         } else {
++           // what other stuff is here?!?
++           vg_assert(0);
++         }
++
++         VG_(fprintf)(trace_fp, "}");
++         break;
++      case Te_TyStOrUn:
++         //VG_(printf)("%s %s",
++         //            ent->Te.TyStOrUn.isStruct ? "struct" : "union",
++         //            ent->Te.TyStOrUn.name ? ent->Te.TyStOrUn.name
++         //                                  : "<anonymous>" );
++         // TODO: handle unions later, let's just focus on structs for now
++         vg_assert(ent->Te.TyStOrUn.isStruct);
++
++         VG_(fprintf)(trace_fp,
++                      "{\"addr\":\"%p\", \"kind\":\"struct\", \"type\":\"%s\", \"val\": {\n  ",
++                      (void*)data_addr,
++                      // TODO: patch later with typedef name if possible
++                      ent->Te.TyStOrUn.name ? ent->Te.TyStOrUn.name : "<anonymous>");
++
++         // iterate into ent->Te.TyStOrUn.fieldRs to print all fields
++         XArray* fieldRs = ent->Te.TyStOrUn.fieldRs;
++
++         Bool first_elt = True;
++
++         // adapted from describe_type()
++         for (int i = 0; i < VG_(sizeXA)( fieldRs ); i++) {
++           UWord fieldR = *(UWord*)VG_(indexXA)( fieldRs, i );
++           TyEnt* field = ML_(TyEnts__index_by_cuOff)(tyents, NULL, fieldR);
++           vg_assert(field && field->tag == Te_Field);
++
++           // TODO: handle unions later, let's just focus on structs for now
++           vg_assert(field->Te.Field.isStruct);
++           // TODO: how should we handle nLoc >= 0?
++           vg_assert(field->Te.Field.nLoc == -1);
++
++           if (first_elt) {
++             first_elt = False;
++           } else {
++             VG_(fprintf)(trace_fp, ",\n  ");
++           }
++
++           Addr field_base_addr = data_addr + field->Te.Field.pos.offset;
++           //VG_(printf)("\nFIELD %s offset: %d\n  ",
++           //            field->Te.Field.name,
++           //            (int)field->Te.Field.pos.offset);
++
++           VG_(fprintf)(trace_fp, "\"%s\":", field->Te.Field.name);
++           ML_(pg_pp_varinfo)(tyents, field->Te.Field.typeR, field_base_addr,
++                              is_mem_defined_func, encoded_addrs, trace_fp);
++         }
++
++         VG_(fprintf)(trace_fp, "}}");
++
++         break;
++      case Te_TyArray:
++         if (ent->Te.TyArray.boundRs) {
++            XArray* xa = ent->Te.TyArray.boundRs;
++
++            // we "flatten" a multidimensional array into a 1-D array of
++            // total_array_size elements, which is how C lays them out in
++            // memory anyhow. we also put the array_dimensions in a list,
++            // so that the frontend can use that info to visualize arrays
++            // properly. e.g., int x[2][4] and int x[4][2] look the same
++            // in memory, but should be visualized differently
++            int w;
++            int xa_size = VG_(sizeXA)(xa);
++            Long* array_dimensions = (Long*)VG_(malloc)("array_dimensions", xa_size * sizeof(*array_dimensions));
++            for (w = 0; w < xa_size; w++) {
++              UWord bound_cuOff = *(UWord*)VG_(indexXA)(xa, w);
++              TyEnt* bound_ent = ML_(TyEnts__index_by_cuOff)( tyents, NULL, bound_cuOff );
++              if (bound_ent->Te.Bound.knownL &&
++                  bound_ent->Te.Bound.knownU &&
++                  bound_ent->Te.Bound.boundL == 0) {
++                array_dimensions[w] = bound_ent->Te.Bound.boundU + 1;
++              } else {
++                array_dimensions[w] = -1; // some weird error
++              }
++            }
++
++            int total_array_size = 1;
++            for (w = 0; w < xa_size; w++) {
++              total_array_size *= array_dimensions[w];
++            }
++
++            if (total_array_size > 0) {
++              // the type entry of the array element(s)
++              SizeT element_size = pg_get_elt_size(tyents, ent->Te.TyArray.typeR);
++
++              VG_(fprintf)(trace_fp,
++                           "{\"addr\":\"%p\", \"kind\":\"array\", \"size\":%u, ",
++                           (void*)data_addr,
++                           (unsigned int)total_array_size);
++
++              VG_(fprintf)(trace_fp,
++                           "\"dimensions\": [");
++
++              for (w = 0; w < xa_size; w++) {
++                if (w > 0) {
++                  VG_(fprintf)(trace_fp, ", ");
++                }
++                VG_(fprintf)(trace_fp, "%d", array_dimensions[w]);
++              }
++
++              VG_(fprintf)(trace_fp,
++                           "], \"val\": [\n  ");
++
++              first_elt = True;
++              Addr cur_elt_addr = data_addr;
++              for (Long i = 0; i < total_array_size; i++) {
++                if (first_elt) {
++                  first_elt = False;
++                } else {
++                  VG_(fprintf)(trace_fp, ",\n  ");
++                }
++
++                ML_(pg_pp_varinfo)(tyents, ent->Te.TyArray.typeR, cur_elt_addr,
++                                   is_mem_defined_func, encoded_addrs, trace_fp);
++                cur_elt_addr += element_size;
++              }
++
++              VG_(fprintf)(trace_fp, "\n]}");
++            } else {
++              // total_array_size will be negative if -1 is in any array_dimensions
++              // due to not having a well-behaved bound
++              vg_assert(0); // unhandled
++            }
++            VG_(free)(array_dimensions);
++         } else {
++            vg_assert(0); // unhandled // no bounds!
++            //VG_(printf)("%s", "[??]");
++         }
++         break;
++      case Te_TyTyDef:
++         // typedef -- directly recurse into the typeR field
++         //VG_(printf)("typedef %s\n", ent->Te.TyTyDef.name ? ent->Te.TyTyDef.name : "<anonymous>" );
++         VG_(fprintf)(trace_fp,
++                      "{\"addr\":\"%p\", \"kind\":\"typedef\", \"type\":\"%s\", \"val\":\n  ",
++                      (void*)data_addr,
++                      ent->Te.TyTyDef.name ? ent->Te.TyTyDef.name : "<anonymous>");
++
++         ML_(pg_pp_varinfo)(tyents, ent->Te.TyTyDef.typeR, data_addr,
++                            is_mem_defined_func, encoded_addrs, trace_fp);
++
++         VG_(fprintf)(trace_fp, "}");
++         break;
++      case Te_TyFn:
++         vg_assert(0); // unhandled
++         //VG_(printf)("%s", "<function_type>");
++         break;
++      case Te_TyQual:
++         // PG - ignore qualifiers and traverse inward!
++         /*
++         switch (ent->Te.TyQual.qual) {
++            case 'C': VG_(printf)("const "); break;
++            case 'V': VG_(printf)("volatile "); break;
++            case 'R': VG_(printf)("restrict "); break;
++            default: goto unhandled;
++         }
++         */
++         ML_(pg_pp_varinfo)(tyents, ent->Te.TyQual.typeR, data_addr,
++                            is_mem_defined_func, encoded_addrs, trace_fp);
++         break;
++      case Te_UNKNOWN:
++         vg_assert(0); // unhandled
++         //ML_(pp_TyEnt)(ent);
++         break;
++      default:
++         goto unhandled;
++   }
++   return;
++
++  unhandled:
++   //VG_(printf)("pg_pp_varinfo:unhandled: ");
++   //ML_(pp_TyEnt)(ent);
++   vg_assert(0);
++}
++
++
+ /* 'ents' is an XArray of TyEnts, sorted by their .cuOff fields.  Find
+    the entry which has .cuOff field as specified.  Returns NULL if not
+    found.  Asserts if more than one entry has the specified .cuOff
+diff --git a/include/pub_tool_debuginfo.h b/include/pub_tool_debuginfo.h
+index 08ea536..5713396 100644
+--- a/include/pub_tool_debuginfo.h
++++ b/include/pub_tool_debuginfo.h
+@@ -31,6 +31,8 @@
+ 
+ #include "pub_tool_basics.h"   // VG_ macro, DiEpoch
+ #include "pub_tool_xarray.h"   // XArray
++#include "pub_tool_oset.h"   // pgbovine
++#include "pub_tool_libcprint.h"   // pgbovine
+ 
+ 
+ /*====================================================================*/
+@@ -161,6 +163,17 @@ Bool VG_(get_data_description)(
+ /* True if we have some Call Frame unwindo debuginfo for Addr a */
+ extern Bool VG_(has_CF_info)(Addr a);
+ 
++// pgbovine
++Bool VG_(pg_traverse_global_var)(const HChar* varname, Addr data_addr,
++                                 int is_mem_defined_func(Addr, SizeT, Addr*, UInt*),
++                                 OSet* encoded_addrs, Bool prefix_with_comma, VgFile* trace_fp);
++
++Bool VG_(pg_traverse_local_var) (const HChar* varname, Addr data_addr,
++                                 Addr ip, Addr sp, Addr fp,
++                                 Bool is_static, /* True if this is a static var declared within a function */
++                                 int is_mem_defined_func(Addr, SizeT, Addr*, UInt*),
++                                 OSet* encoded_addrs, Bool prefix_with_comma, VgFile* trace_fp);
++
+ /* Succeeds if the address is within a shared object or the main executable.
+    It first searches if Addr a belongs to the text segment of debug info.
+    If not found, it asks the address space manager whether it
+@@ -226,12 +239,14 @@ typedef
+       Bool     spRel;      /* True => sp-rel, False => fp-rel */
+       Bool     isVec;      /* does block have an array type, or not? */
+       HChar    name[16];   /* first 15 chars of name (asciiz) */
++      const HChar* fullname; // pgbovine - full variable name
+    }
+    StackBlock;
+ 
+ extern XArray* /* of StackBlock */
+ VG_(di_get_stack_blocks_at_ip)( Addr ip, Bool arrays_only );
+ 
++UWord pg_get_di_handle_at_ip(Addr ip); // pgbovine
+ 
+ /* Get an array of GlobalBlock which describe the global blocks owned
+    by the shared object characterised by the given di_handle.  Asserts
+@@ -247,6 +262,7 @@ typedef
+       Bool  isVec;      /* does block have an array type, or not? */
+       HChar name[16];   /* first 15 chars of name (asciiz) */
+       HChar soname[16]; /* first 15 chars of name (asciiz) */
++      const HChar* fullname; // pgbovine - full variable name
+    }
+    GlobalBlock;
+ 
+@@ -317,6 +333,132 @@ const HChar* VG_(pp_SectKind)( VgSectKind kind );
+ VgSectKind VG_(DebugInfo_sect_kind)( /*OUT*/const HChar** objname, Addr a);
+ 
+ 
++// pgbovine - super hacky -- INLINED json.h and json.c from here:
++// http://git.ozlabs.org/?p=ccan;a=tree;f=ccan/json;hb=HEAD
++// http://stackoverflow.com/a/6588482
++// BEGIN json.h
++
++/*
++  Copyright (C) 2011 Joseph A. Adams (joeyadams3.14159@gmail.com)
++  All rights reserved.
++
++  Permission is hereby granted, free of charge, to any person obtaining a copy
++  of this software and associated documentation files (the "Software"), to deal
++  in the Software without restriction, including without limitation the rights
++  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++  copies of the Software, and to permit persons to whom the Software is
++  furnished to do so, subject to the following conditions:
++
++  The above copyright notice and this permission notice shall be included in
++  all copies or substantial portions of the Software.
++
++  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++  THE SOFTWARE.
++*/
++
++#ifndef CCAN_JSON_H
++#define CCAN_JSON_H
++
++#include <stdbool.h>
++#include <stddef.h>
++
++typedef enum {
++  JSON_NULL,
++  JSON_BOOL,
++  JSON_STRING,
++  JSON_NUMBER,
++  JSON_ARRAY,
++  JSON_OBJECT,
++} JsonTag;
++
++typedef struct JsonNode JsonNode;
++
++struct JsonNode
++{
++  /* only if parent is an object or array (NULL otherwise) */
++  JsonNode *parent;
++  JsonNode *prev, *next;
++  
++  /* only if parent is an object (NULL otherwise) */
++  char *key; /* Must be valid UTF-8. */
++  
++  JsonTag tag;
++  union {
++    /* JSON_BOOL */
++    bool bool_;
++    
++    /* JSON_STRING */
++    char *string_; /* Must be valid UTF-8. */
++    
++    /* JSON_NUMBER */
++    double number_;
++    
++    /* JSON_ARRAY */
++    /* JSON_OBJECT */
++    struct {
++      JsonNode *head, *tail;
++    } children;
++  };
++};
++
++/*** Encoding, decoding, and validation ***/
++
++JsonNode   *json_decode         (const char *json);
++char       *json_encode         (const JsonNode *node);
++char       *json_encode_string  (const char *str);
++char       *json_stringify      (const JsonNode *node, const char *space);
++void        json_delete         (JsonNode *node);
++
++bool        json_validate       (const char *json);
++
++/*** Lookup and traversal ***/
++
++JsonNode   *json_find_element   (JsonNode *array, int index);
++JsonNode   *json_find_member    (JsonNode *object, const char *key);
++
++JsonNode   *json_first_child    (const JsonNode *node);
++
++#define json_foreach(i, object_or_array)            \
++  for ((i) = json_first_child(object_or_array);   \
++     (i) != NULL;                               \
++     (i) = (i)->next)
++
++/*** Construction and manipulation ***/
++
++JsonNode *json_mknull(void);
++JsonNode *json_mkbool(bool b);
++JsonNode *json_mkstring(const char *s);
++JsonNode *json_mknumber(double n);
++JsonNode *json_mkarray(void);
++JsonNode *json_mkobject(void);
++
++void json_append_element(JsonNode *array, JsonNode *element);
++void json_prepend_element(JsonNode *array, JsonNode *element);
++void json_append_member(JsonNode *object, const char *key, JsonNode *value);
++void json_prepend_member(JsonNode *object, const char *key, JsonNode *value);
++
++void json_remove_from_parent(JsonNode *node);
++
++/*** Debugging ***/
++
++/*
++ * Look for structure and encoding problems in a JsonNode or its descendents.
++ *
++ * If a problem is detected, return false, writing a description of the problem
++ * to errmsg (unless errmsg is NULL).
++ */
++bool json_check(const JsonNode *node, char errmsg[256]);
++
++#endif
++
++// END json.h
++
++
+ #endif   // __PUB_TOOL_DEBUGINFO_H
+ 
+ /*--------------------------------------------------------------------*/
+diff --git a/memcheck/mc_errors.c b/memcheck/mc_errors.c
+index fecf87f..368466d 100644
+--- a/memcheck/mc_errors.c
++++ b/memcheck/mc_errors.c
+@@ -47,6 +47,7 @@
+ 
+ #include "mc_include.h"
+ 
++extern VgFile* trace_fp; // pgbovine
+ 
+ /*------------------------------------------------------------*/
+ /*--- Error types                                          ---*/
+@@ -496,6 +497,10 @@ void MC_(pp_Error) ( const Error* err )
+          } else {
+             /* Could also show extra->Err.Cond.otag if debugging origin
+                tracking */
++            // pgbovine
++            VG_(fprintf)(trace_fp, "ERROR: Use of uninitialised value of size %lu\n",
++                         extra->Err.Value.szB );
++
+             emit( "Use of uninitialised value of size %lu\n",
+                   extra->Err.Value.szB );
+             VG_(pp_ExeContext)( VG_(get_error_where)(err) );
+@@ -518,6 +523,10 @@ void MC_(pp_Error) ( const Error* err )
+          } else {
+             /* Could also show extra->Err.Cond.otag if debugging origin
+                tracking */
++            // pgbovine
++            VG_(fprintf)(trace_fp, "ERROR: Conditional jump or move depends"
++                                   " on uninitialised value(s)\n" );
++
+             emit( "Conditional jump or move depends"
+                   " on uninitialised value(s)\n" );
+             VG_(pp_ExeContext)( VG_(get_error_where)(err) );
+@@ -539,6 +548,10 @@ void MC_(pp_Error) ( const Error* err )
+                mc_pp_origin( extra->Err.RegParam.origin_ec,
+                              extra->Err.RegParam.otag & 3 );
+          } else {
++            // pgbovine
++            VG_(fprintf)(trace_fp, "ERROR: Syscall param %s contains uninitialised byte(s)\n",
++                         VG_(get_error_string)(err));
++
+             emit( "Syscall param %s contains uninitialised byte(s)\n",
+                   VG_(get_error_string)(err) );
+             VG_(pp_ExeContext)( VG_(get_error_where)(err) );
+@@ -565,6 +578,12 @@ void MC_(pp_Error) ( const Error* err )
+                mc_pp_origin( extra->Err.MemParam.origin_ec,
+                              extra->Err.MemParam.otag & 3 );
+          } else {
++            // pgbovine
++            VG_(fprintf)(trace_fp, "ERROR: Syscall param %s points to %s byte(s)\n",
++                         VG_(get_error_string)(err),
++                         extra->Err.MemParam.isAddrErr 
++                           ? "unaddressable" : "uninitialised" );
++
+             emit( "Syscall param %s points to %s byte(s)\n",
+                   VG_(get_error_string)(err),
+                   extra->Err.MemParam.isAddrErr 
+@@ -616,6 +635,9 @@ void MC_(pp_Error) ( const Error* err )
+             VG_(pp_addrinfo_mc)( VG_(get_error_address)(err),
+                                  &extra->Err.Free.ai, False );
+          } else {
++            // pgbovine
++            VG_(fprintf)(trace_fp, "ERROR: Invalid free() / delete / delete[] / realloc()\n");
++
+             emit( "Invalid free() / delete / delete[] / realloc()\n" );
+             VG_(pp_ExeContext)( VG_(get_error_where)(err) );
+             VG_(pp_addrinfo_mc)( VG_(get_error_address)(err),
+@@ -631,6 +653,9 @@ void MC_(pp_Error) ( const Error* err )
+             VG_(pp_addrinfo_mc)(VG_(get_error_address)(err),
+                                 &extra->Err.FreeMismatch.ai, False);
+          } else {
++            // pgbovine
++            VG_(fprintf)(trace_fp, "ERROR: Mismatched free() / delete / delete []\n");
++
+             emit( "Mismatched free() / delete / delete []\n" );
+             VG_(pp_ExeContext)( VG_(get_error_where)(err) );
+             VG_(pp_addrinfo_mc)(VG_(get_error_address)(err),
+@@ -650,6 +675,11 @@ void MC_(pp_Error) ( const Error* err )
+                                  &extra->Err.Addr.ai,
+                                  extra->Err.Addr.maybe_gcc );
+          } else {
++            // pgbovine
++            VG_(fprintf)(trace_fp, "ERROR: Invalid %s of size %lu\n",
++                         extra->Err.Addr.isWrite ? "write" : "read",
++                         extra->Err.Addr.szB);
++
+             emit( "Invalid %s of size %lu\n",
+                   extra->Err.Addr.isWrite ? "write" : "read",
+                   extra->Err.Addr.szB );
+@@ -695,10 +725,21 @@ void MC_(pp_Error) ( const Error* err )
+             VG_(pp_ExeContext)( VG_(get_error_where)(err) );
+          } else {
+             if (extra->Err.Overlap.szB == 0) {
++               // pgbovine
++               VG_(fprintf)(trace_fp, "ERROR: Source and destination overlap in %s(%#lx, %#lx)\n",
++                            VG_(get_error_string)(err),
++                            extra->Err.Overlap.dst, extra->Err.Overlap.src );
++
+                emit( "Source and destination overlap in %s(%#lx, %#lx)\n",
+                      VG_(get_error_string)(err),
+                      extra->Err.Overlap.dst, extra->Err.Overlap.src );
+             } else {
++               // pgbovine
++               VG_(fprintf)(trace_fp, "ERROR: Source and destination overlap in %s(%#lx, %#lx, %lu)\n",
++                                       VG_(get_error_string)(err),
++                                       extra->Err.Overlap.dst, extra->Err.Overlap.src,
++                                       extra->Err.Overlap.szB );
++
+                emit( "Source and destination overlap in %s(%#lx, %#lx, %lu)\n",
+                      VG_(get_error_string)(err),
+                      extra->Err.Overlap.dst, extra->Err.Overlap.src,
+@@ -745,6 +786,13 @@ void MC_(pp_Error) ( const Error* err )
+             emit( "</what>");
+             VG_(pp_ExeContext)( VG_(get_error_where)(err) );
+          } else {
++             // pgbovine
++             VG_(fprintf)(trace_fp, "ERROR: Argument '%s' of function %s has a fishy "
++                          "(possibly negative) value: %ld\n",
++                          extra->Err.FishyValue.argument_name,
++                          extra->Err.FishyValue.function_name,
++                          (SSizeT)extra->Err.FishyValue.value);
++
+             emit( "Argument '%s' of function %s has a fishy "
+                   "(possibly negative) value: %ld\n",
+                   extra->Err.FishyValue.argument_name,
+diff --git a/memcheck/mc_include.h b/memcheck/mc_include.h
+index c00b7d7..4e67687 100644
+--- a/memcheck/mc_include.h
++++ b/memcheck/mc_include.h
+@@ -146,6 +146,23 @@ void MC_(copy_address_range_state) ( Addr src, Addr dst, SizeT len );
+ 
+ void MC_(xtmemory_report) ( const HChar* filename, Bool fini );
+ 
++extern HChar pg_source_filename[1000]; // pgbovine; defined in mc_main.c
++
++// pgbovine - moved from mc_main.c
++typedef
++   enum {
++      MC_Ok = 5,
++      MC_AddrErr = 6,
++      MC_ValueErr = 7
++   }
++   MC_ReadResult;
++
++
++// pgbovine - made non-static
++MC_ReadResult is_mem_defined (Addr a, SizeT len,
++                              /*OUT*/Addr* bad_addr, /*OUT*/UInt* otag);
++
++
+ void MC_(print_malloc_stats) ( void );
+ /* nr of free operations done */
+ SizeT MC_(get_cmalloc_n_frees) ( void );
+diff --git a/memcheck/mc_main.c b/memcheck/mc_main.c
+index c0144b4..6d9c2b2 100644
+--- a/memcheck/mc_main.c
++++ b/memcheck/mc_main.c
+@@ -51,6 +51,8 @@
+ 
+ #include "mc_include.h"
+ #include "memcheck.h"   /* for client requests */
++#include "pub_tool_vki.h" // pgbovine
++#include "pub_tool_libcfile.h" // pgbovine
+ #include "config.h"     /* DARWIN_VERS */
+ 
+ /* Set to 1 to do a little more sanity checking */
+@@ -4237,14 +4239,6 @@ void MC_(helperc_MAKE_STACK_UNINIT_128_no_o) ( Addr base )
+ /*--- Checking memory                                      ---*/
+ /*------------------------------------------------------------*/
+ 
+-typedef
+-   enum {
+-      MC_Ok = 5,
+-      MC_AddrErr = 6,
+-      MC_ValueErr = 7
+-   }
+-   MC_ReadResult;
+-
+ 
+ /* Check permissions for address range.  If inadequate permissions
+    exist, *bad_addr is set to the offending address, so the caller can
+@@ -4291,7 +4285,8 @@ static Bool is_mem_addressable ( Addr a, SizeT len,
+    return True;
+ }
+ 
+-static MC_ReadResult is_mem_defined ( Addr a, SizeT len,
++// pgbovine - made non-static
++MC_ReadResult is_mem_defined ( Addr a, SizeT len,
+                                       /*OUT*/Addr* bad_addr,
+                                       /*OUT*/UInt* otag )
+ {
+@@ -6067,7 +6062,7 @@ static Bool mc_expensive_sanity_check ( void )
+ Bool          MC_(clo_partial_loads_ok)       = True;
+ Long          MC_(clo_freelist_vol)           = 20LL*1000LL*1000LL;
+ Long          MC_(clo_freelist_big_blocks)    =  1LL*1000LL*1000LL;
+-LeakCheckMode MC_(clo_leak_check)             = LC_Summary;
++LeakCheckMode MC_(clo_leak_check)             = LC_Off; // pgbovine - disabled for speed; original: LC_Summary;
+ VgRes         MC_(clo_leak_resolution)        = Vg_HighRes;
+ UInt          MC_(clo_show_leak_kinds)        = R2S(Possible) | R2S(Unreached);
+ UInt          MC_(clo_error_for_leak_kinds)   = R2S(Possible) | R2S(Unreached);
+@@ -6098,6 +6093,12 @@ static const HChar * MC_(parse_leak_heuristics_tokens) =
+    a fake heuristic used to collect the blocks found without any
+    heuristic. */
+ 
++// pgbovine
++HChar pg_source_filename[1000]; // pgbovine; declared extern in mc_include.h
++static Bool pg_source_filename_init = False;
++VgFile* trace_fp = NULL;
++int stdout_fd = 0;
++
+ static Bool mc_process_cmd_line_options(const HChar* arg)
+ {
+    const HChar* tmp_str;
+@@ -6188,6 +6189,17 @@ static Bool mc_process_cmd_line_options(const HChar* arg)
+    else if VG_XACT_CLO(arg, "--leak-resolution=high",
+                        MC_(clo_leak_resolution), Vg_HighRes) {}
+ 
++   // pgbovine
++   else if VG_STR_CLO(arg, "--source-filename", tmp_str) {
++     VG_(strcpy)(pg_source_filename, tmp_str);
++     pg_source_filename_init = True;
++   }
++   else if VG_STR_CLO(arg, "--trace-filename", tmp_str) {
++     trace_fp = VG_(fopen)(tmp_str,
++                           VKI_O_CREAT|VKI_O_TRUNC|VKI_O_WRONLY, // otherwise it dont work right :(
++                           VKI_S_IRUSR|VKI_S_IWUSR /* u+rw */);
++   }
++
+    else if VG_STR_CLOM(cloPD, arg, "--ignore-ranges", tmp_str) {
+       Bool ok = parse_ignore_ranges(tmp_str);
+       if (!ok) {
+@@ -8185,6 +8197,20 @@ static void ocache_sarp_Clear_Origins ( Addr a, UWord len ) {
+ 
+ static void mc_post_clo_init ( void )
+ {
++   tl_assert(pg_source_filename_init); // pgbovine -- requires this!
++   tl_assert(trace_fp); // pgbovine
++
++   // kinda gross hack. create a new file /tmp/stdout.txt in read/write
++   // mode and redirect stdout to it. MAKE SURE TO RUN VALGRIND PREPENDED
++   // WITH THE "stdbuf -o0" COMMAND SO THAT STDOUT IS NOT BUFFERED.
++   // otherwise this trick won't work because of file buffering.
++   // note that the user must have write permissions in /tmp
++   SysRes resW = VG_(open)("/tmp/stdout.txt",
++                          VKI_O_CREAT|VKI_O_RDWR|VKI_O_TRUNC,
++                          VKI_S_IRUSR|VKI_S_IWUSR|VKI_S_IRGRP|VKI_S_IROTH);
++   stdout_fd = sr_Res(resW);
++   VG_(dup2)(stdout_fd, 1); // close the user's stdout and redirect it to file
++
+    /* If we've been asked to emit XML, mash around various other
+       options so as to constrain the output somewhat. */
+    if (VG_(clo_xml)) {
+@@ -8455,6 +8481,9 @@ static void mc_print_stats (void)
+ 
+ static void mc_fini ( Int exitcode )
+ {
++   VG_(fclose)(trace_fp); // pgbovine - very important! TODO: what happens when program crashes?
++   VG_(close)(stdout_fd);
++
+    MC_(xtmemory_report) (VG_(clo_xtree_memory_file), True);
+    MC_(print_malloc_stats)();
+ 
+@@ -8575,6 +8604,9 @@ static void mc_pre_clo_init(void)
+ 
+    VG_(needs_final_IR_tidy_pass)  ( MC_(final_tidy) );
+ 
++   // pgbovine -- http://valgrind.10908.n7.nabble.com/how-to-get-local-variable-name-from-data-address-td39979.html
++   // automatically activates --read-var-info=yes
++   VG_(needs_var_info)();
+ 
+    VG_(needs_core_errors)         (True);
+    VG_(needs_tool_errors)         (MC_(eq_Error),
+diff --git a/memcheck/mc_translate.c b/memcheck/mc_translate.c
+index ab74b64..4f59f68 100644
+--- a/memcheck/mc_translate.c
++++ b/memcheck/mc_translate.c
+@@ -38,6 +38,17 @@
+ #include "pub_tool_mallocfree.h"
+ #include "pub_tool_libcbase.h"
+ 
++#include "pub_tool_libcfile.h" // pgbovine
++#include "pub_tool_debuginfo.h" // pgbovine
++#include "pub_tool_stacktrace.h" // pgbovine
++#include "pub_tool_threadstate.h" // pgbovine
++#include "pub_tool_oset.h" // pgbovine
++#include "pub_tool_guest.h" // pgbovine cpp-tutor: VexGuestArchState, for return-value register capture
++extern VgFile* trace_fp; // pgbovine
++extern int stdout_fd; // pgbovine
++static int n_steps = 0; // pgbovine
++const int MAX_STEPS = 30000; // cpp-tutor: raw-instruction cap. Sized from a measured reference (5x5 surround-regions DFS = 24,043 raw steps, 90.8 MB vgtrace, 46.6 s local ARM64/OrbStack wall). Production is ~7.6x slower; the 120s backend timeout and 128MB VGTRACE_BYTE_BUDGET (step_limits.py) are the coupled ceilings. Display cap (step_limits.DISPLAY_CAP=2000) is higher, so STL programs still hit resource caps first.
++
+ #include "mc_include.h"
+ 
+ 
+@@ -8898,6 +8909,322 @@ static void preInstrumentationAnalysis ( /*OUT*/HowUsed** useEnvP,
+ }
+ 
+ 
++// pgbovine
++// cpp-tutor: capture the integer/pointer return-value register on every
++// traced instruction (cheap: one extra Get on an already-per-instruction
++// hook) so vg_to_opt_trace.py can read it off the last instruction of a
++// returning frame. x86-64 SysV / AAPCS64 both put a <=64-bit scalar return
++// value here; float/double (XMM0) and struct-by-value returns are not
++// captured -- out of scope for this MVP.
++#if defined(VGA_amd64)
++#  define PG_RETVAL_REG_OFFSET (offsetof(VexGuestArchState, guest_RAX))
++#elif defined(VGA_arm64)
++#  define PG_RETVAL_REG_OFFSET (offsetof(VexGuestArchState, guest_X0))
++#else
++#  error "pg_trace return-value capture: unsupported guest arch"
++#endif
++
++VG_REGPARM(2) void pg_trace_inst(Addr ad, ULong ret_reg);
++
++// any addresses whose values have already been encoded FOR THIS STEP!
++// (remember to reset between steps)
++OSet* pg_encoded_addrs = NULL;
++#define USER_STDOUT_BUF_SIZE 10 * 1024 * 1024
++char user_stdout_buf[USER_STDOUT_BUF_SIZE]; // TODO: make this bigger?
++
++VG_REGPARM(2)
++void pg_trace_inst(Addr a, ULong ret_reg)
++{
++  // adapted from ../coregrind/m_addrinfo.c
++  const HChar *file;
++  Bool hasfile = VG_(get_filename)(VG_(current_DiEpoch)(), a, &file);
++
++  // only trace instructions in pg_source_filename, which was
++  // initialized with the --source-filename option
++  if (hasfile && VG_STREQ(file, pg_source_filename)) {
++    tl_assert(!pg_encoded_addrs); // should have been reset
++    pg_encoded_addrs = VG_(OSetWord_Create)(VG_(malloc),
++                                            "pg_encoded_addrs",
++                                            VG_(free));
++
++    // bail if necessary!
++    n_steps++;
++    if (n_steps > MAX_STEPS) {
++      VG_(fprintf)(trace_fp, "MAX_STEPS_EXCEEDED\n");
++      VG_(fclose)(trace_fp);
++      VG_(close)(stdout_fd);
++      VG_(exit)(0);
++    }
++
++    // MAKE SURE TO RUN VALGRIND PREPENDED
++    // WITH THE "stdbuf -o0" COMMAND SO THAT STDOUT IS NOT BUFFERED.
++    // otherwise this trick won't work because of file buffering.
++
++    // rewind to beginning and read as much as possible
++    VG_(lseek)(stdout_fd, 0, VKI_SEEK_SET);
++    int nbytes = VG_(read)(stdout_fd, user_stdout_buf, USER_STDOUT_BUF_SIZE);
++    if (nbytes > 0) {
++      user_stdout_buf[nbytes] = '\0';
++    } else {
++      user_stdout_buf[0] = '\0';
++    }
++    //VG_(printf)("pg_trace_inst value: %d, %s\n", nbytes, user_stdout_buf);
++    char* json_buf = json_encode_string(user_stdout_buf);
++
++
++    VG_(fprintf)(trace_fp, "=== pg_trace_inst ===\n");
++
++    // start by printing out current stdout as a JSON string in one line
++    VG_(fprintf)(trace_fp, "STDOUT: %s\n", json_buf);
++    VG_(free)(json_buf);
++
++    VG_(fprintf)(trace_fp, "{\n");
++
++    Vg_FnNameKind kind = VG_(get_fnname_kind_from_IP)(VG_(current_DiEpoch)(), a);
++    const HChar *fn;
++    Bool hasfn = VG_(get_fnname)(VG_(current_DiEpoch)(), a, &fn);
++    UInt linenum;
++    Bool haslinenum = VG_(get_linenum)(VG_(current_DiEpoch)(), a, &linenum);
++    //VG_(printf)("pg_trace_inst %p %s %s (%u) - Kind: %d\n",
++    //            (void*)a,
++    //            hasfile ? file : "???",
++    //            hasfn ? fn : "???",
++    //            haslinenum ? linenum : -999,
++    //            (int)kind);
++
++    VG_(fprintf)(trace_fp,
++                "\"func_name\": \"%s\", \"line\": %d, \"IP\": \"%p\", \"kind\": %d, "
++                "\"ret_reg\": %llu, ",
++                hasfn ? fn : "???",
++                haslinenum ? linenum : -999,
++                (void*)a,
++                (int)kind,
++                ret_reg);
++
++    Addr ips[100];
++    Addr sps[100];
++    Addr fps[100];
++    UInt stack_depth = VG_(get_StackTrace)(VG_(get_running_tid)(),
++                                           ips, 100 /* max stack depth */,
++                                           sps,
++                                           fps,
++                                           0);
++
++    tl_assert(stack_depth > 0);
++
++    Addr top_ip = ips[0];
++
++    // traverse globals
++    // adapted from exp-sgcheck/sg_main.c acquire_globals()
++    UWord di_handle = pg_get_di_handle_at_ip(top_ip);
++
++    XArray* /* of GlobalBlock */ gbs = NULL;
++    GlobalBlock** index_of_possible_static_var = NULL; // points to elements within gbs, so free together with it
++    Bool* static_var_in_frame = NULL;
++
++    Word i;
++    Bool first_elt = True;
++    if (di_handle) { // sometimes it's mysteriously null
++      gbs = VG_(di_get_global_blocks_from_dihandle)(di_handle, False);
++      Word n = VG_(sizeXA)( gbs );
++
++      index_of_possible_static_var = (GlobalBlock**)VG_(malloc)("index_of_possible_static_var", n * sizeof(*index_of_possible_static_var));
++      static_var_in_frame = (Bool**)VG_(malloc)("static_var_in_frame", n * sizeof(*static_var_in_frame));
++      VG_(fprintf)(trace_fp, "\n\"globals\": {");
++      for (i = 0; i < n; i++) {
++        index_of_possible_static_var[i] = NULL;
++
++        GlobalBlock* gb = VG_(indexXA)( gbs, i );
++        tl_assert(gb->szB > 0);
++
++        Bool res = VG_(pg_traverse_global_var)(gb->fullname, gb->addr, is_mem_defined, pg_encoded_addrs, !first_elt, trace_fp);
++        if (!res) {
++          // pgbovine: res != True for static vars defined inside of functions
++          //
++          // small example:
++          //
++          // int main() {
++          //   static int x = 0;
++          // }
++
++          // mark this as a possible static variable to traverse when
++          // we're traversing stack frames later
++          index_of_possible_static_var[i] = gb;
++        } else {
++          tl_assert(res); // common case, we really found the global!
++        }
++
++        if (!index_of_possible_static_var[i] && first_elt) {
++          first_elt = False;
++        }
++      }
++      VG_(fprintf)(trace_fp, "},\n");
++
++      // print out an ordered list of globals since object keys have no order
++      VG_(fprintf)(trace_fp, "\"ordered_globals\": [");
++      first_elt = True;
++      for (i = 0; i < n; i++) {
++        // do this as the very first thing in the loop ...
++        if (index_of_possible_static_var[i]) {
++          continue;
++        }
++
++        GlobalBlock* gb = VG_(indexXA)( gbs, i );
++        tl_assert(gb->szB > 0);
++
++        if (first_elt) {
++          first_elt = False;
++        } else {
++          VG_(fprintf)(trace_fp, ",");
++        }
++        VG_(fprintf)(trace_fp, "\"%s\"", gb->fullname);
++      }
++      VG_(fprintf)(trace_fp, "],\n");
++    }
++
++    VG_(fprintf)(trace_fp, "\"stack\": [\n");
++    Bool first_stack_entry = True;
++    for (i = 0; i < stack_depth; i++) {
++      Addr cur_ip = ips[i];
++      Addr cur_sp = sps[i];
++      Addr cur_fp = fps[i];
++      Vg_FnNameKind ip_kind = VG_(get_fnname_kind_from_IP)(VG_(current_DiEpoch)(), cur_ip);
++      // as soon as you're on the first entry below main, break outta here!
++      if (ip_kind == Vg_FnNameBelowMain) {
++        break;
++      }
++
++
++      if (first_stack_entry) {
++        first_stack_entry = False;
++      } else {
++        VG_(fprintf)(trace_fp, ",\n");
++      }
++
++      VG_(fprintf)(trace_fp, "{");
++
++      const HChar *cur_fn;
++      Bool cur_hasfn = VG_(get_fnname)(VG_(current_DiEpoch)(), cur_ip, &cur_fn);
++      UInt cur_linenum;
++      Bool cur_haslinenum = VG_(get_linenum)(VG_(current_DiEpoch)(), cur_ip, &cur_linenum);
++
++      VG_(fprintf)(trace_fp,
++                  "\"func_name\":\"%s\", \"line\": %d, \"SP\": \"%p\",  \"FP\": \"%p\"",
++                  cur_hasfn ? cur_fn : "???",
++                  cur_haslinenum ? cur_linenum : -999,
++                  (void*)cur_sp, (void*)cur_fp);
++
++      // stack blocks
++      XArray* blocks = VG_(di_get_stack_blocks_at_ip)(cur_ip, False);
++      if (blocks) {
++        VG_(fprintf)(trace_fp, ", \"locals\": {\n");
++        first_elt = True;
++        int j;
++        for (j = 0; j < VG_(sizeXA)(blocks); j++) {
++          StackBlock* sb = VG_(indexXA)(blocks, j);
++          Addr var_addr = sb->spRel ? cur_sp + sb->base : cur_fp + sb->base;
++          //VG_(printf)("  sb %d: %s | base: %d, szB: %d, spRel: %d, isVec: %d | %p\n", j, sb->name,
++          //            sb->base, sb->szB, sb->spRel, sb->isVec,
++          //            (void*)var_addr);
++          bool res = VG_(pg_traverse_local_var)(sb->fullname, var_addr, cur_ip, cur_sp, cur_fp,
++                                                False, /* is_static=False; it's a regular local var, not a static one */
++                                                is_mem_defined, pg_encoded_addrs, !first_elt, trace_fp);
++          tl_assert(res);
++
++          if (first_elt) {
++            first_elt = False;
++          }
++        }
++
++        // loop through all global variables to see if any of them are
++        // actually static variables declared in THIS frame (ugh #tricky)
++        if (index_of_possible_static_var) {
++          Word n = VG_(sizeXA)( gbs );
++          // clear first
++          for (j = 0; j < n; j++) {
++            static_var_in_frame[j] = False;
++          }
++
++          for (j = 0; j < n; j++) {
++            GlobalBlock* gb = index_of_possible_static_var[j];
++            if (gb) {
++              bool res = VG_(pg_traverse_local_var)(gb->fullname, gb->addr, cur_ip, cur_sp, cur_fp,
++                                                    True, // is_static=True; YES this is a static var declared within a function
++                                                    is_mem_defined, pg_encoded_addrs, !first_elt, trace_fp);
++              if (res) {
++                static_var_in_frame[j] = True;
++                if (first_elt) {
++                  first_elt = False;
++                }
++              }
++            }
++          }
++        }
++
++        VG_(fprintf)(trace_fp, "}");
++
++        // print out an ordered list of locals since object keys have no order
++        VG_(fprintf)(trace_fp, ",\n\"ordered_varnames\": [");
++        first_elt = True;
++        for (j = 0; j < VG_(sizeXA)(blocks); j++) {
++          StackBlock* sb = VG_(indexXA)(blocks, j);
++          if (first_elt) {
++            first_elt = False;
++          } else {
++            VG_(fprintf)(trace_fp, ",");
++          }
++          VG_(fprintf)(trace_fp, "\"%s\"", sb->fullname);
++        }
++
++        // print static vars in ordered_varnames to match 'locals'
++        if (index_of_possible_static_var) {
++          Word n = VG_(sizeXA)( gbs );
++          for (j = 0; j < n; j++) {
++            if (static_var_in_frame[j]) {
++              GlobalBlock* gb = index_of_possible_static_var[j];
++              tl_assert(gb);
++
++              if (first_elt) {
++                first_elt = False;
++              } else {
++                VG_(fprintf)(trace_fp, ",");
++              }
++              // must match exact wording in VG_(pg_traverse_local_var)
++              VG_(fprintf)(trace_fp, "\"%s (static %p)\"", gb->fullname, gb->addr);
++            }
++          }
++        }
++
++        VG_(fprintf)(trace_fp, "]");
++
++        VG_(deleteXA)(blocks);
++      }
++
++      VG_(fprintf)(trace_fp, "}");
++    }
++    VG_(fprintf)(trace_fp, "]\n");
++
++    // delete these all at the end since we may need it to print out
++    // static vars within stack frames
++    if (gbs) {
++      VG_(deleteXA)( gbs );
++    }
++    if (index_of_possible_static_var) {
++      VG_(free)(index_of_possible_static_var);
++    }
++    if (static_var_in_frame) {
++      VG_(free)(static_var_in_frame);
++    }
++
++    // reset this after every execution step so that we can re-encode
++    // the same blocks at the next step
++    VG_(OSetWord_Destroy)(pg_encoded_addrs);
++    pg_encoded_addrs = NULL;
++
++    VG_(fprintf)(trace_fp, "}\n");
++  }
++}
++
+ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+                         IRSB* sb_in, 
+                         const VexGuestLayout* layout, 
+@@ -9139,6 +9466,8 @@ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+             schemeS( &mce, st );
+       }
+ 
++      IRDirty *di; // pgbovine
++
+       /* Generate instrumentation code for each stmt ... */
+ 
+       switch (st->tag) {
+@@ -9184,8 +9513,27 @@ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+             complainIfUndefined( &mce, st->Ist.Exit.guard, NULL );
+             break;
+ 
+-         case Ist_IMark:
++         case Ist_IMark: {
++            // pgbovine -- from fjalar
++            // cpp-tutor: return-value register, read on every instruction
++            // (cheapest correct point to read it is unknown ahead of time,
++            // so we just always read it -- see PG_RETVAL_REG_OFFSET). Dirty
++            // call args must be flat atoms, so assign the Get to a temp
++            // first rather than passing it inline (raw Get fails the IR
++            // sanity check: "IRStmt: is not flat").
++            IRAtom* retReg = assignNew('C', &mce, Ity_I64,
++                                        IRExpr_Get(PG_RETVAL_REG_OFFSET, Ity_I64));
++            di = unsafeIRDirty_0_N(2/*regparms*/,
++                 "pg_trace_inst",
++                 &pg_trace_inst,
++                 mkIRExprVec_2(IRExpr_Const(IRConst_U64(st->Ist.IMark.addr)),
++                               retReg));
++            // TODO: need to mark what parts the dirty instruction might access
++            // so that Valgrind doesn't optimize code away or something?!?
++            stmt('V', &mce, IRStmt_Dirty(di));
++            // END pgbovine
+             break;
++         }
+ 
+          case Ist_NoOp:
+          case Ist_MBE:
+@@ -9263,6 +9611,24 @@ IRSB* MC_(instrument) ( VgCallbackClosure* closure,
+       VG_(printf)("\n");
+    }
+ 
++   // pgbovine - from fjalar (maybe not needed for us)
++   // The IRBB itself may contain a Ret
++   // (return) as its end-of-block jump.  If so, then this is possibly
++   // a cue for a function exit.  This is very important for detecting
++   // function exits!
++   //handle_possible_exit( &mce, sb_out->jumpkind );
++   //if (Ijk_Ret == sb_out->jumpkind) {
++   //  IRDirty  *di;
++   //  // pgbovine -- from fjalar
++   //  di = unsafeIRDirty_0_N(1/*regparms*/,
++   //       "pg_trace_inst",
++   //       &pg_trace_inst,
++   //      mkIRExprVec_1(IRExpr_Const(IRConst_U64(st->Ist.IMark.addr))));
++   // TODO: need to mark where the dirty instruction might
++   // access
++   //  stmt('V', &mce, IRStmt_Dirty(di));
++   //}
++
+    /* If this fails, there's been some serious snafu with tmp management,
+       that should be investigated. */
+    tl_assert( VG_(sizeXA)( mce.tmpMap ) == mce.sb->tyenv->types_used );
