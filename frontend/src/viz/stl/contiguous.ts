@@ -364,8 +364,9 @@ export const stringDecoder: ContainerDecoder = {
       }
     }
 
-    // TODO: untested — SSO path; this COW tracer never hits it. Awaits a new-libstdc++ fixture.
-    // SSO fallback: _M_p lives inside the struct; look for _M_local_buf.
+    // SSO: a short string's _M_p points into the struct's own _M_local_buf
+    // (inside an anonymous union the tracer emits as an <anon_field>), so no
+    // heap buffer matches. Covered by the stl/sso-string fixture.
     if (charSlice.length === 0) {
       const local = findMember(cell, "_M_local_buf");
       charSlice = local?.children ?? [];
