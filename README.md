@@ -56,7 +56,7 @@ flowchart LR
     API -->|trace| Viz
 ```
 
-- **`tracer/`** — Docker image running a patched Valgrind plus the `opt-cpp-backend` submodule. Compiles the user's code and emits a step-by-step execution trace (the OPT trace format: one snapshot of stack frames, heap, and globals per step).
+- **`tracer/`** — Docker image (Ubuntu 24.04, GCC 13, C++17) running Valgrind 3.28 with the `tracer/patches/` series plus the `opt-cpp-backend` submodule's driver scripts. Compiles the user's code and emits a step-by-step execution trace (the OPT trace format: one snapshot of stack frames, heap, and globals per step).
 - **`backend/`** — single-endpoint FastAPI service. Executes the tracer in a warm container, caches traces by `(code, lang)`, and returns the trace as JSON (or a compile error).
 - **`frontend/`** — React app. A pure data layer (`memoryModel.ts`, the STL registry in `viz/stl/`, and the shape detector in `viz/shapes.ts`) decodes each trace step into a normalized memory model; the render layer draws stack/heap cells, shape panels for lists/trees, the call tree, and an SVG overlay of pointer connectors. VCR-style controls step through the trace.
 
@@ -100,7 +100,7 @@ sequenceDiagram
 | Backend tests, no Docker | `cd backend && .venv/bin/pytest -m "not docker"` |
 | Rebuild tracer image | `docker build -t cpp-tutor-tracer:dev tracer/` |
 
-Rebuild the tracer image after touching `tracer/Dockerfile`, `tracer/*.patch`, or the `opt-cpp-backend` submodule — the backend uses the prebuilt image and won't see source changes until you do, and the warm container (`docker rm -f cpp-tutor-tracer-warm`) keeps serving the old one until removed.
+Rebuild the tracer image after touching `tracer/Dockerfile`, `tracer/patches/*.patch`, or the `opt-cpp-backend` submodule — the backend uses the prebuilt image and won't see source changes until you do, and the warm container (`docker rm -f cpp-tutor-tracer-warm`) keeps serving the old one until removed.
 
 ## Deployment
 

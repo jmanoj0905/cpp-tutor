@@ -394,14 +394,15 @@ def test_node_container_string_payload_is_recovered():
     saw_string_bytes = False
     for pt in result.trace:
         blob = json.dumps(pt.heap)
-        if "_M_value_field" in blob:
+        # GCC 4.8 names the payload _M_value_field; libstdc++ 13 _M_storage.
+        if "_M_value_field" in blob or "_M_storage" in blob:
             saw_value_field = True
         # 'f','o','o'/'b','a','r' → char codes 102/111 and 98/97/114 somewhere
         if ("102" in blob and "111" in blob) or ("98" in blob and "114" in blob):
             saw_string_bytes = True
 
     assert saw_value_field, \
-        "set<string> heap nodes carry no _M_value_field — derived node type " \
+        "set<string> heap nodes carry no payload member — derived node type " \
         "(_Rb_tree_node<basic_string<...>>) was not resolved; payload dropped"
     assert saw_string_bytes, \
         "set<string> node payload present but the 'foo'/'bar' string bytes " \

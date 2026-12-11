@@ -1,8 +1,8 @@
-diff --git a/valgrind-3.11.0/memcheck/mc_errors.c b/valgrind-3.11.0/memcheck/mc_errors.c
-index 659fa1e..5b5188b 100644
---- a/valgrind-3.11.0/memcheck/mc_errors.c
-+++ b/valgrind-3.11.0/memcheck/mc_errors.c
-@@ -588,7 +588,9 @@ void MC_(pp_Error) ( const Error* err )
+diff --git a/memcheck/mc_errors.c b/memcheck/mc_errors.c
+index 368466d..27bd5a1 100644
+--- a/memcheck/mc_errors.c
++++ b/memcheck/mc_errors.c
+@@ -636,7 +636,9 @@ void MC_(pp_Error) ( const Error* err )
                                   &extra->Err.Free.ai, False );
           } else {
              // pgbovine
@@ -13,7 +13,7 @@ index 659fa1e..5b5188b 100644
  
              emit( "Invalid free() / delete / delete[] / realloc()\n" );
              VG_(pp_ExeContext)( VG_(get_error_where)(err) );
-@@ -606,7 +608,9 @@ void MC_(pp_Error) ( const Error* err )
+@@ -654,7 +656,9 @@ void MC_(pp_Error) ( const Error* err )
                                  &extra->Err.FreeMismatch.ai, False);
           } else {
              // pgbovine
@@ -24,7 +24,7 @@ index 659fa1e..5b5188b 100644
  
              emit( "Mismatched free() / delete / delete []\n" );
              VG_(pp_ExeContext)( VG_(get_error_where)(err) );
-@@ -628,9 +632,14 @@ void MC_(pp_Error) ( const Error* err )
+@@ -676,9 +680,14 @@ void MC_(pp_Error) ( const Error* err )
                                   extra->Err.Addr.maybe_gcc );
           } else {
              // pgbovine

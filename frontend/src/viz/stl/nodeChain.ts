@@ -57,8 +57,12 @@ function nodeKind(type: string): string {
  * not be recovered: render "kind<...> · ?" with no placeholder slots.
  */
 function nodeContainer(
-  cell: NormalizedCell, kind: string, pairKind: boolean, count: number | null,
+  cell: NormalizedCell, kind: string, pairKind: boolean, rawCount: number | null,
 ): NormalizedCell {
+  // A count no walk could reach is an unconstructed container's stale stack
+  // bytes (GCC 13 leaves them defined), not a size: show it as unknown rather
+  // than allocating that many placeholders.
+  const count = rawCount !== null && rawCount > WALK_CAP ? null : rawCount;
   const elem = elemLabel(cell.type ?? "", pairKind);
   const children = count === null
     ? undefined
@@ -114,8 +118,8 @@ function walkChainNodes(
 
 /**
  * Find a node's payload member by an accepted-names list (tracer/ABI varies:
- * `_M_data` for list on this GCC 4.8-era toolchain, `_M_value` expected for
- * forward_list, `_M_value_field` expected for tree nodes, etc). Returns the
+ * libstdc++ 13 keeps every node's value in `_M_storage`; GCC 4.8 traces used
+ * `_M_data` for list and `_M_value_field` for tree nodes). Returns the
  * first match, or undefined when no accepted name is present (old tracer /
  * payload-less snapshot) — callers must fall back to placeholders.
  */
@@ -167,11 +171,12 @@ function relabelEntry(entry: NormalizedCell): NormalizedCell {
   return children ? { ...entry, children } : entry;
 }
 
-/** Accepted payload-member names for a `std::list<T>` node (`_List_node<T>`). */
-const LIST_PAYLOAD_NAMES = ["_M_data"];
+/** Accepted payload-member names per node family: GCC 4.8 names first, then
+ *  libstdc++ >= 5's `_M_storage` (an __aligned_membuf the tracer retypes as T). */
+const LIST_PAYLOAD_NAMES = ["_M_data", "_M_storage"];
 const FORWARD_LIST_PAYLOAD_NAMES = ["_M_value", "_M_storage", "_M_data"];
-const TREE_PAYLOAD_NAMES = ["_M_value_field"];
-const HASH_PAYLOAD_NAMES = ["_M_v", "_M_value", "_M_value_field"];
+const TREE_PAYLOAD_NAMES = ["_M_value_field", "_M_storage"];
+const HASH_PAYLOAD_NAMES = ["_M_v", "_M_value", "_M_value_field", "_M_storage"];
 
 function realNodeContainer(
   cell: NormalizedCell,
@@ -283,7 +288,8 @@ export const listDecoder: ContainerDecoder = {
         return realNodeContainer(cell, "list", false, payloads);
       }
     }
-    const count = complete ? nodes.length : null;
+    // libstdc++ >= 5 keeps the size on the sentinel (_List_node_header._M_size).
+    const count = complete ? nodes.length : scalarInt(findMember(cell, "_M_size"));
     return nodeContainer(cell, "list", false, count);
   },
 };

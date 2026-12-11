@@ -1,0 +1,130 @@
+diff --git a/coregrind/m_debuginfo/debuginfo.c b/coregrind/m_debuginfo/debuginfo.c
+index 17a94e3..db1a95b 100644
+--- a/coregrind/m_debuginfo/debuginfo.c
++++ b/coregrind/m_debuginfo/debuginfo.c
+@@ -6272,6 +6272,7 @@ void analyse_deps ( /*MOD*/XArray* /* of FrameBlock */ blocks,
+             VG_(strncpy)( &block.name[0], var->name, sizeof(block.name)-1 );
+          block.name[ sizeof(block.name)-1 ] = 0;
+          block.fullname = var->name; // pgbovine (since name truncates to N bytes)
++         block.isParam = var->isParam; // cpp-tutor
+          VG_(addToXA)( blocks, &block );
+       }
+       else
+@@ -6293,6 +6294,7 @@ void analyse_deps ( /*MOD*/XArray* /* of FrameBlock */ blocks,
+             VG_(strncpy)( &block.name[0], var->name, sizeof(block.name)-1 );
+          block.name[ sizeof(block.name)-1 ] = 0;
+          block.fullname = var->name; // pgbovine (since name truncates to N bytes)
++         block.isParam = var->isParam; // cpp-tutor
+          VG_(addToXA)( blocks, &block );
+       }
+       else {
+diff --git a/coregrind/m_debuginfo/priv_storage.h b/coregrind/m_debuginfo/priv_storage.h
+index 9b10024..9a71303 100644
+--- a/coregrind/m_debuginfo/priv_storage.h
++++ b/coregrind/m_debuginfo/priv_storage.h
+@@ -553,6 +553,7 @@ typedef
+       UInt   fndn_ix; /* where declared; may be zero. index
+                          in DebugInfo.fndnpool */
+       Int    lineNo;   /* where declared; may be zero. */
++      Bool   isParam;  /* cpp-tutor: DW_TAG_formal_parameter */
+    }
+    DiVariable;
+ 
+@@ -1189,6 +1190,7 @@ extern void ML_(addVar)( struct _DebugInfo* di,
+                          const GExpr* fbGX, /* SHARED. */
+                          UInt   fndn_ix, /* where decl'd - may be zero */
+                          Int    lineNo, /* where decl'd - may be zero */
++                         Bool   isParam, /* cpp-tutor: formal parameter */
+                          Bool   show );
+ /* Note: fndn_ix identifies a filename/dirname pair similarly to
+    ML_(addInlInfo) and ML_(addLineInfo). */
+diff --git a/coregrind/m_debuginfo/readdwarf3.c b/coregrind/m_debuginfo/readdwarf3.c
+index 8c1afb8..c3a52e8 100644
+--- a/coregrind/m_debuginfo/readdwarf3.c
++++ b/coregrind/m_debuginfo/readdwarf3.c
+@@ -2092,6 +2092,7 @@ typedef
+       UWord   dioff;
+       UWord   absOri; /* so the absOri fields refer to dioff fields
+                          in some other, related TempVar. */
++      Bool    isParam; /* cpp-tutor: DW_TAG_formal_parameter */
+    }
+    TempVar;
+ 
+@@ -3262,6 +3263,7 @@ static void parse_var_DIE (
+          tv->fLine  = lineNo;
+          tv->dioff  = posn;
+          tv->absOri = abs_ori;
++         tv->isParam = dtag == DW_TAG_formal_parameter;
+ 
+          /* See explanation on definition of type TempVar for the
+             reason for this elaboration. */
+@@ -6078,7 +6080,7 @@ void new_dwarf3_reader_wrk (
+                      pcMin, pcMax,
+                      varp->name,  varp->typeR,
+                      varp->gexpr, varp->fbGX,
+-                     varp->fndn_ix, varp->fLine, td3 
++                     varp->fndn_ix, varp->fLine, varp->isParam, td3 
+               );
+            }
+          }
+diff --git a/coregrind/m_debuginfo/storage.c b/coregrind/m_debuginfo/storage.c
+index baaa608..d6af51b 100644
+--- a/coregrind/m_debuginfo/storage.c
++++ b/coregrind/m_debuginfo/storage.c
+@@ -1270,6 +1270,7 @@ void ML_(addVar)( struct _DebugInfo* di,
+                   UInt   fndn_ix, /* where decl'd - may be zero.
+                                      index in in di's .fndnpool */
+                   Int    lineNo, /* where decl'd - may be zero */
++                  Bool   isParam, /* cpp-tutor: formal parameter */
+                   Bool   show )
+ {
+    OSet* /* of DiAddrRange */ scope;
+@@ -1400,6 +1401,7 @@ void ML_(addVar)( struct _DebugInfo* di,
+    var.fbGX     = fbGX;
+    var.fndn_ix  = fndn_ix;
+    var.lineNo   = lineNo;
++   var.isParam  = isParam;
+ 
+    all = aMin == (Addr)0 && aMax == ~(Addr)0;
+    vg_assert(level == 0 ? all : !all);
+diff --git a/include/pub_tool_debuginfo.h b/include/pub_tool_debuginfo.h
+index e967dee..be4bad5 100644
+--- a/include/pub_tool_debuginfo.h
++++ b/include/pub_tool_debuginfo.h
+@@ -242,6 +242,7 @@ typedef
+                                (by-invisible-reference by-value class param) */
+       HChar    name[16];   /* first 15 chars of name (asciiz) */
+       const HChar* fullname; // pgbovine - full variable name
++      Bool     isParam;    /* cpp-tutor: a formal parameter of the function */
+    }
+    StackBlock;
+ 
+diff --git a/memcheck/mc_translate.c b/memcheck/mc_translate.c
+index afd52df..9f1513e 100644
+--- a/memcheck/mc_translate.c
++++ b/memcheck/mc_translate.c
+@@ -9175,6 +9175,24 @@ void pg_trace_inst(Addr a, ULong ret_reg)
+ 
+         VG_(fprintf)(trace_fp, "}");
+ 
++        // cpp-tutor: which of those locals are the function's formal
++        // parameters (DW_TAG_formal_parameter). The trace otherwise can't
++        // tell a parameter from a function-scope local, and the frontend's
++        // call-tree labels must show only parameters.
++        VG_(fprintf)(trace_fp, ",\n\"param_names\": [");
++        first_elt = True;
++        for (j = 0; j < VG_(sizeXA)(blocks); j++) {
++          StackBlock* sb = VG_(indexXA)(blocks, j);
++          if (!sb->isParam) continue;
++          if (first_elt) {
++            first_elt = False;
++          } else {
++            VG_(fprintf)(trace_fp, ",");
++          }
++          VG_(fprintf)(trace_fp, "\"%s\"", sb->fullname);
++        }
++        VG_(fprintf)(trace_fp, "]");
++
+         // print out an ordered list of locals since object keys have no order
+         VG_(fprintf)(trace_fp, ",\n\"ordered_varnames\": [");
+         first_elt = True;

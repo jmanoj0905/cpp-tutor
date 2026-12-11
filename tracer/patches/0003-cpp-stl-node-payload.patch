@@ -1,13 +1,11 @@
-diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
---- a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
-+++ b/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
-@@ -388,9 +388,340 @@
-       vg_assert(0); // unhandled
-   }
-   vg_assert(0); // unhandled
-+}
-+
-+
+diff --git a/coregrind/m_debuginfo/tytypes.c b/coregrind/m_debuginfo/tytypes.c
+index 319cb77..71f5d8c 100644
+--- a/coregrind/m_debuginfo/tytypes.c
++++ b/coregrind/m_debuginfo/tytypes.c
+@@ -390,6 +390,409 @@ SizeT pg_get_elt_size(const XArray* /* of TyEnt */ ents,
+ }
+ 
+ 
 +// pgbovine/cpp-tutor: node-payload recovery helpers.
 +
 +static const HChar* pg_type_name(TyEnt* e)
@@ -41,7 +39,7 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
 +
 +static Bool pg_name_matches(const HChar* actual_raw, const HChar* candidate_raw)
 +{
-+   HChar actual[512], candidate[512];
++   HChar actual[1024], candidate[1024];
 +   const HChar* candidate_p;
 +   SizeT alen, clen;
 +   if (!actual_raw || !candidate_raw) return False;
@@ -79,21 +77,29 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
 +                                   Bool structs_only)
 +{
 +   Word i, n = VG_(sizeXA)(tyents);
++   TyEnt* decl = NULL;
 +   for (i = 0; i < n; i++) {
 +      TyEnt* e = (TyEnt*)VG_(indexXA)(tyents, i);
 +      if (structs_only && e->tag != Te_TyStOrUn) continue;
 +      if (pg_name_matches(pg_type_name(e), name)) {
++         // GCC 13 emits many DW_AT_declaration copies of a template class
++         // next to its one definition; a declaration has no fields and no
++         // size, so keep looking for the complete one.
++         if (e->tag == Te_TyStOrUn && !e->Te.TyStOrUn.complete) {
++            if (!decl) decl = e;
++            continue;
++         }
 +         return e;
 +      }
 +   }
-+   return NULL;
- }
- 
++   return decl;
++}
++
 +static TyEnt* pg_find_struct_by_name(const XArray* tyents, const HChar* name)
 +{
 +   return pg_find_type_by_name(tyents, name, True);
 +}
- 
++
 +/* Extract the Nth top-level (depth-0) template argument from a name like
 + * "map<int, int, ...>" -> "int". Writes "" into `out` if no arg exists.
 + * Trims surrounding whitespace. */
@@ -192,15 +198,41 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
 +   return NULL;
 +}
 +
-+static UWord pg_storage_payload_typeR(TyEnt* derived, const HChar* field_name)
++/* True iff `base` is `derived` or one of its (transitive) base classes. Base
++ * subobjects are <anon_field> members (see 0002-cpp-stl-dwarf-inheritance).
++ * libstdc++ 13's hash node keeps its _M_storage in _Hash_node_value_base,
++ * two bases below _Hash_node. */
++static Bool pg_is_self_or_base(const XArray* tyents, TyEnt* derived,
++                               TyEnt* base, Int depth)
++{
++   Word i;
++   if (derived == base) return True;
++   if (!derived || derived->tag != Te_TyStOrUn || depth > 8) return False;
++   for (i = 0; i < VG_(sizeXA)(derived->Te.TyStOrUn.fieldRs); i++) {
++      UWord fieldR = *(UWord*)VG_(indexXA)(derived->Te.TyStOrUn.fieldRs, i);
++      TyEnt* field = ML_(TyEnts__index_by_cuOff)(tyents, NULL, fieldR);
++      if (!field || field->tag != Te_Field || !field->Te.Field.name
++          || VG_(strcmp)(field->Te.Field.name, "<anon_field>") != 0)
++         continue;
++      if (pg_is_self_or_base(tyents,
++                             ML_(TyEnts__index_by_cuOff)(tyents, NULL,
++                                                         field->Te.Field.typeR),
++                             base, depth + 1))
++         return True;
++   }
++   return False;
++}
++
++static UWord pg_storage_payload_typeR(const XArray* tyents, TyEnt* owner,
++                                      const HChar* field_name)
 +{
 +   Int i;
 +   for (i = pg_node_override_sp - 1; i >= 0; i--) {
 +      PgNodeOverride* ov = &pg_node_override_stack[i];
-+      if (ov->derived == derived
-+          && ov->storage_field
++      if (ov->storage_field
 +          && field_name
 +          && VG_(strcmp)(ov->storage_field, field_name) == 0
++          && pg_is_self_or_base(tyents, ov->derived, owner, 0)
 +          && ov->storage_typeR != (UWord)(-1UL)) {
 +         return ov->storage_typeR;
 +      }
@@ -239,59 +271,100 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
 +   const HChar* container_prefix; // container type-name prefix, e.g. "list<"
 +   SizeT        prefix_len;       // strlen(container_prefix)
 +   const HChar* base_name;        // type-erased node base, e.g. "_List_node_base"
-+   const HChar* derived_fmt;
++   const HChar* node_template;    // derived node template, e.g. "_List_node"
 +   PgNodeNameKind name_kind;
-+   const HChar* storage_field;    // e.g. forward_list _M_storage, else NULL
 +} PgNodeFamily;
 +
++/* Derived node type names as GCC 13 / libstdc++ 13 spell them in DWARF
++ * (readelf --debug-dump=info on a -std=c++17 -gdwarf-2 probe):
++ *
++ *   _List_node<int>
++ *   _Fwd_list_node<int>
++ *   _Rb_tree_node<int>
++ *   _Rb_tree_node<std::pair<int const, int> >
++ *   _Rb_tree_node<std::pair<const std::__cxx11::basic_string<char,
++ *       std::char_traits<char>, std::allocator<char> >, int> >
++ *   _Hash_node<std::pair<int const, int>, false>
++ *
++ * GCC writes `K const` for a builtin key and `const K` for a class-type key,
++ * so both are tried; the trailing bool of _Hash_node is the cached-hash flag
++ * (true for keys whose hash isn't "fast", e.g. std::string), so both are
++ * tried too. Every one of these nodes keeps its value in a
++ * __gnu_cxx::__aligned_membuf / __aligned_buffer member named _M_storage,
++ * which DWARF types as raw unsigned char[]; the storage override retypes it
++ * as the payload T (the node's first template argument). Spaces don't
++ * matter: pg_name_matches compares space-stripped names. */
 +static const PgNodeFamily pg_node_families[] = {
-+   { "forward_list<", 13, "_Fwd_list_node_base",
-+     "_Fwd_list_node<%s>", PgNodeFirstArg, "_M_storage" },
-+   { "list<", 5, "_List_node_base",
-+     "_List_node<%s>", PgNodeFirstArg, NULL },
-+   { "set<", 4, "_Rb_tree_node_base",
-+     "_Rb_tree_node<%s>", PgNodeFirstArg, NULL },
-+   { "multiset<", 9, "_Rb_tree_node_base",
-+     "_Rb_tree_node<%s>", PgNodeFirstArg, NULL },
-+   { "map<", 4, "_Rb_tree_node_base",
-+     "_Rb_tree_node<std::pair<%s const, %s> >", PgNodePairArg, NULL },
-+   { "multimap<", 9, "_Rb_tree_node_base",
-+     "_Rb_tree_node<std::pair<%s const, %s> >", PgNodePairArg, NULL },
-+   { "unordered_set<", 14, "_Hash_node_base",
-+     "_Hash_node<%s, false>", PgNodeHashFirstArg, NULL },
-+   { "unordered_multiset<", 19, "_Hash_node_base",
-+     "_Hash_node<%s, false>", PgNodeHashFirstArg, NULL },
-+   { "unordered_map<", 14, "_Hash_node_base",
-+     "_Hash_node<std::pair<%s const, %s>, false>", PgNodeHashPairArg, NULL },
-+   { "unordered_multimap<", 19, "_Hash_node_base",
-+     "_Hash_node<std::pair<%s const, %s>, false>", PgNodeHashPairArg, NULL },
++   { "forward_list<", 13, "_Fwd_list_node_base", "_Fwd_list_node", PgNodeFirstArg },
++   { "list<", 5, "_List_node_base", "_List_node", PgNodeFirstArg },
++   { "set<", 4, "_Rb_tree_node_base", "_Rb_tree_node", PgNodeFirstArg },
++   { "multiset<", 9, "_Rb_tree_node_base", "_Rb_tree_node", PgNodeFirstArg },
++   { "map<", 4, "_Rb_tree_node_base", "_Rb_tree_node", PgNodePairArg },
++   { "multimap<", 9, "_Rb_tree_node_base", "_Rb_tree_node", PgNodePairArg },
++   { "unordered_set<", 14, "_Hash_node_base", "_Hash_node", PgNodeHashFirstArg },
++   { "unordered_multiset<", 19, "_Hash_node_base", "_Hash_node", PgNodeHashFirstArg },
++   { "unordered_map<", 14, "_Hash_node_base", "_Hash_node", PgNodeHashPairArg },
++   { "unordered_multimap<", 19, "_Hash_node_base", "_Hash_node", PgNodeHashPairArg },
 +};
 +#define PG_NUM_NODE_FAMILIES \
 +   (sizeof(pg_node_families) / sizeof(pg_node_families[0]))
++#define PG_NODE_STORAGE_FIELD "_M_storage"
++#define PG_NAME_MAX 1024
 +
++/* Candidate number `variant` (0..3) of the derived node name for this
++ * container, or False when the family has no such variant. Bit 0 picks the
++ * const placement of a pair key, bit 1 the cached-hash flag. */
 +static Bool pg_build_node_name(const PgNodeFamily* fam,
 +                               const HChar* container_name,
++                               Int variant,
 +                               HChar* out,
 +                               SizeT outsz)
 +{
-+   HChar a0[128];
-+   HChar a1[128];
++   HChar a0[PG_NAME_MAX];
++   HChar a1[PG_NAME_MAX];
++   HChar elem[PG_NAME_MAX];
++   Bool pair = fam->name_kind == PgNodePairArg
++               || fam->name_kind == PgNodeHashPairArg;
++   Bool hash = fam->name_kind == PgNodeHashFirstArg
++               || fam->name_kind == PgNodeHashPairArg;
++   if (!pair && (variant & 1)) return False;
++   if (!hash && (variant & 2)) return False;
 +   pg_template_arg(container_name, 0, a0, sizeof(a0));
 +   if (!a0[0]) return False;
-+   switch (fam->name_kind) {
-+      case PgNodeFirstArg:
-+      case PgNodeHashFirstArg:
-+         VG_(snprintf)(out, outsz, fam->derived_fmt, a0);
-+         return True;
-+      case PgNodePairArg:
-+      case PgNodeHashPairArg:
-+         pg_template_arg(container_name, 1, a1, sizeof(a1));
-+         if (!a1[0]) return False;
-+         VG_(snprintf)(out, outsz, fam->derived_fmt, a0, a1);
-+         return True;
-+      default:
-+         return False;
++   if (pair) {
++      pg_template_arg(container_name, 1, a1, sizeof(a1));
++      if (!a1[0]) return False;
++      if (variant & 1)
++         VG_(snprintf)(elem, sizeof(elem), "std::pair<const %s, %s>", a0, a1);
++      else
++         VG_(snprintf)(elem, sizeof(elem), "std::pair<%s const, %s>", a0, a1);
++   } else {
++      VG_(snprintf)(elem, sizeof(elem), "%s", a0);
 +   }
++   if (hash)
++      VG_(snprintf)(out, outsz, "%s<%s, %s>", fam->node_template, elem,
++                    (variant & 2) ? "true" : "false");
++   else
++      VG_(snprintf)(out, outsz, "%s<%s>", fam->node_template, elem);
++   return True;
++}
++
++/* The payload type T of a derived node: its first template argument
++ * ("_Rb_tree_node<std::pair<int const, int> >" -> "std::pair<int const,
++ * int>"), resolved by name. A struct payload must be a complete definition;
++ * a scalar payload (int, a typedef) is any named type. */
++static UWord pg_node_payload_typeR(const XArray* tyents, TyEnt* derived)
++{
++   HChar elem[PG_NAME_MAX];
++   TyEnt* payload;
++   if (!derived->Te.TyStOrUn.name) return (UWord)(-1UL);
++   pg_first_template_arg(derived->Te.TyStOrUn.name, elem, sizeof(elem));
++   if (!elem[0]) return (UWord)(-1UL);
++   payload = pg_find_type_by_name(tyents, elem, False);
++   if (!payload
++       || (payload->tag == Te_TyStOrUn && !payload->Te.TyStOrUn.complete))
++      return (UWord)(-1UL);
++   return payload->cuOff;
 +}
 +
 +/* If `container_name` matches a node-family row, construct the derived node
@@ -309,30 +382,27 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
 +   if (VG_(strncmp)(normalized, "std::", 5) == 0) normalized += 5;
 +   for (k = 0; k < PG_NUM_NODE_FAMILIES; k++) {
 +      const PgNodeFamily* fam = &pg_node_families[k];
++      Int variant;
 +      if (VG_(strncmp)(normalized, fam->container_prefix,
 +                       fam->prefix_len) != 0)
 +         continue;
-+      {
-+         HChar candidate[256];
++      for (variant = 0; variant < 4; variant++) {
++         HChar candidate[PG_NAME_MAX];
 +         TyEnt* derived;
-+         if (!pg_build_node_name(fam, normalized, candidate, sizeof(candidate)))
-+            break;
++         if (!pg_build_node_name(fam, normalized, variant, candidate,
++                                 sizeof(candidate)))
++            continue;
 +         derived = pg_find_struct_by_name(tyents, candidate);
-+         if (derived) {
++         if (derived && derived->Te.TyStOrUn.complete) {
 +            if (out_family) *out_family = fam;
-+            if (out_storage_typeR && fam->storage_field) {
-+               HChar elem[128];
-+               TyEnt* payload_type;
-+               pg_first_template_arg(normalized, elem, sizeof(elem));
-+               payload_type = pg_find_type_by_name(tyents, elem, False);
-+               if (payload_type) *out_storage_typeR = payload_type->cuOff;
-+            }
++            if (out_storage_typeR)
++               *out_storage_typeR = pg_node_payload_typeR(tyents, derived);
 +            return derived;
 +         }
 +      }
 +      // matched the prefix but couldn't resolve a derived type: stop looking
 +      // (a container name matches at most one family) and fall through to
-+      // today's base-only behavior.
++      // base-only behavior.
 +      break;
 +   }
 +   return NULL;
@@ -342,10 +412,10 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
  // pgbovine version of ML_(pp_TyEnt_C_ishly)
  void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
                           UWord cuOff,
-@@ -565,9 +875,36 @@
+@@ -564,9 +967,36 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
  
           AddrInfo ai;
-          VG_(describe_addr)(ptr_val, &ai);
+          VG_(describe_addr)(VG_(current_DiEpoch)(), ptr_val, &ai);
 +
 +         // pgbovine/cpp-tutor: if the static pointee type is a known
 +         // container node base (e.g. _List_node_base) and there's an
@@ -380,7 +450,7 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
  
             Addr block_base_addr = ptr_val - ai.Addr.Block.rwoffset;
  
-@@ -612,7 +949,7 @@
+@@ -611,7 +1041,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
                 } else {
                   VG_(fprintf)(trace_fp, ",\n  ");
                 }
@@ -389,7 +459,7 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
                                    is_mem_defined_func, encoded_addrs, trace_fp);
                 cur_addr += element_size;
               }
-@@ -683,7 +1020,7 @@
+@@ -682,7 +1112,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
                       VG_(fprintf)(trace_fp, ",\n  ");
                     }
  
@@ -398,7 +468,7 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
                                        is_mem_defined_func, encoded_addrs, trace_fp);
  
                     // if it's a '\0' character, then BREAK out of the
-@@ -770,6 +1107,28 @@
+@@ -769,6 +1199,28 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
           // TODO: handle unions later, let's just focus on structs for now
           vg_assert(ent->Te.TyStOrUn.isStruct);
  
@@ -419,7 +489,7 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
 +                                   &pg_storage_typeR);
 +            if (pg_derived && pg_fam) {
 +               pg_push_node_override(pg_fam->base_name, pg_derived,
-+                                     pg_fam->storage_field, pg_storage_typeR);
++                                     PG_NODE_STORAGE_FIELD, pg_storage_typeR);
 +               pg_pushed_override = True;
 +            }
 +         }
@@ -427,12 +497,12 @@ diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/c
           VG_(fprintf)(trace_fp,
                        "{\"addr\":\"%p\", \"kind\":\"struct\", \"type\":\"%s\", \"val\": {\n  ",
                        (void*)data_addr,
-@@ -827,17 +1186,21 @@
+@@ -826,17 +1278,21 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
             }
  
             Addr field_base_addr = data_addr + field_offset;
 +           UWord field_typeR = field->Te.Field.typeR;
-+           UWord storage_typeR = pg_storage_payload_typeR(ent, field->Te.Field.name);
++           UWord storage_typeR = pg_storage_payload_typeR(tyents, ent, field->Te.Field.name);
 +           if (storage_typeR != (UWord)(-1UL)) field_typeR = storage_typeR;
             //VG_(printf)("\nFIELD %s offset: %d\n  ",
             //            field->Te.Field.name,

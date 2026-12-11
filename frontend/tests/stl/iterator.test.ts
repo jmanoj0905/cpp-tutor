@@ -1,3 +1,4 @@
+import { lastLiveStep } from "../shapeHelpers";
 import { describe, it, expect } from "vitest";
 import { iteratorDecoder } from "../../src/viz/stl/iterator";
 import type { NormalizedCell } from "../../src/viz/memoryModel";
@@ -47,9 +48,7 @@ describe("iteratorDecoder", () => {
 describe("iterator fixture (real trace)", () => {
   it("links it and p to a v element cell", () => {
     const steps = (iterFixture as any).trace as ExecPoint[];
-    const point = [...steps].reverse().find(
-      (s) => (s.stack_to_render as any)?.[0]?.encoded_locals?.it,
-    )!;
+    const point = lastLiveStep(steps, "it", 7); // before main's closing brace
     const m = normalizeMemory(point);
     const v = m.frames[0].cells.find((c) => c.name === "v")!;
     const elemIds = new Set((v.children ?? []).map((c) => c.id));

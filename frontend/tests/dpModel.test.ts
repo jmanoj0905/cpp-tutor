@@ -267,15 +267,24 @@ describe("buildDpView: index expressions that subscript another array (coin-chan
   const ccViewAt = (step: number) =>
     buildDpView(ccCand, step, cc.trace[step], normalizeMemory(cc.trace[step]),
                 ccCodeLines, cc.trace[step - 1] ?? null);
+  // The step showing the write to dp[a] made with loop index k (the write is
+  // visible at w.step; the statement ran on the point before it).
+  const kAt = (step: number) =>
+    ((cc.trace[step]?.stack_to_render as any)?.[0]?.encoded_locals?.k ?? [])[3];
+  const writeStep = (a: number, k: number) => {
+    const w = ccCand.writes.find((w) => w.coord[0] === a && kAt(w.step - 1) === k);
+    if (!w) throw new Error(`no write to dp[${a}] with k=${k}`);
+    return w.step;
+  };
 
   it("at the a=8, k=2 write: reads resolve to dp[8 - coins[2]] = dp[4]", () => {
-    const v = ccViewAt(81);
+    const v = ccViewAt(writeStep(8, 2));
     expect(v.currentWrite).toEqual([8]);
     expect(v.reads.map((r) => r.coord)).toEqual([[4]]);
   });
 
   it("at the a=3, k=1 write: reads resolve to dp[3 - coins[1]] = dp[0]", () => {
-    const v = ccViewAt(30);
+    const v = ccViewAt(writeStep(3, 1));
     expect(v.currentWrite).toEqual([3]);
     expect(v.reads.map((r) => r.coord)).toEqual([[0]]);
   });

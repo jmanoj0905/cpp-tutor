@@ -68,3 +68,29 @@ export const trieNode = (
     ],
   };
 };
+
+/** Index of the first step matching `pred`, or -1. Tests locate "the step
+ *  where X" with a predicate instead of a hard-coded index, so a tracer that
+ *  adds or drops a step (GCC 13 steps on main's closing brace) doesn't
+ *  silently move them. */
+export function stepWhere<P>(trace: readonly P[], pred: (p: P, i: number) => boolean): number {
+  return trace.findIndex(pred);
+}
+
+/** Index of the last step matching `pred`, or -1. */
+export function lastStepWhere<P>(trace: readonly P[], pred: (p: P, i: number) => boolean): number {
+  for (let i = trace.length - 1; i >= 0; i--) if (pred(trace[i], i)) return i;
+  return -1;
+}
+
+/** The last step that still has local `name` in its top frame and runs a line
+ *  before the frame function's closing brace — i.e. before the destructors
+ *  have freed the container's buffers. `closingLine` is that brace's line. */
+export function lastLiveStep<P extends { line: number; stack_to_render?: unknown }>(
+  trace: readonly P[], name: string, closingLine: number,
+): P {
+  const i = lastStepWhere(trace, (p) =>
+    p.line < closingLine && !!(p.stack_to_render as any)?.[0]?.encoded_locals?.[name]);
+  if (i < 0) throw new Error(`no live step has local ${name}`);
+  return trace[i];
+}

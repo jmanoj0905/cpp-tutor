@@ -8,8 +8,8 @@
 // learner nothing: "Invalid write of size 4" does not say that `a[7]` ran off
 // the end of a 3-element array, nor why execution stopped.
 //
-// Wordings are taken from valgrind-3.11.0/memcheck/mc_errors.c and confirmed
-// against real traces in tests/fixtures/ub/.
+// Wordings are memcheck's (memcheck/mc_errors.c; unchanged between Valgrind
+// 3.11 and 3.28) and confirmed against real traces in tests/fixtures/ub/.
 
 export type UbCategory =
   | "uninitialised"

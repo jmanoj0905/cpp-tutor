@@ -1,8 +1,8 @@
-diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/readdwarf3.c b/valgrind-3.11.0/coregrind/m_debuginfo/readdwarf3.c
-index cfc9e59..d9c973d 100644
---- a/valgrind-3.11.0/coregrind/m_debuginfo/readdwarf3.c
-+++ b/valgrind-3.11.0/coregrind/m_debuginfo/readdwarf3.c
-@@ -3454,7 +3454,12 @@ static void parse_type_DIE ( /*MOD*/XArray* /* of TyEnt */ tyents,
+diff --git a/coregrind/m_debuginfo/readdwarf3.c b/coregrind/m_debuginfo/readdwarf3.c
+index b67e41b..08b3738 100644
+--- a/coregrind/m_debuginfo/readdwarf3.c
++++ b/coregrind/m_debuginfo/readdwarf3.c
+@@ -4329,7 +4329,12 @@ static void parse_type_DIE ( /*MOD*/XArray* /* of TyEnt */ tyents,
        }
     }
  
@@ -16,11 +16,11 @@ index cfc9e59..d9c973d 100644
        /* Acquire member entries for both DW_TAG_structure_type and
           DW_TAG_union_type.  They differ minorly, in that struct
           members must have a DW_AT_data_member_location expression
-diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
-index 977ad3e..02c2bc4 100644
---- a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
-+++ b/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
-@@ -787,10 +787,38 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+diff --git a/coregrind/m_debuginfo/tytypes.c b/coregrind/m_debuginfo/tytypes.c
+index 84c7ae5..319cb77 100644
+--- a/coregrind/m_debuginfo/tytypes.c
++++ b/coregrind/m_debuginfo/tytypes.c
+@@ -786,10 +786,38 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
             TyEnt* field = ML_(TyEnts__index_by_cuOff)(tyents, NULL, fieldR);
             vg_assert(field && field->tag == Te_Field);
  
@@ -63,7 +63,7 @@ index 977ad3e..02c2bc4 100644
  
             if (first_elt) {
               first_elt = False;
-@@ -798,7 +826,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+@@ -797,7 +825,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
               VG_(fprintf)(trace_fp, ",\n  ");
             }
  

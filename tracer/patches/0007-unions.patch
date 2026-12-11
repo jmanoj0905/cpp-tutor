@@ -1,0 +1,60 @@
+diff --git a/coregrind/m_debuginfo/readdwarf3.c b/coregrind/m_debuginfo/readdwarf3.c
+index 08b3738..8c1afb8 100644
+--- a/coregrind/m_debuginfo/readdwarf3.c
++++ b/coregrind/m_debuginfo/readdwarf3.c
+@@ -4341,6 +4341,7 @@ static void parse_type_DIE ( /*MOD*/XArray* /* of TyEnt */ tyents,
+          whereas union members must not. */
+       Bool parent_is_struct;
+       Bool is_artificial = False;
++      Bool is_declaration = False; /* cpp-tutor: static member */
+       VG_(memset)( &fieldE, 0, sizeof(fieldE) );
+       fieldE.cuOff = posn;
+       fieldE.tag   = Te_Field;
+@@ -4379,6 +4380,8 @@ static void parse_type_DIE ( /*MOD*/XArray* /* of TyEnt */ tyents,
+          }
+ 	 if (attr == DW_AT_artificial && cts.u.val == 1)
+             is_artificial = True;
++         if (attr == DW_AT_declaration && cts.szB > 0 && cts.u.val > 0)
++            is_declaration = True;
+       }
+       /* Skip artificial members, they might not behave as expected.  */
+       if (is_artificial)
+@@ -4403,7 +4406,12 @@ static void parse_type_DIE ( /*MOD*/XArray* /* of TyEnt */ tyents,
+                                  "<anon_field>" );
+       if (fieldE.Te.Field.typeR == D3_INVALID_CUOFF)
+          goto_bad_DIE;
+-      if (fieldE.Te.Field.nLoc) {
++      /* cpp-tutor: gcc emits union members with no
++         DW_AT_data_member_location at all (they're all at offset 0), so
++         they would otherwise fall into the "no location" branch below and
++         be dropped, leaving every union empty. Record them unless they're
++         static (DW_AT_declaration) members. */
++      if (fieldE.Te.Field.nLoc || (!parent_is_struct && !is_declaration)) {
+          if (!parent_is_struct) {
+             /* If this is a union type, pretend we haven't seen the data
+                member location expression, as it is by definition
+diff --git a/coregrind/m_debuginfo/tytypes.c b/coregrind/m_debuginfo/tytypes.c
+index 62267a2..c336245 100644
+--- a/coregrind/m_debuginfo/tytypes.c
++++ b/coregrind/m_debuginfo/tytypes.c
+@@ -1198,8 +1198,9 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+          //            ent->Te.TyStOrUn.isStruct ? "struct" : "union",
+          //            ent->Te.TyStOrUn.name ? ent->Te.TyStOrUn.name
+          //                                  : "<anonymous>" );
+-         // TODO: handle unions later, let's just focus on structs for now
+-         vg_assert(ent->Te.TyStOrUn.isStruct);
++         // cpp-tutor: unions print exactly like structs, every member at
++         // the union's base address (libstdc++ >= 5 std::string keeps its
++         // SSO buffer in an anonymous union; C programs use them directly).
+ 
+          // pgbovine/cpp-tutor: if this container matches a node-based family
+          // (see pg_node_families[]), resolve the derived per-node type by name
+@@ -1252,7 +1253,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+            //               rather than aborting.
+            Word field_offset;
+            if (!field->Te.Field.isStruct) {
+-             continue; // union member: skip for now
++             field_offset = 0; // union member: overlaps the union's base
+            } else if (field->Te.Field.nLoc == -1) {
+              field_offset = field->Te.Field.pos.offset;
+            } else if (field->Te.Field.nLoc > 0

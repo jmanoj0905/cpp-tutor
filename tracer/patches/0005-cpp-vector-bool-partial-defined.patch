@@ -1,8 +1,8 @@
-diff --git a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c b/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
-index 977ad3e..6d57e66 100644
---- a/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
-+++ b/valgrind-3.11.0/coregrind/m_debuginfo/tytypes.c
-@@ -445,7 +445,9 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+diff --git a/coregrind/m_debuginfo/tytypes.c b/coregrind/m_debuginfo/tytypes.c
+index 71f5d8c..62267a2 100644
+--- a/coregrind/m_debuginfo/tytypes.c
++++ b/coregrind/m_debuginfo/tytypes.c
+@@ -847,7 +847,9 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
             VG_(fprintf)(trace_fp, "\"<UNINITIALIZED>\"}");
             return; // early!
           } else {
@@ -13,7 +13,7 @@ index 977ad3e..6d57e66 100644
           }
  
           if (ent->Te.TyBase.enc == 'S') {
-@@ -540,7 +542,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+@@ -942,7 +944,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
             VG_(fprintf)(trace_fp, "\"<UNINITIALIZED>\"}");
             return; // early!
           } else {
@@ -22,7 +22,7 @@ index 977ad3e..6d57e66 100644
           }
  
           // ok so now we know data_addr is legit, so we can dereference
-@@ -746,7 +748,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+@@ -1175,7 +1177,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
             VG_(fprintf)(trace_fp, "\"<UNINITIALIZED>\"}");
             return; // early!
           } else {
@@ -31,11 +31,11 @@ index 977ad3e..6d57e66 100644
           }
  
           if (ent->Te.TyEnum.szB <= sizeof(int)) {
-diff --git a/valgrind-3.11.0/memcheck/mc_include.h b/valgrind-3.11.0/memcheck/mc_include.h
-index 98fe150..e4a0585 100644
---- a/valgrind-3.11.0/memcheck/mc_include.h
-+++ b/valgrind-3.11.0/memcheck/mc_include.h
-@@ -155,6 +155,11 @@ typedef
+diff --git a/memcheck/mc_include.h b/memcheck/mc_include.h
+index 4e67687..da42de3 100644
+--- a/memcheck/mc_include.h
++++ b/memcheck/mc_include.h
+@@ -162,6 +162,11 @@ typedef
  MC_ReadResult is_mem_defined (Addr a, SizeT len,
                                /*OUT*/Addr* bad_addr, /*OUT*/UInt* otag);
  
@@ -47,11 +47,11 @@ index 98fe150..e4a0585 100644
  
  void MC_(print_malloc_stats) ( void );
  /* nr of free operations done */
-diff --git a/valgrind-3.11.0/memcheck/mc_main.c b/valgrind-3.11.0/memcheck/mc_main.c
-index fa72cb8..c6a49f1 100644
---- a/valgrind-3.11.0/memcheck/mc_main.c
-+++ b/valgrind-3.11.0/memcheck/mc_main.c
-@@ -3824,6 +3824,36 @@ MC_ReadResult is_mem_defined ( Addr a, SizeT len,
+diff --git a/memcheck/mc_main.c b/memcheck/mc_main.c
+index 6d9c2b2..45f912d 100644
+--- a/memcheck/mc_main.c
++++ b/memcheck/mc_main.c
+@@ -4323,6 +4323,36 @@ MC_ReadResult is_mem_defined ( Addr a, SizeT len,
     return MC_Ok;
  }
  
@@ -88,11 +88,11 @@ index fa72cb8..c6a49f1 100644
  
  /* Like is_mem_defined but doesn't give up at the first uninitialised
     byte -- the entire range is always checked.  This is important for
-diff --git a/valgrind-3.11.0/memcheck/mc_translate.c b/valgrind-3.11.0/memcheck/mc_translate.c
-index b69bdcf..df986c6 100644
---- a/valgrind-3.11.0/memcheck/mc_translate.c
-+++ b/valgrind-3.11.0/memcheck/mc_translate.c
-@@ -6387,7 +6387,7 @@ void pg_trace_inst(Addr a, ULong ret_reg)
+diff --git a/memcheck/mc_translate.c b/memcheck/mc_translate.c
+index 43cda90..afd52df 100644
+--- a/memcheck/mc_translate.c
++++ b/memcheck/mc_translate.c
+@@ -9039,7 +9039,7 @@ void pg_trace_inst(Addr a, ULong ret_reg)
          GlobalBlock* gb = VG_(indexXA)( gbs, i );
          tl_assert(gb->szB > 0);
  
@@ -101,7 +101,7 @@ index b69bdcf..df986c6 100644
          if (!res) {
            // pgbovine: res != True for static vars defined inside of functions
            //
-@@ -6478,7 +6478,7 @@ void pg_trace_inst(Addr a, ULong ret_reg)
+@@ -9140,7 +9140,7 @@ void pg_trace_inst(Addr a, ULong ret_reg)
            //            (void*)var_addr);
            bool res = VG_(pg_traverse_local_var)(sb->fullname, var_addr, cur_ip, cur_sp, cur_fp,
                                                  False, /* is_static=False; it's a regular local var, not a static one */
@@ -110,7 +110,7 @@ index b69bdcf..df986c6 100644
            tl_assert(res);
  
            if (first_elt) {
-@@ -6500,7 +6500,7 @@ void pg_trace_inst(Addr a, ULong ret_reg)
+@@ -9162,7 +9162,7 @@ void pg_trace_inst(Addr a, ULong ret_reg)
              if (gb) {
                bool res = VG_(pg_traverse_local_var)(gb->fullname, gb->addr, cur_ip, cur_sp, cur_fp,
                                                      True, // is_static=True; YES this is a static var declared within a function

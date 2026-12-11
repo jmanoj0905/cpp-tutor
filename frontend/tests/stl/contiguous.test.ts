@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { normalizeMemory } from "../../src/viz/memoryModel";
 import type { ExecPoint } from "../../src/types/trace";
 import fixture from "../fixtures/stl/string-array.json";
+import sso from "../fixtures/stl/sso-string.json";
+import { changedCellIds } from "../../src/viz/memoryDiff";
 
 function lastWith(name: string): ExecPoint {
   const steps = (fixture as any).trace as ExecPoint[];
@@ -65,5 +67,39 @@ describe("contiguous decoders", () => {
     const a = m.frames[0].cells.find((c) => c.name === "a")!;
     expect(a.containerKind).toBe("array");
     expect(a.children?.map((c) => c.displayValue)).toEqual(["7", "8", "9"]);
+  });
+
+  describe("SSO strings (libstdc++ >= 5: chars in _M_local_buf)", () => {
+    const steps = (sso as any).trace as ExecPoint[];
+    const cellAt = (step: ExecPoint, name: string) =>
+      normalizeMemory(step).frames[0].cells.find((c) => c.name === name)!;
+    const lastStep = steps[steps.length - 2]; // before main's closing brace
+    // first step where s has been appended to, and the step just before it
+    const appended = steps.findIndex((st) => cellAt(st, "s").displayValue === '"hi!"');
+
+    it("renders the empty string as \"\" with no children", () => {
+      const e = cellAt(lastStep, "e");
+      expect(e.containerKind).toBe("string");
+      expect(e.displayValue).toBe('""');
+      expect(e.children ?? []).toHaveLength(0);
+    });
+
+    it("decodes a short string from _M_local_buf", () => {
+      expect(appended).toBeGreaterThan(0);
+      expect(cellAt(steps[appended - 1], "s").displayValue).toBe('"hi"');
+      expect(cellAt(steps[appended], "s").displayValue).toBe('"hi!"');
+    });
+
+    it("highlights only the appended char when an SSO string grows", () => {
+      const before = normalizeMemory(steps[appended - 1]);
+      const after = normalizeMemory(steps[appended]);
+      const s = after.frames[0].cells.find((c) => c.name === "s")!;
+      const changed = [...changedCellIds(before, after)].filter((id) => id.startsWith(s.id));
+      expect(changed).toEqual([`${s.id}-2`]);
+    });
+
+    it("decodes a long string from its heap buffer", () => {
+      expect(cellAt(lastStep, "l").displayValue).toBe('"this string is longer than sso"');
+    });
   });
 });
