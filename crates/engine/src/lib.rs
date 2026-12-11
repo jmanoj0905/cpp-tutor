@@ -3,6 +3,7 @@
 pub mod dwarf;
 pub mod frames;
 pub mod memory;
+pub mod steps;
 pub mod store;
 
 pub use memory::{Access, Allocation, Init, MemoryView, PAGE_SIZE};
