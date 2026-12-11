@@ -89,3 +89,50 @@ def test_valgrind_is_3_28():
          "/opt/tracer/valgrind/inst/bin/valgrind", "--version"],
         capture_output=True, text=True, timeout=60)
     assert proc.stdout.strip() == "valgrind-3.28.0"
+
+
+# --- Task 4: unions (SSO strings, C unions) ----------------------------------
+
+def members(value) -> dict:
+    """Recursively map member name -> encoded value for a C_STRUCT tree
+    (base-class <anon_field> wrappers are descended into)."""
+    out = {}
+    if isinstance(value, list) and value and value[0] == "C_STRUCT":
+        for name, sub in value[3:]:
+            out.setdefault(name, sub)
+            for k, v in members(sub).items():
+                out.setdefault(k, v)
+    return out
+
+
+def array_values(value) -> list:
+    assert value[0] == "C_ARRAY", value
+    return [e[3] for e in value[2:] if e[0] == "C_DATA"]
+
+
+@pytest.mark.docker
+def test_sso_string_has_local_buf():
+    r = run_trace("#include <string>\nint main(){ std::string s = \"hi\"; "
+                  "return (int)s.size(); }", "cpp", image=IMAGE)
+    assert isinstance(r, Trace), r
+    m = members(local_value(r, "main", "s"))
+    assert "_M_local_buf" in m, sorted(m)
+    assert array_values(m["_M_local_buf"])[:2] == [104, 105]
+
+
+@pytest.mark.docker
+def test_c_union_and_malloc():
+    code = ("#include <stdio.h>\n#include <stdlib.h>\n"
+            "union U { int i; char c[4]; };\n"
+            "int main(void){\n  union U u;\n  u.i = 0x41424344;\n"
+            "  int *p = malloc(3*sizeof(int));\n  p[0]=7;\n"
+            "  printf(\"%d\\n\", p[0]);\n  free(p);\n  return 0;\n}")
+    r = run_trace(code, "c", image=IMAGE)
+    assert isinstance(r, Trace), r
+    assert r.trace[-1].stdout == "7\n"
+    point = next(p for p in r.trace if p.line == 9)  # the printf line
+    u = members(point.stack_to_render[-1]["encoded_locals"]["u"])
+    assert u["i"][3] == 1094861636
+    assert "c" in u
+    arrays = [v for v in point.heap.values() if v[0] == "C_ARRAY"]
+    assert any(len(a) == 5 and a[2][3] == 7 for a in arrays), arrays

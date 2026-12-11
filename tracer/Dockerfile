@@ -72,6 +72,14 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #        " @ 0x<addr>" to the invalid-read/write, invalid-free and
 #        mismatched-free reports. The frontend tolerates its absence, so an
 #        older image keeps working.
+#
+# 0007-unions: print union members. gcc emits a union member with no
+#        DW_AT_data_member_location, so the DWARF reader took it for a
+#        static member and dropped it, and the trace printer asserted every
+#        aggregate was a struct. A union is now emitted like a struct with
+#        every member at its base address — needed for libstdc++'s SSO
+#        std::string (_M_local_buf lives in an anonymous union) and for C
+#        unions.
 COPY patches/ /tmp/patches/
 RUN set -e; for p in /tmp/patches/*.patch; do \
       echo "applying $p"; patch -p1 --fuzz=0 -d /opt/tracer/valgrind < "$p"; \
