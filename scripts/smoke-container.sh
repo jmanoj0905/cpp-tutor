@@ -37,6 +37,16 @@ curl -fs --max-time 90 -X POST "http://localhost:$PORT/api/trace" \
   -H 'Content-Type: application/json' --data "@$WORK/req.json" > "$WORK/resp.json"
 jq -e '.trace | length > 0' "$WORK/resp.json" >/dev/null
 
+echo "==> a heap-using program traces to completion, fast"
+# Guards the driver deadlock that hit hosted (amd64): Valgrind output beyond a
+# pipe buffer stalled every heap-using trace until the 180 s watchdog, which
+# then returned it truncated. sample.cpp alone never touched the heap.
+jq -n '{code: "#include <map>\nint main() {\n  std::map<int,int> m;\n  m[1] = 10;\n  m[2] = 20;\n  return (int)m.size();\n}\n", lang: "cpp"}' > "$WORK/map.json"
+curl -fs --max-time 60 -X POST "http://localhost:$PORT/api/trace" \
+  -H 'Content-Type: application/json' --data "@$WORK/map.json" > "$WORK/map-resp.json"
+jq -e '.trace[-1].event == "return"' "$WORK/map-resp.json" >/dev/null \
+  || { echo "FAIL: map program trace incomplete: $(jq -c '.trace[-1].event' "$WORK/map-resp.json")" >&2; exit 1; }
+
 echo "==> compile error comes back structured"
 jq -n '{code: "int main(){ return", lang: "cpp"}' > "$WORK/bad.json"
 curl -fs -X POST "http://localhost:$PORT/api/trace" \

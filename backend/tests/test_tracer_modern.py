@@ -313,3 +313,28 @@ def test_non_utf8_stderr_still_traces():
     r = run_trace(code, "cpp", image=IMAGE)
     assert isinstance(r, Trace), r
     assert r.trace[-1].stdout == "ok\n"
+
+
+# --- hosted fix: the driver must drain Valgrind's output while it waits ------
+
+@pytest.mark.docker
+def test_large_stderr_does_not_stall_the_driver():
+    # The driver's watchdog loop polled Valgrind without reading its stdout/
+    # stderr pipes; once Valgrind wrote more than a pipe buffer (64 KB) it
+    # blocked, and the trace came back only when the 180 s wall-clock
+    # watchdog killed it, truncated and mislabelled. On amd64 Valgrind 3.28's
+    # own DWARF warnings fill it for any program using the heap; a guest that
+    # writes 200 KB to stderr reproduces it on every arch.
+    import time
+    # One call and no big object in memory: a loop would trip the step cap's
+    # spin detector, and a 200 KB buffer would be dumped into every step.
+    code = ('#include <cstdio>\nint main() {\n'
+            '  fprintf(stderr, "%0*d\\n", 200000, 7);\n'
+            '  printf("done\\n");\n  return 0;\n}\n')
+    start = time.monotonic()
+    r = run_trace(code, "cpp", image=IMAGE)
+    elapsed = time.monotonic() - start
+    assert isinstance(r, Trace), r
+    assert r.trace[-1].stdout == "done\n"
+    assert r.trace[-1].event == "return"
+    assert elapsed < 60, f"took {elapsed:.0f}s"
