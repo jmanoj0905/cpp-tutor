@@ -299,3 +299,17 @@ def test_frames_list_their_formal_parameters():
     assert f_frames and main_frames
     assert all(sorted(fr.get("param_names", [None])) == ["a", "c"] for fr in f_frames)
     assert all(fr.get("param_names") == [] for fr in main_frames)
+
+
+# --- final review: non-UTF-8 output must not crash the Python 3 driver ------
+
+@pytest.mark.docker
+def test_non_utf8_stderr_still_traces():
+    # The guest's stderr reaches the driver through Valgrind's stderr pipe;
+    # Python 3 decodes pipes, and a strict decode of byte 0xC8 raised
+    # UnicodeDecodeError, losing the whole trace (Python 2 never decoded).
+    code = ('#include <cstdio>\nint main() {\n  fputc(200, stderr);\n'
+            '  printf("ok\\n");\n  return 0;\n}\n')
+    r = run_trace(code, "cpp", image=IMAGE)
+    assert isinstance(r, Trace), r
+    assert r.trace[-1].stdout == "ok\n"
