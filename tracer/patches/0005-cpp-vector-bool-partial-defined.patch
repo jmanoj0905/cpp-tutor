@@ -1,8 +1,8 @@
 diff --git a/coregrind/m_debuginfo/tytypes.c b/coregrind/m_debuginfo/tytypes.c
-index 0587f89..0d1bbb5 100644
+index 71f5d8c..62267a2 100644
 --- a/coregrind/m_debuginfo/tytypes.c
 +++ b/coregrind/m_debuginfo/tytypes.c
-@@ -775,7 +775,9 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+@@ -847,7 +847,9 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
             VG_(fprintf)(trace_fp, "\"<UNINITIALIZED>\"}");
             return; // early!
           } else {
@@ -13,7 +13,7 @@ index 0587f89..0d1bbb5 100644
           }
  
           if (ent->Te.TyBase.enc == 'S') {
-@@ -870,7 +872,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+@@ -942,7 +944,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
             VG_(fprintf)(trace_fp, "\"<UNINITIALIZED>\"}");
             return; // early!
           } else {
@@ -22,7 +22,7 @@ index 0587f89..0d1bbb5 100644
           }
  
           // ok so now we know data_addr is legit, so we can dereference
-@@ -1103,7 +1105,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+@@ -1175,7 +1177,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
             VG_(fprintf)(trace_fp, "\"<UNINITIALIZED>\"}");
             return; // early!
           } else {

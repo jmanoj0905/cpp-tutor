@@ -34,10 +34,10 @@ index 08b3738..8c1afb8 100644
              /* If this is a union type, pretend we haven't seen the data
                 member location expression, as it is by definition
 diff --git a/coregrind/m_debuginfo/tytypes.c b/coregrind/m_debuginfo/tytypes.c
-index 0d1bbb5..f0c171b 100644
+index 62267a2..c336245 100644
 --- a/coregrind/m_debuginfo/tytypes.c
 +++ b/coregrind/m_debuginfo/tytypes.c
-@@ -1126,8 +1126,9 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+@@ -1198,8 +1198,9 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
           //            ent->Te.TyStOrUn.isStruct ? "struct" : "union",
           //            ent->Te.TyStOrUn.name ? ent->Te.TyStOrUn.name
           //                                  : "<anonymous>" );
@@ -49,7 +49,7 @@ index 0d1bbb5..f0c171b 100644
  
           // pgbovine/cpp-tutor: if this container matches a node-based family
           // (see pg_node_families[]), resolve the derived per-node type by name
-@@ -1180,7 +1181,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
+@@ -1252,7 +1253,7 @@ void ML_(pg_pp_varinfo)( const XArray* /* of TyEnt */ tyents,
             //               rather than aborting.
             Word field_offset;
             if (!field->Te.Field.isStruct) {

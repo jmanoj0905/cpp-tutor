@@ -136,3 +136,145 @@ def test_c_union_and_malloc():
     assert "c" in u
     arrays = [v for v in point.heap.values() if v[0] == "C_ARRAY"]
     assert any(len(a) == 5 and a[2][3] == 7 for a in arrays), arrays
+
+
+# --- Task 5: node-container payloads under libstdc++ 13 ----------------------
+
+NODE_PROBE = """\
+#include <forward_list>
+#include <list>
+#include <map>
+#include <set>
+#include <string>
+#include <unordered_map>
+int main() {
+    std::list<int> l{7, 8};
+    std::forward_list<int> f{1, 2};
+    std::set<int> s{3, 1};
+    std::map<int, int> m{{1, 10}, {2, 20}};
+    std::unordered_map<int, int> h{{5, 50}};
+    std::map<std::string, int> ms{{"a", 1}};
+    return 0;
+}
+"""
+
+
+def _structs(value, out):
+    """Every C_STRUCT in an encoded value tree, depth first."""
+    if not isinstance(value, list) or not value:
+        return
+    if value[0] == "C_STRUCT":
+        out.append(value)
+        for _name, sub in value[3:]:
+            _structs(sub, out)
+    elif value[0] == "C_ARRAY":
+        for sub in value[2:]:
+            _structs(sub, out)
+
+
+def _node_payloads(result: Trace, node_prefix: str) -> list:
+    """Payload value (the member holding T) of every heap node whose type
+    starts with node_prefix, at the last step on `return 0;` (GCC 13 also
+    steps on main's closing brace, where the destructors have already freed
+    the nodes)."""
+    return_line = NODE_PROBE.split("\n").index("    return 0;") + 1
+    point = next(p for p in reversed(result.trace) if p.line == return_line)
+    found = []
+    for value in point.heap.values():
+        structs = []
+        _structs(value, structs)
+        for st in structs:
+            if st[2].startswith(node_prefix):
+                payload = _find_payload(st)
+                if payload is not None:
+                    found.append(payload)
+    return found
+
+
+PAYLOAD_MEMBERS = ("_M_storage", "_M_v", "_M_value_field", "_M_data")
+
+
+def _find_payload(node):
+    """First payload member in the node's own subtree (the hash node keeps
+    it two base classes down, in _Hash_node_value_base)."""
+    for name, sub in node[3:]:
+        if name in PAYLOAD_MEMBERS:
+            return sub
+        if name.startswith("<anon") and sub[0] == "C_STRUCT":
+            found = _find_payload(sub)
+            if found is not None:
+                return found
+    return None
+
+
+def _scalars(value) -> list:
+    out = []
+    if isinstance(value, list) and value:
+        if value[0] == "C_DATA":
+            out.append(value[3])
+        elif value[0] == "C_STRUCT":
+            for _n, sub in value[3:]:
+                out += _scalars(sub)
+        elif value[0] == "C_ARRAY":
+            for sub in value[2:]:
+                out += _scalars(sub)
+    return out
+
+
+@pytest.fixture(scope="module")
+def node_trace():
+    r = run_trace(NODE_PROBE, "cpp", image=IMAGE)
+    assert isinstance(r, Trace), r
+    return r
+
+
+def _payload_sets(r, prefix):
+    payloads = _node_payloads(r, prefix)
+    # decoded as T, not as the raw __aligned_membuf bytes it is declared as
+    for p in payloads:
+        assert not (p[0] == "C_STRUCT" and p[2].startswith("__aligned")), p
+    return [_scalars(p) for p in payloads]
+
+
+def _int_payloads(r, prefix):
+    payloads = _node_payloads(r, prefix)
+    assert all(p[0] == "C_DATA" and p[2] == "int" for p in payloads), payloads
+    return [p[3] for p in payloads]
+
+
+@pytest.mark.docker
+def test_list_payload(node_trace):
+    assert sorted(_int_payloads(node_trace, "_List_node<")) == [7, 8]
+
+
+@pytest.mark.docker
+def test_forward_list_payload(node_trace):
+    assert sorted(_int_payloads(node_trace, "_Fwd_list_node<")) == [1, 2]
+
+
+@pytest.mark.docker
+def test_set_payload(node_trace):
+    assert sorted(_int_payloads(node_trace, "_Rb_tree_node<int>")) == [1, 3]
+
+
+@pytest.mark.docker
+def test_map_payload(node_trace):
+    pairs = _payload_sets(node_trace, "_Rb_tree_node<std::pair<int const, int>")
+    pairs += _payload_sets(node_trace, "_Rb_tree_node<std::pair<const int, int>")
+    assert sorted(tuple(p[:2]) for p in pairs) == [(1, 10), (2, 20)]
+
+
+@pytest.mark.docker
+def test_unordered_map_payload(node_trace):
+    pairs = _payload_sets(node_trace, "_Hash_node<std::pair<")
+    assert [tuple(p[:2]) for p in pairs] == [(5, 50)]
+
+
+@pytest.mark.docker
+def test_string_keyed_map_payload(node_trace):
+    nodes = [p for p in _node_payloads(node_trace, "_Rb_tree_node<std::pair<const std::__cxx11::basic_string")]
+    assert len(nodes) == 1, nodes
+    pair = members(nodes[0])
+    assert nodes[0][2].startswith("pair<"), nodes[0][2]
+    assert 97 in _scalars(pair["first"])  # 'a'
+    assert pair["second"][3] == 1
