@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Compare tracer-corpus output against the committed fixture traces.
 
-Usage: compare_traces.py <fixtures-dir> <out-dir> [--strict]
+Usage: compare_traces.py <fixtures-dir> <out-dir> [--strict | --exact]
 
 For every fixture JSON with both "code" and "trace", reads
 <out-dir>/<group>__<name>.json (written by tracer-corpus.sh) and prints
   OK|DIFF|FAIL <name> <oldSteps>/<newSteps> <notes>
 then a counter. Exit 1 if any row is FAIL; with --strict, also on any DIFF.
 Addresses are never compared.
+
+With --exact, a row is OK only when the two traces are identical after
+normalize() renames every address by first appearance (so aliasing still
+counts); a DIFF's note is the first differing path. Exit 1 on any DIFF.
 """
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 
@@ -154,19 +159,96 @@ def compare(fixtures_dir: str, out_dir: str) -> list:
     return rows
 
 
+_ADDR = re.compile(r"0x[0-9a-fA-F]+")
+
+
+def normalize(trace):
+    """Copy of an OPT trace with every hex address renamed A0, A1, ... by
+    first appearance. The walk follows list order and the dicts' own key
+    order (the tracer's emission order), never sorted keys: sorting
+    address-named heap keys would reorder them when addresses shift."""
+    names = {}
+
+    def addr(m):
+        a = m.group(0).lower()
+        if a not in names:
+            names[a] = f"A{len(names)}"
+        return names[a]
+
+    def walk(v):
+        if isinstance(v, str):
+            return _ADDR.sub(addr, v)
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, dict):
+            return {walk(k): walk(x) for k, x in v.items()}
+        return v
+
+    return walk(trace)
+
+
+def _first_diff(a, b, path):
+    if type(a) is not type(b):
+        return f"{path}: {a!r} != {b!r}"
+    if isinstance(a, dict):
+        for k in a:
+            if k not in b:
+                return f"{path}.{k}: only in old"
+            d = _first_diff(a[k], b[k], f"{path}.{k}")
+            if d:
+                return d
+        for k in b:
+            if k not in a:
+                return f"{path}.{k}: only in new"
+        return None
+    if isinstance(a, list):
+        for i, (x, y) in enumerate(zip(a, b)):
+            d = _first_diff(x, y, f"{path}[{i}]")
+            if d:
+                return d
+        if len(a) != len(b):
+            return f"{path}: length {len(a)} != {len(b)}"
+        return None
+    return None if a == b else f"{path}: {a!r} != {b!r}"
+
+
+def exact_diff(old, new):
+    """None when the traces match after address normalisation, else
+    '<path>: <old> != <new>' for the first difference."""
+    d = _first_diff(normalize(old), normalize(new), "")
+    return d.lstrip(".") if d else None
+
+
+def compare_exact(fixtures_dir: str, out_dir: str) -> list:
+    rows = []
+    for key, old in sorted(_fixtures(fixtures_dir)):
+        n_old = len(old.get("trace", []))
+        new = _load_new(out_dir, key)
+        if new is None:
+            rows.append(Row("FAIL", key, n_old, 0,
+                            [_classify_err(os.path.join(out_dir,
+                                                        key + ".err"))]))
+            continue
+        d = exact_diff(old, new)
+        rows.append(Row("DIFF" if d else "OK", key, n_old,
+                        len(new.get("trace", [])), [d[:300]] if d else []))
+    return rows
+
+
 def main(argv) -> int:
     strict = "--strict" in argv
-    args = [a for a in argv if a != "--strict"]
+    exact = "--exact" in argv
+    args = [a for a in argv if a not in ("--strict", "--exact")]
     if len(args) != 2:
         print(__doc__, file=sys.stderr)
         return 2
-    rows = compare(args[0], args[1])
+    rows = (compare_exact if exact else compare)(args[0], args[1])
     counts = {"OK": 0, "DIFF": 0, "FAIL": 0}
     for r in rows:
         print(r)
         counts[r.status] += 1
     print(" ".join(f"{k}={v}" for k, v in counts.items()))
-    if counts["FAIL"] or (strict and counts["DIFF"]):
+    if counts["FAIL"] or ((strict or exact) and counts["DIFF"]):
         return 1
     return 0
 
