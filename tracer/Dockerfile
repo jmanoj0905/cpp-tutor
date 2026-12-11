@@ -85,8 +85,6 @@ COPY opt-cpp-backend/run_cpp_backend.py \
      opt-cpp-backend/vg_to_opt_trace.py \
      opt-cpp-backend/step_limits.py \
      /opt/tracer/
-# Fix 1: force DWARF v2 so the patched Valgrind can parse debug info
-RUN sed -i "s/'-ggdb', '-O0'/'-ggdb', '-gdwarf-2', '-O0'/" /opt/tracer/run_cpp_backend.py
 
 RUN useradd netuser && find /opt/tracer | xargs chown netuser
 WORKDIR /opt/tracer
