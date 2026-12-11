@@ -11,12 +11,13 @@ valid up to its last complete record.
 - **u8 / u16**: fixed width, little-endian.
 - **varint** (unsigned LEB128): 7 bits per byte, least-significant group
   first; bit 7 (`0x80`) set means another byte follows. A `u64` takes 1 to 10
-  bytes. Used for every integer field below unless stated otherwise.
+  bytes; the 10th byte, if present, must be `0` or `1`. A varint longer than 10
+  bytes, or one that overflows a u64, is corruption. Used for every integer field below unless stated otherwise.
 - **zigzag varint**: signed value `v` (as i64) is mapped to
   `(v << 1) ^ (v >> 63)` (arithmetic shift) and written as a varint. Sign
   extend `i32` inputs to i64 first. Decoding: `(u >> 1) ^ -(u & 1)`.
-- **bytes**: varint length `n`, then `n` raw bytes. "string" = bytes holding
-  UTF-8.
+- **bytes**: varint length `n`, then `n` raw bytes. The exe path is UTF-8;
+  ERROR messages and STDOUT payloads are arbitrary bytes.
 - **u64 LE**: fixed 8 bytes, little-endian (used only for line addresses).
 
 ## Header
@@ -44,9 +45,9 @@ or alignment.
 | ip      | varint        | address of the instruction/line-start being executed |
 | sp      | varint        | stack pointer |
 | fp      | varint        | frame pointer |
-| line    | zigzag varint | source line (signed; 0 or negative = unknown) |
+| line    | zigzag varint | source line (signed, must fit in an i32; 0 or negative = unknown) |
 | ret_reg | varint        | return-value register (rax / x0) |
-| flags   | varint        | bit 0 (`1`) = first instruction of a superblock; bit 1 (`2`) = this step is a return |
+| flags   | varint (<= 255) | bit 0 (`1`) = first instruction of a superblock; bit 1 (`2`) = this step is a return; all other bits are reserved and must be 0 |
 | n_lines | varint        | number of dirty lines that follow |
 | lines   | n_lines x 136 bytes | see below |
 
@@ -69,16 +70,19 @@ indexes it with no parsing.
 
 ### `FREE` (tag 3)
 
-`addr` (varint), `kind` (varint; same codes as `ALLOC`, `0` free, `1` delete,
-`2` delete[] by the recorder's convention, any value is carried through).
+`addr` (varint), `kind` (varint): `0` free, `1` delete, `2` delete[].
 
 ### `ERROR` (tag 4)
 
-`kind` (varint), `size` (varint), `addr` (varint), `message` (bytes, UTF-8).
+`kind` (varint), `size` (varint), `addr` (varint), `message` (bytes). The
+message is raw bytes and is NOT required to be valid UTF-8; consumers decode it
+lossily. `kind` codes: `0` other, `1` invalid read, `2` invalid write,
+`3` invalid free, `4` uninitialised value use, `5` mismatched free,
+`6` overlap. The message carries the text.
 
 ### `STDOUT` (tag 5)
 
-`fd` (varint), `bytes` (varint length + raw bytes, not necessarily UTF-8).
+`fd` (varint, <= 255), `bytes` (varint length + raw bytes, not necessarily UTF-8).
 
 ### `MAX_STEPS` (tag 6)
 
@@ -88,11 +92,17 @@ No fields. Marks that the step limit was reached.
 
 `exit_code` (zigzag varint).
 
-## Truncation and unknown data
+## Field ranges
+
+`kind` (ALLOC, FREE, ERROR), `fd` and `flags` must each fit in a u8; a larger
+value is corruption and is never masked. `line` and the `END` exit code must fit
+in an i32.
+
+## Truncation and corruption
 
 A reader stops at the first record that is cut short (not enough bytes for its
-fields, a varint with no terminator, a length running past end of file, or a
-message that is not valid UTF-8) and reports `truncated() == true`; every
+fields, a varint with no terminator, a length running past end of file) or
+corrupt (out-of-range field, reserved flag bit, overlong varint) and reports `truncated() == true`; every
 earlier record is delivered intact. An unknown tag is treated the same way,
 since nothing after it can be framed. Reaching end of file exactly on a record
 boundary is a clean end (`truncated() == false`), whether or not `END` was

@@ -34,7 +34,7 @@ pub enum Record<'a> {
     },
     Alloc { addr: u64, size: u64, kind: u8 },
     Free { addr: u64, kind: u8 },
-    Error { kind: u8, size: u64, addr: u64, message: &'a str },
+    Error { kind: u8, size: u64, addr: u64, message: &'a [u8] },
     Stdout { fd: u8, bytes: &'a [u8] },
     MaxSteps,
     End { exit_code: i32 },
@@ -48,9 +48,22 @@ pub struct LineIter<'a> {
 }
 
 impl<'a> LineIter<'a> {
-    pub fn new(buf: &'a [u8], n_lines: u32) -> Self {
-        debug_assert_eq!(buf.len(), n_lines as usize * LINE_REC_SIZE);
-        LineIter { buf, left: n_lines }
+    /// Returns None unless `buf` is exactly `n_lines` whole line records.
+    pub(crate) fn new(buf: &'a [u8], n_lines: u32) -> Option<Self> {
+        if buf.len() as u64 != n_lines as u64 * LINE_REC_SIZE as u64 {
+            return None;
+        }
+        Some(LineIter { buf, left: n_lines })
+    }
+}
+
+impl<'a> Record<'a> {
+    /// For a STEP record, iterate its dirty lines (no allocation).
+    pub fn step_lines(&self) -> Option<LineIter<'a>> {
+        match self {
+            Record::Step { n_lines, lines, .. } => LineIter::new(lines, *n_lines),
+            _ => None,
+        }
     }
 }
 
@@ -89,17 +102,20 @@ impl<'a> Cur<'a> {
     }
     fn varint(&mut self) -> Option<u64> {
         let mut v = 0u64;
-        let mut shift = 0;
-        loop {
+        for i in 0..10 {
             let b = self.u8()?;
-            if shift < 64 {
-                v |= ((b & 0x7f) as u64) << shift;
+            if i == 9 && b > 1 {
+                return None; // overflows u64 or overlong
             }
+            v |= ((b & 0x7f) as u64) << (7 * i);
             if b & 0x80 == 0 {
                 return Some(v);
             }
-            shift += 7;
         }
+        None // more than 10 bytes
+    }
+    fn small(&mut self) -> Option<u8> {
+        u8::try_from(self.varint()?).ok()
     }
     fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
         let end = self.pos.checked_add(n)?;
@@ -155,7 +171,7 @@ pub struct RecordIter<'a> {
 }
 
 impl<'a> RecordIter<'a> {
-    /// True once iteration stopped on a partial (or unparseable) trailing record.
+    /// True once iteration stopped on a partial or corrupt trailing record.
     pub fn truncated(&self) -> bool {
         self.truncated
     }
@@ -172,31 +188,34 @@ impl<'a> RecordIter<'a> {
                 let ip = c.varint()?;
                 let sp = c.varint()?;
                 let fp = c.varint()?;
-                let line = unzigzag(c.varint()?) as i32;
+                let line = i32::try_from(unzigzag(c.varint()?)).ok()?;
                 let ret_reg = c.varint()?;
-                let flags = c.varint()? as u8;
+                let flags = c.small()?;
+                if flags & !(FLAG_SUPERBLOCK_FIRST | FLAG_RET) != 0 {
+                    return None;
+                }
                 let n = c.varint()?;
                 let n_lines = u32::try_from(n).ok()?;
-                let lines = c.bytes((n as usize).checked_mul(LINE_REC_SIZE)?)?;
+                let lines = c.bytes(usize::try_from(n).ok()?.checked_mul(LINE_REC_SIZE)?)?;
                 Record::Step { ip, sp, fp, line, ret_reg, flags, n_lines, lines }
             }
-            TAG_ALLOC => Record::Alloc { addr: c.varint()?, size: c.varint()?, kind: c.varint()? as u8 },
-            TAG_FREE => Record::Free { addr: c.varint()?, kind: c.varint()? as u8 },
+            TAG_ALLOC => Record::Alloc { addr: c.varint()?, size: c.varint()?, kind: c.small()? },
+            TAG_FREE => Record::Free { addr: c.varint()?, kind: c.small()? },
             TAG_ERROR => {
-                let kind = c.varint()? as u8;
+                let kind = c.small()?;
                 let size = c.varint()?;
                 let addr = c.varint()?;
                 let n = c.varint()? as usize;
-                let message = std::str::from_utf8(c.bytes(n)?).ok()?;
+                let message = c.bytes(n)?;
                 Record::Error { kind, size, addr, message }
             }
             TAG_STDOUT => {
-                let fd = c.varint()? as u8;
+                let fd = c.small()?;
                 let n = c.varint()? as usize;
                 Record::Stdout { fd, bytes: c.bytes(n)? }
             }
             TAG_MAX_STEPS => Record::MaxSteps,
-            TAG_END => Record::End { exit_code: unzigzag(c.varint()?) as i32 },
+            TAG_END => Record::End { exit_code: i32::try_from(unzigzag(c.varint()?)).ok()? },
             _ => return None, // unknown tag: nothing after it can be trusted
         };
         Some(Some(rec))
