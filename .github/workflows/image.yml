@@ -9,10 +9,12 @@
 # and the digest push and manifest merge are skipped.
 name: image
 
+# FROZEN (2026-12-11): the extension, hosted site and all-in-one image stay
+# where they are while the native rewrite happens on the `rust` branch (see
+# the roadmap). Pushes publish nothing; a manual run still can. Before
+# unfreezing, trace heap-using programs on amd64: patch 0009 was verified on
+# arm64 only.
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 env:

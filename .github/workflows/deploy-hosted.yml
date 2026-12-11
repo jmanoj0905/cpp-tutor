@@ -4,14 +4,12 @@
 # deploy/hosted.md.
 name: deploy-hosted
 
+# FROZEN (2026-12-11), like image.yml: the hosted site stays where it is
+# while the native rewrite happens on the `rust` branch. To unfreeze, restore
+# the trigger below (it ran only after the multi-arch :latest manifest was
+# live, so a deploy never raced it):
+#   workflow_run: { workflows: ["image"], types: [completed] }
 on:
-  workflow_run:
-    # Runs only after the multi-arch :latest manifest is actually live; a
-    # deploy that raced the manifest would redeploy the previous image.
-    workflows: ["image"]
-    types: [completed]
-  # Redeploying without a code change (Render's free instance, a reverted
-  # Pages deploy) shouldn't require an empty commit.
   workflow_dispatch:
 
 jobs:
