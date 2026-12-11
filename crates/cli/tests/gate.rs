@@ -1,0 +1,352 @@
+//! The gate's comparison rules, on hand-made goldens (no Docker).
+
+use cpp_tutor_cli::gate::{compare_goldens, compare_memory, MemVerdict, Verdict};
+use cpp_tutor_cli::jsonv::{parse, Json};
+
+/// A one-step golden whose memory has a stack int, a pointer into the heap,
+/// and a heap `vector` buffer, all at addresses shifted by `shift`.
+fn golden(shift: u64, heap_value: &str, placeholders: bool) -> Json {
+    let fp = 0x1FFF000BE0 + shift;
+    let r = 0x1FFF000ADC + shift;
+    let h = 0x4A5B040 + shift;
+    let child = if placeholders {
+        r#"{"id":"stack-main-0x@FP_0-v-0","name":"[0]","source":"stack","kind":"scalar","address":null,"type":null,"displayValue":"?","rawValue":null}"#.to_string()
+    } else {
+        format!(
+            r#"{{"id":"stack-main-0x@FP_0-v-0","name":"[0]","source":"stack","kind":"scalar","address":"0x{h:X}","type":"int","displayValue":"{heap_value}","rawValue":["C_DATA","0x{h:X}","int",{heap_value}]}}"#
+        )
+    };
+    let ph = if placeholders {
+        r#","placeholders":true"#
+    } else {
+        ""
+    };
+    let text = format!(
+        r#"{{"steps":[{{"line":5,"event":"step_line","func_name":"main",
+        "frames":[{{"func":"main","frame_id":"0x{fp:X}_0"}}],"stdout":"","returns":[],"error":null,"label":null,
+        "memory":{{"globals":[],
+          "frames":[{{"id":"main_0x{fp:X}_0","name":"main","cells":[
+            {{"id":"stack-main-0x{fp:X}_0-r","name":"r","source":"stack","kind":"scalar","address":"0x{r:X}","type":"int","displayValue":"7","rawValue":["C_DATA","0x{r:X}","int",7]}},
+            {{"id":"stack-main-0x{fp:X}_0-p","name":"p","source":"stack","kind":"reference","address":"0x{r:X}","type":"int *","displayValue":"-> 0x{h:X}","rawValue":["C_DATA","0x{r:X}","int *","0x{h:X}"],"targetAddress":"0x{h:X}","targetId":"heap-heap-0x{h:X}","unresolved":false}},
+            {{"id":"stack-main-0x{fp:X}_0-v","name":"v","source":"stack","kind":"container","address":"0x{r:X}","type":"std::vector<int>","displayValue":"vector[1]","rawValue":null,"length":1{ph},"children":[{child}]}}
+          ]}}],
+          "heap":[{{"id":"heap-heap-0x{h:X}","name":"0x{h:X}","source":"heap","kind":"array","address":"0x{h:X}","type":"array","displayValue":"int[1]","rawValue":["C_ARRAY","0x{h:X}"],"length":1,"children":[]}}],
+          "links":[{{"fromId":"stack-main-0x{fp:X}_0-p","fromName":"p","toId":"heap-heap-0x{h:X}","targetAddress":"0x{h:X}"}}]}}}}]}}"#
+    )
+    .replace("@FP", &format!("{fp:X}"));
+    parse(&text).unwrap()
+}
+
+#[test]
+fn gate_normalises_shifted_addresses() {
+    let a = golden(0, "3", false);
+    let b = golden(0x1230, "3", false);
+    assert_ne!(a, b);
+    let r = compare_goldens(&a, &b, false);
+    assert_eq!(r.verdict, Verdict::Ok, "{:?}", r.mem_diffs);
+}
+
+#[test]
+fn gate_classifies_placeholder_fill_as_improvement() {
+    let old = golden(0, "3", true);
+    let new = golden(0x40, "3", false);
+    let r = compare_goldens(&old, &new, false);
+    assert_eq!(r.verdict, Verdict::Improvement, "{:?}", r.mem_diffs);
+    assert_eq!(r.label(), "IMPROVEMENT");
+    // A scalar "?" filled in, and a key only the new side has.
+    let o = parse(r#"{"displayValue":"?","rawValue":null}"#).unwrap();
+    let n = parse(r#"{"displayValue":"5","rawValue":5,"note":"x"}"#).unwrap();
+    assert!(matches!(compare_memory(&o, &n), MemVerdict::Improvement(p) if p.len() == 3));
+}
+
+#[test]
+fn gate_flags_value_change_as_diff() {
+    let old = golden(0, "3", false);
+    let new = golden(0, "4", false);
+    let r = compare_goldens(&old, &new, false);
+    assert_eq!(r.verdict, Verdict::Diff);
+    assert_eq!(r.label(), "DIFF");
+    // The reverse of a fill (concrete -> placeholder) is not an improvement.
+    let r = compare_goldens(&golden(0, "3", false), &golden(0, "3", true), false);
+    assert_eq!(r.verdict, Verdict::Diff);
+    // Two old addresses collapsing onto one new address is a difference.
+    let o = parse(r#"["0x10", "0x20"]"#).unwrap();
+    let n = parse(r#"["0x30", "0x30"]"#).unwrap();
+    assert!(matches!(compare_memory(&o, &n), MemVerdict::Diff(_)));
+    // A null pointer is not an address: it never pairs with a real one.
+    let o = parse(r#"["0x0"]"#).unwrap();
+    let n = parse(r#"["0x40"]"#).unwrap();
+    assert!(matches!(compare_memory(&o, &n), MemVerdict::Diff(_)));
+}
+
+#[test]
+fn steps_only_ignores_memory() {
+    let r = compare_goldens(&golden(0, "3", false), &golden(0, "4", false), true);
+    assert_eq!(r.verdict, Verdict::Ok);
+}
+
+// ---- step classes (shapes taken from the real fixtures named) ----
+
+use cpp_tutor_cli::gate::{compare_steps, StepClass, StepCompare, StepRec};
+use StepClass::*;
+
+fn r(line: i64, event: &str, frames: &[&str]) -> StepRec {
+    StepRec {
+        line,
+        event: event.into(),
+        func_name: frames.last().unwrap_or(&"").to_string(),
+        frames: frames.iter().map(|s| s.to_string()).collect(),
+        stdout: String::new(),
+        returns: Vec::new(),
+        error: None,
+        label: None,
+    }
+}
+
+/// (class, proposed) of every note, in order.
+fn classes(c: &StepCompare) -> Vec<(Option<StepClass>, Option<&'static str>)> {
+    c.notes.iter().map(|n| (n.class, n.proposed)).collect()
+}
+
+const M: &[&str] = &["main"];
+
+#[test]
+fn identical_steps_are_exact() {
+    let s = vec![r(5, "step_line", M), r(6, "return", M)];
+    assert!(compare_steps(&s, &s).exact());
+}
+
+#[test]
+fn s1_duplicate_caller_frame_and_missing_call() {
+    // extras/statics_globals: old [main, main] on tick's line; the engine
+    // shows main's call-site line, then the call.
+    let mt = &["main", "tick()"][..];
+    let old = vec![
+        r(16, "step_line", M),
+        r(11, "step_line", &["main", "main"]),
+        r(12, "step_line", mt),
+    ];
+    let new = vec![
+        r(16, "step_line", M),
+        r(18, "step_line", M),
+        r(11, "call", mt),
+        r(12, "step_line", mt),
+    ];
+    let c = compare_steps(&old, &new);
+    assert_eq!(classes(&c), vec![(Some(S1), None); 3]);
+}
+
+#[test]
+fn s2_second_record_on_the_callees_first_line() {
+    // recursion/fib: `1 call` then `1 step_line` at the same depth.
+    let f = &["main", "fib(int)"][..];
+    let old = vec![
+        r(6, "step_line", M),
+        r(1, "call", f),
+        r(1, "step_line", f),
+        r(2, "step_line", f),
+    ];
+    let new = vec![r(6, "step_line", M), r(1, "call", f), r(2, "step_line", f)];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![(Some(S2), None)]);
+}
+
+#[test]
+fn s3_stale_callee_step_after_return() {
+    // recursion/fib: after a return to line 4 one frame up, the old trace
+    // has `4` (stale PC still in the callee) and then the caller's
+    // call-site line 3, before the real `4` and the return.
+    let f2 = &["main", "fib(int)", "fib(int)"][..];
+    let f3 = &["main", "fib(int)", "fib(int)", "fib(int)"][..];
+    let old = vec![
+        r(3, "step_line", f2),
+        r(1, "call", f3),
+        r(4, "return", f3),
+        r(4, "step_line", f2),
+        r(3, "step_line", f2),
+        r(4, "step_line", f2),
+        r(4, "return", f2),
+    ];
+    let new = vec![
+        r(3, "step_line", f2),
+        r(1, "call", f3),
+        r(4, "return", f3),
+        r(4, "step_line", f2),
+        r(4, "return", f2),
+    ];
+    let c = compare_steps(&old, &new);
+    assert_eq!(classes(&c), vec![(Some(S3), None); 2]);
+    assert_eq!(
+        c.notes.iter().map(|n| n.old).collect::<Vec<_>>(),
+        vec![Some(3), Some(4)]
+    );
+
+    // dp/frog-jump: the stale row names the callee at the caller's depth.
+    let fj = &["main", "frogJump"][..];
+    let old = vec![
+        r(25, "step_line", M),
+        r(5, "call", fj),
+        r(21, "return", fj),
+        r(21, "step_line", &["frogJump"]),
+        r(25, "step_line", M),
+        r(26, "step_line", M),
+    ];
+    let new = vec![
+        r(25, "step_line", M),
+        r(5, "call", fj),
+        r(21, "return", fj),
+        r(26, "step_line", M),
+    ];
+    assert_eq!(
+        classes(&compare_steps(&old, &new)),
+        vec![(Some(S3), None); 2]
+    );
+
+    // recursion/nqueens: only the caller's call-site step survived.
+    let p = &["main", "place(int)"][..];
+    let po = &["main", "place(int)", "ok(int, int)"][..];
+    let pp = &["main", "place(int)", "place(int)"][..];
+    let old = vec![
+        r(13, "step_line", p),
+        r(3, "call", po),
+        r(9, "return", po),
+        r(13, "step_line", p),
+        r(10, "call", pp),
+    ];
+    let new = vec![
+        r(13, "step_line", p),
+        r(3, "call", po),
+        r(9, "return", po),
+        r(10, "call", pp),
+    ];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![(Some(S3), None)]);
+}
+
+#[test]
+fn s4_lines_the_old_trace_dropped() {
+    // extras/loops_returns: line 5 mid-function, and the step on main's
+    // last line before its return.
+    let old = vec![
+        r(4, "step_line", M),
+        r(6, "step_line", M),
+        r(10, "step_line", M),
+        r(11, "return", M),
+    ];
+    let new = vec![
+        r(4, "step_line", M),
+        r(5, "step_line", M),
+        r(6, "step_line", M),
+        r(10, "step_line", M),
+        r(11, "step_line", M),
+        r(11, "return", M),
+    ];
+    assert_eq!(
+        classes(&compare_steps(&old, &new)),
+        vec![(Some(S4), None); 2]
+    );
+}
+
+#[test]
+fn s5_main_prologue_twice() {
+    let old = vec![
+        r(2, "step_line", M),
+        r(2, "step_line", M),
+        r(3, "step_line", M),
+    ];
+    let new = vec![r(2, "step_line", M), r(3, "step_line", M)];
+    let c = compare_steps(&old, &new);
+    assert_eq!(classes(&c), vec![(Some(S5), None)]);
+    assert_eq!(c.notes[0].old, Some(0));
+}
+
+#[test]
+fn s6_libc_frame_names() {
+    // extras/qsort_cb: Valgrind named libc frames, the engine says `???`.
+    let old = vec![r(
+        4,
+        "step_line",
+        &["main", "qsort_r", "msort_with_tmp.part.0", "cmp"],
+    )];
+    let new = vec![r(4, "step_line", &["main", "???", "???", "cmp"])];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![(Some(S6), None)]);
+    // A user function never matches `???`.
+    let old = vec![r(4, "step_line", &["main", "helper", "cmp"])];
+    let new = vec![
+        r(4, "step_line", &["main", "???", "cmp"]),
+        r(5, "step_line", &["main", "helper"]),
+    ];
+    assert!(compare_steps(&old, &new).unclassified().count() > 0);
+}
+
+#[test]
+fn unexplained_rows_stay_unclassified() {
+    let old = vec![
+        r(4, "step_line", M),
+        r(5, "step_line", M),
+        r(6, "return", M),
+    ];
+    let new = vec![
+        r(4, "step_line", M),
+        r(7, "step_line", M),
+        r(6, "return", M),
+    ];
+    let c = compare_steps(&old, &new);
+    assert_eq!(c.unclassified().count(), 2);
+    // A value difference on an aligned pair is never a class.
+    let mut n2 = old.clone();
+    n2[1].stdout = "x".into();
+    assert_eq!(compare_steps(&old, &n2).unclassified().count(), 1);
+}
+
+#[test]
+fn proposed_classes_are_tagged_but_not_accepted() {
+    // ub/invalid-read (P3): the old step_line before the exception row.
+    let mut exc = r(4, "exception", M);
+    exc.error = Some("ERROR: Invalid read of size 4".into());
+    let old = vec![r(3, "step_line", M), r(4, "step_line", M), exc.clone()];
+    let new = vec![r(3, "step_line", M), exc];
+    let c = compare_steps(&old, &new);
+    assert_eq!(classes(&c), vec![(None, Some("P3"))]);
+    assert_eq!(c.unclassified().count(), 1);
+
+    // recursion/graph-dfs (P1): the call lands one row late in the old trace.
+    let d = &["main", "dfs(int)"][..];
+    let old = vec![
+        r(17, "step_line", M),
+        r(10, "step_line", M),
+        r(11, "call", d),
+        r(12, "step_line", d),
+    ];
+    let new = vec![
+        r(17, "step_line", M),
+        r(10, "call", d),
+        r(11, "step_line", d),
+        r(12, "step_line", d),
+    ];
+    assert_eq!(
+        classes(&compare_steps(&old, &new)),
+        vec![(None, Some("P1")); 4]
+    );
+
+    // recursion/mutual (P2): the old call row's func_name is the caller.
+    let e = &["main", "isEven(int)"][..];
+    let mut oc = r(2, "call", e);
+    oc.func_name = "main".into();
+    let c = compare_steps(
+        &[r(11, "step_line", M), oc],
+        &[r(11, "step_line", M), r(2, "call", e)],
+    );
+    assert_eq!(classes(&c), vec![(None, Some("P2"))]);
+}
+
+#[test]
+fn a_filled_return_value_is_an_improvement() {
+    // stl/tree: main's `return m.size() + ...;` on the line before `}`.
+    let old = vec![r(8, "step_line", M), r(9, "return", M)];
+    let mut new = old.clone();
+    new[1].returns = vec![(0, "12".into())];
+    let c = compare_steps(&old, &new);
+    assert!(c.notes.is_empty());
+    assert_eq!(c.improvements.len(), 1);
+    // The reverse is a difference.
+    assert_eq!(compare_steps(&new, &old).unclassified().count(), 1);
+}

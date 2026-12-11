@@ -12,4 +12,5 @@ name = "cpp-tutor"
 path = "src/main.rs"
 
 [dependencies]
+engine = { path = "../engine" }
 tracelog = { path = "../tracelog" }

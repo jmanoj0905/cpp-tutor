@@ -2,7 +2,10 @@
 
 pub mod dwarf;
 pub mod frames;
+pub mod json;
 pub mod memory;
+pub mod model;
+pub mod program;
 pub mod steps;
 pub mod store;
 
