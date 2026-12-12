@@ -2,7 +2,10 @@
 //!
 //! 0. a first `resolveReferences` pass over everything decoded, the heap
 //!    roots in the order of their `0x…` keys (the old JSON was written with
-//!    sorted keys), empty ones included;
+//!    sorted keys), empty ones included. Only the references the final
+//!    pass misses keep its result, so it runs after the final pass, for
+//!    those alone, and only when the final pass missed one and something
+//!    is hidden;
 //! 1. the visible heap: without blocks a container decoder consumed and
 //!    without empty arrays (a freed block);
 //! 2. the address map of the final visible tree (globals, frames outermost
@@ -52,10 +55,8 @@ fn roots(vm: &VisualMemory) -> SmallVec<[CellRange; 18]> {
     r
 }
 
-/// One `resolveReferences` pass over `rs`: build the address map, then set
-/// `targetId`/`unresolved: false` where found, `unresolved: true` (keeping
-/// any earlier `targetId`) where not.
-fn resolve_pass(a: &mut CellArena, rs: &[CellRange], st: &mut Scratch) {
+/// Builds the address map of `rs` (pre-order, first cell per address).
+fn build_map(a: &mut CellArena, rs: &[CellRange], st: &mut Scratch) {
     st.addr_map.clear();
     for &r in rs {
         let map = &mut st.addr_map;
@@ -65,6 +66,15 @@ fn resolve_pass(a: &mut CellArena, rs: &[CellRange], st: &mut Scratch) {
             }
         });
     }
+}
+
+/// One `resolveReferences` pass over `rs`: build the address map, then set
+/// `targetId`/`unresolved: false` where found, `unresolved: true` (keeping
+/// any earlier `targetId`) where not. Returns whether any reference was
+/// left unresolved.
+fn resolve_pass(a: &mut CellArena, rs: &[CellRange], st: &mut Scratch) -> bool {
+    build_map(a, rs, st);
+    let mut missed = false;
     for &r in rs {
         let map = &st.addr_map;
         preorder(a, r, &mut st.walk, |a, i| {
@@ -82,7 +92,38 @@ fn resolve_pass(a: &mut CellArena, rs: &[CellRange], st: &mut Scratch) {
                     c.target_id = Some(id);
                     c.unresolved = Some(false);
                 }
-                None => a.cell_mut(i).unresolved = Some(true),
+                None => {
+                    a.cell_mut(i).unresolved = Some(true);
+                    missed = true;
+                }
+            }
+        });
+    }
+    missed
+}
+
+/// Today's first pass, for the references the final pass left unresolved
+/// (the only ones whose first-pass `targetId` survives): their target in
+/// `all` (every decoded cell, hidden heap roots included), if any.
+fn first_pass_misses(
+    a: &mut CellArena,
+    all: &[CellRange],
+    visible: &[CellRange],
+    st: &mut Scratch,
+) {
+    build_map(a, all, st);
+    for &r in visible {
+        let map = &st.addr_map;
+        preorder(a, r, &mut st.walk, |a, i| {
+            let c = a.cell(i);
+            if c.kind != Kind::Reference || c.unresolved != Some(true) {
+                return;
+            }
+            if let Some(Addr::Num(t)) = c.target_address {
+                if let Some(&j) = map.get(&t) {
+                    let id = a.cell(j).id;
+                    a.cell_mut(i).target_id = Some(id);
+                }
             }
         });
     }
@@ -109,14 +150,10 @@ pub(crate) fn finish(vm: &mut VisualMemory, st: &mut Scratch) {
         num_addr(c).is_some_and(|b| consumed.contains(&b))
             || (c.kind == Kind::Array && c.children.is_none_or(|ch| ch.len == 0))
     };
-    // With nothing hidden the final pass gives the same result alone.
-    if all
+    let any_hidden = all
         .indices()
-        .any(|i| hidden(&vm.cells, &st.consumed, i as u32))
-    {
-        let rs = roots(vm);
-        resolve_pass(&mut vm.cells, &rs, st);
-    }
+        .any(|i| hidden(&vm.cells, &st.consumed, i as u32));
+    let all_roots = roots(vm);
 
     // 1. visible heap
     let a = &mut vm.cells;
@@ -127,9 +164,13 @@ pub(crate) fn finish(vm: &mut VisualMemory, st: &mut Scratch) {
         .collect();
     vm.heap = gather(a, visible.iter().copied());
 
-    // 2, 3. the final pass, against the visible tree
+    // 2, 3. the final pass, against the visible tree; then the first
+    // pass's `targetId` for what it missed (with nothing hidden, or nothing
+    // missed, the first pass changes nothing that survives).
     let rs = roots(vm);
-    resolve_pass(&mut vm.cells, &rs, st);
+    if resolve_pass(&mut vm.cells, &rs, st) && any_hidden {
+        first_pass_misses(&mut vm.cells, &all_roots, &rs, st);
+    }
 
     // 4. structured bindings
     for f in 0..vm.frames.len() {

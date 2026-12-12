@@ -44,6 +44,7 @@ pub mod links;
 pub mod pointer;
 pub mod registry;
 pub mod scalar;
+pub mod stl;
 
 pub use registry::Registry;
 
@@ -123,6 +124,11 @@ pub struct Scratch {
     claimed: FxHashSet<u64>,
     /// Heap roots decoded this step: (base, cell).
     pub(crate) heap: Vec<(u64, CellId)>,
+    /// The same roots by base (`heapByAddress`), with their element
+    /// type, for container decoders.
+    pub(crate) heap_ix: FxHashMap<u64, (CellId, TypeId)>,
+    /// Decode STL types as plain structs (see [`stl`]'s raw buffers).
+    pub(crate) raw_stl: bool,
     /// Heap blocks consumed by a container decoder (hidden from the heap).
     pub consumed: FxHashSet<u64>,
     /// Blocks past [`MAX_HEAP_DEPTH`], decoded after the current root.
@@ -130,7 +136,14 @@ pub struct Scratch {
     heap_depth: u32,
     /// Per type: 0 unknown, `i + 1` the registry index, `u16::MAX` none.
     dispatch: Vec<u16>,
-    dispatch_model: usize,
+    /// What `dispatch` and `stl` were filled for: (model generation,
+    /// registry id). Both change whenever either side does, so a cache can
+    /// never outlive its model or a [`Registry::register`].
+    dispatch_key: (u64, u64),
+    /// Per type: the STL decoders' parse of its shown name (see [`stl`]).
+    pub(crate) stl: Vec<Option<stl::TypeInfo>>,
+    /// A reused buffer for container decoders (names, ids).
+    pub(crate) tmp: String,
     /// Per type: its shown name and that name as a JSON string, interned in
     /// the arena of generation `names_gen`.
     type_names: Vec<Option<(Str, Str)>>,
@@ -171,11 +184,12 @@ impl<'a, 't> DecodeCx<'a, 't> {
     }
 
     fn decoder_for(&mut self, ty: TypeId) -> Option<usize> {
-        let key = self.model as *const DwarfModel as usize;
-        if self.st.dispatch_model != key {
+        let key = (self.model.generation(), self.registry.id());
+        if self.st.dispatch_key != key {
             self.st.dispatch.clear();
+            self.st.stl.clear();
             self.st.type_names.clear();
-            self.st.dispatch_model = key;
+            self.st.dispatch_key = key;
         }
         let i = ty.0 as usize;
         if i >= self.st.dispatch.len() {
@@ -594,10 +608,22 @@ pub struct Inputs<'a, 't> {
 }
 
 /// Decodes rows into visual models, reusing its buffers across steps.
-#[derive(Default)]
+///
+/// [`Default`] registers every STL decoder ([`stl::register`]) up front.
+/// The per-type dispatch cache is keyed by the model's generation and the
+/// registry's id, which [`Registry::register`] renews, so registering later
+/// is safe too (it only drops the cache).
 pub struct StepDecoder {
-    pub registry: Registry,
+    registry: Registry,
     st: Scratch,
+}
+
+impl Default for StepDecoder {
+    fn default() -> Self {
+        let mut registry = Registry::default();
+        stl::register(&mut registry);
+        StepDecoder::new(registry)
+    }
 }
 
 /// The amd64 red zone below SP that Memcheck keeps addressable.
@@ -633,6 +659,15 @@ impl StepDecoder {
         }
     }
 
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// Adds a decoder (see [`Registry::register`]).
+    pub fn register(&mut self, d: Box<dyn Decoder>) {
+        self.registry.register(d);
+    }
+
     /// The visual model of `row`. Takes the arena's allocations (pass it back
     /// via [`VisualMemory::into_arena`]).
     ///
@@ -651,6 +686,8 @@ impl StepDecoder {
         let st = &mut self.st;
         st.claimed.clear();
         st.heap.clear();
+        st.heap_ix.clear();
+        st.raw_stl = false;
         st.consumed.clear();
         st.deferred.clear();
         st.heap_depth = 0;

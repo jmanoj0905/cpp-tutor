@@ -9,6 +9,9 @@ use crate::dwarf::{DwarfModel, TypeId};
 
 pub struct Registry {
     decoders: Vec<Box<dyn Decoder>>,
+    /// Unique per registry content: renewed by [`Registry::register`], so
+    /// dispatch caches keyed by it go stale exactly when they should.
+    id: u64,
     /// Index of the generic struct decoder; [`Registry::register`] inserts
     /// before it.
     generic_struct: usize,
@@ -26,8 +29,14 @@ impl Default for Registry {
                 Box::new(ScalarDecoder),
             ],
             generic_struct: 0,
+            id: next_id(),
         }
     }
+}
+
+fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Registry {
@@ -36,6 +45,12 @@ impl Registry {
     pub fn register(&mut self, d: Box<dyn Decoder>) {
         self.decoders.insert(self.generic_struct, d);
         self.generic_struct += 1;
+        self.id = next_id();
+    }
+
+    /// Identifies this registry's current decoder list (see the field).
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The first decoder that matches `ty`.

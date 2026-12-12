@@ -928,4 +928,157 @@ mod mem_classes {
         )];
         assert_eq!(classify(&old, &new, 0, 0, &[]), Some(vec![MemClass::S6]));
     }
+
+    /// V3b: the engine's frame leads with a loop variable (uninitialised)
+    /// that the old row lists later or not at all, and the next old row
+    /// lists it in its leading block group.
+    #[test]
+    fn v3b_loop_header() {
+        let m = |line, cells: Vec<String>| step(line, "step_line", &[("main", M, cells)], &[], &[]);
+        let a = |dv: &str| cell(M, "a", "0x1FFF000A7C", dv);
+        let k = || cell(M, "k", "0x1FFF000A78", "<UNINITIALIZED>");
+        let t = || cell(M, "T", "0x1FFF000A84", "8");
+        let old = [
+            m(8, vec![t()]),
+            m(9, vec![t()]),
+            m(10, vec![k(), a("1"), t()]),
+        ];
+        let new = [m(8, vec![t()]), m(9, vec![a("<UNINITIALIZED>"), t()])];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), Some(vec![MemClass::V3b]));
+        // The old row lists it among the trailing keys: still V3b.
+        let trailing = [
+            m(8, vec![t(), a("<UNINITIALIZED>")]),
+            m(9, vec![t(), a("<UNINITIALIZED>")]),
+            m(10, vec![k(), a("1"), t()]),
+        ];
+        assert_eq!(
+            classify(&trailing, &new, 1, 1, &[]),
+            Some(vec![MemClass::V3b])
+        );
+        // Already initialised on the engine's side: a difference.
+        let set = [m(8, vec![t()]), m(9, vec![a("1"), t()])];
+        assert_eq!(classify(&old, &set, 1, 1, &[]), None);
+        // The next old row never reaches the block: a difference.
+        let stuck = [m(8, vec![t()]), m(9, vec![t()]), m(10, vec![t()])];
+        assert_eq!(classify(&stuck, &new, 1, 1, &[]), None);
+        // The next old row lists it after the rest: a difference.
+        let late = [m(8, vec![t()]), m(9, vec![t()]), m(10, vec![t(), a("1")])];
+        assert_eq!(classify(&late, &new, 1, 1, &[]), None);
+        // Another cell differs too: a difference.
+        let other = [
+            m(8, vec![t()]),
+            m(
+                9,
+                vec![a("<UNINITIALIZED>"), cell(M, "T", "0x1FFF000A84", "9")],
+            ),
+        ];
+        assert_eq!(classify(&old, &other, 1, 1, &[]), None);
+    }
+
+    /// A vector cell `name` of frame `fid` holding `n` ints of block `h`
+    /// (its struct encoding names the buffer either way).
+    fn vec_cell(fid: &str, name: &str, addr: &str, h: &str, n: usize) -> String {
+        let kids: Vec<String> = (0..n)
+            .map(|i| {
+                format!(
+                    r#"{{"id":"stack-{fid}-{name}-{i}","name":"[{i}]","source":"heap","kind":"scalar","address":"{h}","type":"int","displayValue":"1","rawValue":["C_DATA","{h}","int",1]}}"#
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"id":"stack-{fid}-{name}","name":"{name}","source":"stack","kind":"container","address":"{addr}","type":"vector<int>","displayValue":"vector<int> · {n}","rawValue":["C_STRUCT","{addr}","vector<int>",["_M_start",["C_DATA","{addr}","pointer","{h}"]]],"children":[{}],"length":{n},"containerKind":"vector","elementType":"int"}}"#,
+            kids.join(",")
+        )
+    }
+
+    /// V4h: V4 where the engine's call-row callee shows a by-value vector
+    /// empty (the call row's heap lacks the copy's buffer).
+    #[test]
+    fn v4h_callee_buffer_not_on_the_call_rows_heap() {
+        let f = "total_0x1FFF000A50_1";
+        let mk = |line, ev, cells: Vec<String>| {
+            step(
+                line,
+                ev,
+                &[("main", M, vec![]), ("total", f, cells)],
+                &[],
+                &[],
+            )
+        };
+        let full = || vec_cell(f, "xs", "0x1FFF000A60", "0x4E53080", 3);
+        let stale = || vec_cell(f, "xs", "0x1FFF000A40", "0x4E53000", 3);
+        let empty = || vec_cell(f, "xs", "0x1FFF000A60", "0x4E53080", 0);
+        let old = [
+            mk(5, "call", vec![stale()]),
+            mk(5, "step_line", vec![stale()]),
+            mk(6, "step_line", vec![full()]),
+        ];
+        let new = [
+            mk(5, "call", vec![empty()]),
+            mk(6, "step_line", vec![full()]),
+        ];
+        assert_eq!(
+            classify(&old, &new, 0, 0, &[(1, StepClass::S2)]),
+            Some(vec![MemClass::V4h])
+        );
+        // A different object (its buffer pointer null): a difference.
+        let other = || vec_cell(f, "xs", "0x1FFF000A60", "0x0", 0);
+        let new2 = [
+            mk(5, "call", vec![other()]),
+            mk(6, "step_line", vec![full()]),
+        ];
+        assert_eq!(classify(&old, &new2, 0, 0, &[(1, StepClass::S2)]), None);
+        // Not empty, just shorter: a difference.
+        let short = || vec_cell(f, "xs", "0x1FFF000A60", "0x4E53080", 2);
+        let new3 = [
+            mk(5, "call", vec![short()]),
+            mk(6, "step_line", vec![full()]),
+        ];
+        assert_eq!(classify(&old, &new3, 0, 0, &[(1, StepClass::S2)]), None);
+    }
+
+    /// An SSO string's union: `_M_local_buf` (`h`, `i`, NUL, undefined…)
+    /// and `_M_allocated_capacity` reading the same eight bytes.
+    fn sso(cap: &str, b2: &str) -> Json {
+        let mut chars = vec![
+            r#"["C_DATA","0x1FFF000A10","char",104]"#.to_string(),
+            r#"["C_DATA","0x1FFF000A11","char",105]"#.to_string(),
+            format!(r#"["C_DATA","0x1FFF000A12","char",{b2}]"#),
+        ];
+        for i in 3..16 {
+            chars.push(format!(
+                r#"["C_DATA","0x1FFF000A1{i:X}","char","<UNINITIALIZED>"]"#
+            ));
+        }
+        parse(&format!(
+            r#"{{"frames":[{{"id":"main","name":"main","cells":[{{"id":"stack-main-s","name":"s","rawValue":["C_STRUCT","0x1FFF000A10","<anonymous>",["_M_local_buf",["C_ARRAY","0x1FFF000A10",{}]],["_M_allocated_capacity",["C_DATA","0x1FFF000A10","size_type",{cap}]]]}}]}}]}}"#,
+            chars.join(",")
+        ))
+        .unwrap()
+    }
+
+    /// V6: a partly defined word whose undefined bytes differ compares
+    /// equal (and is reported); a defined byte that differs does not.
+    #[test]
+    fn v6_undefined_byte_garbage() {
+        use cpp_tutor_cli::gate::{compare_memory_v6, MemVerdict};
+        // "hi\0" + per-run garbage in the undefined bytes (as JSON doubles).
+        let a = sso("1325893631592130920", "0");
+        let b = sso("3774697797727578472", "0");
+        let (v, g) = compare_memory_v6(&a, &b);
+        assert_eq!(v, MemVerdict::Same);
+        assert_eq!(g.len(), 1);
+        // Exact (below 2^53): undefined byte 3 differs, fine; defined byte 1
+        // differs too ('i' -> 'j'), a difference.
+        let (x, _) = compare_memory_v6(&sso("16804200", "0"), &sso("33581416", "0"));
+        assert_eq!(x, MemVerdict::Same);
+        let c = sso("33581672", "0");
+        assert!(matches!(
+            compare_memory_v6(&sso("16804200", "0"), &c).0,
+            MemVerdict::Diff(_)
+        ));
+        // The undefined bytes are defined on one side: a difference.
+        let d = sso("3774697797727578472", "1");
+        assert!(matches!(compare_memory_v6(&a, &d).0, MemVerdict::Diff(_)));
+    }
 }

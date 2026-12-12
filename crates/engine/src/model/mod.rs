@@ -100,6 +100,26 @@ pub struct Str {
 
 const INTERNED: u32 = 1 << 31;
 
+impl Str {
+    /// Bytes `off..off + len` of this span (char boundaries are the
+    /// caller's to keep).
+    pub fn sub(self, off: u32, len: u32) -> Str {
+        debug_assert!(off + len <= self.len);
+        Str {
+            off: self.off + off,
+            len,
+        }
+    }
+
+    pub fn len(self) -> u32 {
+        self.len
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
 /// An address as the trace shows it: a number (`0x{:X}` on output) or a
 /// non-numeric token such as `<register>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -66,6 +66,8 @@ impl From<gimli::Error> for DwarfError {
 }
 
 pub struct DwarfModel {
+    /// Unique per loaded model, for caches keyed by type ids.
+    generation: u64,
     is_pie: bool,
     bias: u64,
     names: Vec<Box<str>>,
@@ -99,7 +101,9 @@ impl DwarfModel {
             };
             Ok(EndianSlice::new(data, LittleEndian))
         })?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mut m = DwarfModel {
+            generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             is_pie: obj.kind() == ObjectKind::Dynamic,
             bias: 0,
             names: Vec::new(),
@@ -131,6 +135,11 @@ impl DwarfModel {
         b.finish();
         m.funcs.sort_by_key(|f| f.lo);
         Ok(m)
+    }
+
+    /// Unique per [`Self::load`]: caches indexed by [`TypeId`] key on it.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// `ET_DYN`: addresses need a load bias.

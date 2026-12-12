@@ -978,6 +978,96 @@ struct Ctx {
     null_is_placeholder: bool,
 }
 
+/// V6 (pending approval): members of a raw `C_STRUCT` whose `C_DATA`
+/// number differs only in bytes Memcheck had undefined. The witness is a
+/// sibling `["C_ARRAY", same address, …]` of one-byte cells (a union such
+/// as `std::string`'s `{ char _M_local_buf[16]; size_type
+/// _M_allocated_capacity; }`): its elements read `<UNINITIALIZED>` at the
+/// same positions on both sides, the differing bytes lie only there, and
+/// the defined bytes agree up to the old side's double rounding. A partly
+/// defined word prints whatever its undefined bytes hold, and those hold
+/// per-run garbage: the old pipeline itself prints a different value on
+/// every run (task-9-report.md, "V6").
+fn garbage_members(a: &[Json], b: &[Json]) -> Vec<usize> {
+    let tag = |v: &[Json], t: &str| v.first().and_then(Json::as_str) == Some(t);
+    if !tag(a, "C_STRUCT") || !tag(b, "C_STRUCT") || a.len() != b.len() {
+        return Vec::new();
+    }
+    fn member(v: &[Json], k: usize) -> Option<(&str, &[Json])> {
+        let m = v.get(k)?.as_arr()?;
+        Some((m.first()?.as_str()?, m.get(1)?.as_arr()?))
+    }
+    // Undefined positions of a one-byte C_ARRAY at `addr`, when it is one.
+    let undef = |v: &[Json], addr: &str| -> Option<Vec<bool>> {
+        (3..v.len()).find_map(|j| {
+            let (_, arr) = member(v, j)?;
+            if arr.first()?.as_str()? != "C_ARRAY" || arr.get(1)?.as_str()? != addr {
+                return None;
+            }
+            let elems = arr.get(2..)?;
+            if elems.len() < 8 {
+                return None;
+            }
+            elems[..8]
+                .iter()
+                .map(|e| {
+                    let e = e.as_arr()?;
+                    (e.first()?.as_str()? == "C_DATA")
+                        .then(|| e.get(3).and_then(Json::as_str) == Some("<UNINITIALIZED>"))
+                })
+                .collect()
+        })
+    };
+    let mut out = Vec::new();
+    for k in 3..a.len() {
+        let (Some((na, va)), Some((nb, vb))) = (member(a, k), member(b, k)) else {
+            continue;
+        };
+        if na != nb || va.len() != 4 || vb.len() != 4 {
+            continue;
+        }
+        let (Some("C_DATA"), Some("C_DATA")) = (va[0].as_str(), vb[0].as_str()) else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (va[3].as_f64(), vb[3].as_f64()) else {
+            continue;
+        };
+        if x == y
+            || x < 0.0
+            || y < 0.0
+            || x >= 18446744073709551616.0
+            || y >= 18446744073709551616.0
+        {
+            continue;
+        }
+        let (Some(ao), Some(an)) = (va[1].as_str(), vb[1].as_str()) else {
+            continue;
+        };
+        let (Some(uo), Some(un)) = (undef(a, ao), undef(b, an)) else {
+            continue;
+        };
+        if uo != un || !uo.iter().any(|&u| u) {
+            continue;
+        }
+        let (ou, nu) = (x as u64, y as u64);
+        let mut cand = nu;
+        for (i, &u) in uo.iter().enumerate() {
+            if u {
+                let m = 0xffu64 << (8 * i);
+                cand = (cand & !m) | (ou & m);
+            }
+        }
+        // Both numbers went through a double: allow a few ulps.
+        let ulp = |v: f64| 2f64.powi(((v.max(1.0)).log2().floor() as i32 - 52).max(0));
+        let tol = 4.0 * ulp(x).max(ulp(y));
+        if (cand as f64 - ou as f64).abs() <= tol {
+            out.push(k);
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn walk(
     o: &Json,
     n: &Json,
@@ -986,6 +1076,7 @@ fn walk(
     p: &mut AddrPairing,
     imp: &mut Vec<String>,
     diff: &mut Vec<String>,
+    garb: &mut Vec<String>,
 ) {
     let same = match (o, n) {
         (Json::Str(a), Json::Str(b)) => str_eq(a, b, p),
@@ -993,6 +1084,26 @@ fn walk(
         (Json::Bool(a), Json::Bool(b)) => a == b,
         (Json::Null, Json::Null) => true,
         (Json::Arr(a), Json::Arr(b)) => {
+            let g = garbage_members(a, b);
+            if !g.is_empty() {
+                // Compare with the old garbage in place of the new.
+                let mut b2 = b.clone();
+                for &k in &g {
+                    let v = a[k]
+                        .as_arr()
+                        .and_then(|m| m.get(1))
+                        .and_then(|v| v.as_arr())
+                        .map(|v| v[3].clone());
+                    if let (Some(v), Some(m)) = (v, b2[k].as_arr_mut()) {
+                        if let Some(d) = m.get_mut(1).and_then(Json::as_arr_mut) {
+                            d[3] = v;
+                        }
+                    }
+                    garb.push(format!("{path}[{k}][1][3]"));
+                }
+                walk(o, &Json::Arr(b2), path, cx, p, imp, diff, garb);
+                return;
+            }
             let len = path.len();
             let inner = Ctx {
                 null_is_placeholder: cx.in_ph_children,
@@ -1001,7 +1112,7 @@ fn walk(
             for k in 0..a.len().max(b.len()) {
                 let _ = write!(path, "[{k}]");
                 match (a.get(k), b.get(k)) {
-                    (Some(x), Some(y)) => walk(x, y, path, inner, p, imp, diff),
+                    (Some(x), Some(y)) => walk(x, y, path, inner, p, imp, diff, garb),
                     // More children where the old ones were opaque.
                     (None, Some(_)) if cx.in_ph_children => imp.push(path.clone()),
                     _ => diff.push(path.clone()),
@@ -1028,7 +1139,7 @@ fn walk(
                     ..field_cx
                 };
                 match (o.get(k), n.get(k)) {
-                    (Some(x), Some(y)) => walk(x, y, path, child_cx, p, imp, diff),
+                    (Some(x), Some(y)) => walk(x, y, path, child_cx, p, imp, diff, garb),
                     // A value the old side did not have at all.
                     (None, Some(_)) => imp.push(path.clone()),
                     // Only the placeholder flag itself may go away (or any
@@ -1073,8 +1184,14 @@ fn walk(
 /// `id`, ...) are compared strictly. Any other difference makes the step a
 /// `Diff`.
 pub fn compare_memory(old: &Json, new: &Json) -> MemVerdict {
+    compare_memory_v6(old, new).0
+}
+
+/// [`compare_memory`], with the paths of V6 garbage (see
+/// [`garbage_members`]) it compared as equal.
+pub fn compare_memory_v6(old: &Json, new: &Json) -> (MemVerdict, Vec<String>) {
     let mut p = AddrPairing::default();
-    let (mut imp, mut diff) = (Vec::new(), Vec::new());
+    let (mut imp, mut diff, mut garb) = (Vec::new(), Vec::new(), Vec::new());
     walk(
         old,
         new,
@@ -1086,7 +1203,12 @@ pub fn compare_memory(old: &Json, new: &Json) -> MemVerdict {
         &mut p,
         &mut imp,
         &mut diff,
+        &mut garb,
     );
+    (compare_verdict(imp, diff), garb)
+}
+
+fn compare_verdict(imp: Vec<String>, mut diff: Vec<String>) -> MemVerdict {
     if !diff.is_empty() {
         diff.extend(imp);
         MemVerdict::Diff(diff)
@@ -1123,6 +1245,20 @@ pub enum MemClass {
     /// S2 in memory: a `call` row's callee copied from the old S2 row
     /// (the callee's prologue, parameters not stored yet).
     V4,
+    /// V4 where the engine's call-row callee shows a by-value container
+    /// empty because the call row's heap lacks its buffer (see
+    /// [`unclaimed_buffers`]).
+    V4h,
+    /// Stale-PC scope at a loop header: the engine's innermost frame leads
+    /// with block-scoped locals (`for (int i = …)`'s `i`, not yet
+    /// initialised) that the old row lists later or not at all; the next
+    /// old row lists them in its leading block group. See
+    /// [`classify_memory`].
+    V3b,
+    /// Undefined-byte garbage in a partly defined word (see
+    /// [`garbage_members`]): the old pipeline prints different garbage on
+    /// every run.
+    V6,
     /// Post-return landing: on a row between a return and the next call
     /// (`for (…) root = insert(root, …)`), the old row shows the next
     /// call's state (its landing point was deleted by the same-line-return
@@ -1132,14 +1268,17 @@ pub enum MemClass {
 }
 
 impl MemClass {
-    pub const ALL: [MemClass; 7] = [
+    pub const ALL: [MemClass; 10] = [
         MemClass::S5,
         MemClass::S6,
         MemClass::V1,
         MemClass::V2,
         MemClass::V3,
+        MemClass::V3b,
         MemClass::V4,
+        MemClass::V4h,
         MemClass::V5,
+        MemClass::V6,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1151,6 +1290,9 @@ impl MemClass {
             MemClass::V3 => "V3",
             MemClass::V4 => "V4",
             MemClass::V5 => "V5",
+            MemClass::V3b => "V3b",
+            MemClass::V4h => "V4h",
+            MemClass::V6 => "V6",
         }
     }
 }
@@ -1308,6 +1450,68 @@ fn same(o: &Json, n: &Json) -> bool {
     matches!(compare_memory(o, n), MemVerdict::Same)
 }
 
+/// V4h's normalisation of the old post-S2 callee frame `x` against the
+/// engine's call-row callee `y`: every container cell of `x` whose
+/// counterpart in `y` (same position) is the same object (equal
+/// `containerKind`, `address` and `rawValue`, so the same buffer pointers)
+/// but empty (`length` 0, no children) takes `y`'s children, `length` and
+/// `displayValue`. A call row's callee is copied from a later point, but
+/// its heap is the call point's (`fix_call_frames`), which holds a
+/// by-value container's buffer only if the caller's frames reach it.
+/// Returns whether anything changed.
+fn unclaimed_buffers(x: &mut Json, y: &Json) -> bool {
+    let mut changed = false;
+    match (x, y) {
+        (Json::Arr(a), Json::Arr(b)) => {
+            for (p, q) in a.iter_mut().zip(b) {
+                changed |= unclaimed_buffers(p, q);
+            }
+        }
+        (x @ Json::Obj(_), Json::Obj(_)) => {
+            let kind = |j: &Json| j.get("kind").and_then(Json::as_str) == Some("container");
+            let empty = y.get("length").and_then(Json::as_f64) == Some(0.0)
+                && y.get("children")
+                    .and_then(Json::as_arr)
+                    .is_some_and(|c| c.is_empty());
+            let same_obj = kind(x)
+                && kind(y)
+                && x.get("containerKind") == y.get("containerKind")
+                && match (x.get("address"), y.get("address")) {
+                    (Some(p), Some(q)) => same(p, q),
+                    _ => false,
+                }
+                && match (x.get("rawValue"), y.get("rawValue")) {
+                    (Some(p), Some(q)) => same(p, q),
+                    _ => false,
+                };
+            let full = x
+                .get("length")
+                .and_then(Json::as_f64)
+                .is_some_and(|l| l > 0.0);
+            if same_obj && empty && full {
+                for k in ["children", "length", "displayValue"] {
+                    if let (Some(slot), Some(v)) = (x.get_mut(k), y.get(k)) {
+                        *slot = v.clone();
+                    }
+                }
+                return true;
+            }
+            if let Some(q) = y.get("cells") {
+                if let Some(p) = x.get_mut("cells") {
+                    changed |= unclaimed_buffers(p, q);
+                }
+            }
+            if let Some(q) = y.get("children") {
+                if let Some(p) = x.get_mut("children") {
+                    changed |= unclaimed_buffers(p, q);
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
 /// Classifies the memory difference of the aligned pair `(a, b)`, or `None`
 /// (a `DIFF`). Normalisations apply first, then one exclusive class:
 ///
@@ -1323,7 +1527,10 @@ fn same(o: &Json, n: &Json) -> bool {
 ///   copy `fix_call_frames` made), the engine's innermost frame equals the
 ///   innermost frame of the first old row after the S2 run (what the engine
 ///   copied: the callee once its parameters are stored), and without the
-///   innermost frame on both sides the memories are equal.
+///   innermost frame on both sides the memories are equal. **V4h**: the
+///   same, where that innermost-frame equality holds only after
+///   [`unclaimed_buffers`] (a by-value container of the callee is empty on
+///   the engine's call row because the call row's heap lacks its buffer).
 /// - **V2**: in some frame with the same cell names on both sides, a
 ///   top-level cell's old address differs from its new address, an old
 ///   neighbour row (`a - 1` or `a + 1`) shows the same frame's cell of that
@@ -1338,6 +1545,15 @@ fn same(o: &Json, n: &Json) -> bool {
 ///   `__return__`) of the adjacent old row of the same function (old
 ///   `a - 1` when the old row has the extras, old `a + 1` when the engine
 ///   does); and without the extra cells the memories are equal.
+/// - **V3b**: the engine's innermost cell list starts with names `X` (up to
+///   the old list's first name), every one `<UNINITIALIZED>`; without `X`
+///   both lists name the same cells in the same order (the old one may
+///   list `X` later, among the out-of-scope keys, or not at all); old row
+///   `a + 1` is the same function at the same depth and lists every name of
+///   `X` before the first of the rest (its pc reached the block); and
+///   without the cells named `X` in the innermost frame the memories are
+///   equal. This is V3's mechanism where the next line enters a nested
+///   block too, so V3's whole-set evidence cannot hold.
 /// - **V5**: rows `a`/`b` are `step_line`s right after a `return` and right
 ///   before a `call`, on both sides; old row `a`'s memory
 ///   equals old row `a + 1`'s without its callee frame (the next call's
@@ -1393,9 +1609,17 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
         let after = f.old.get(r).map(mem).and_then(|m| inner(&m));
         let engine = inner(&n);
         let depth = |m: &Json| arr(m, "frames").len();
+        let mut via_heap = false;
         let evidence = match (&after, &engine) {
             (Some(x), Some(y)) => {
-                f.old.get(r).is_some_and(|s| depth(&mem(s)) == depth(&n)) && same(x, y)
+                f.old.get(r).is_some_and(|s| depth(&mem(s)) == depth(&n))
+                    && (same(x, y) || {
+                        // V4h: the same, but a heap-backed container of the
+                        // callee is empty on the engine's call row.
+                        let mut x2 = x.clone();
+                        via_heap = unclaimed_buffers(&mut x2, y) && same(&x2, y);
+                        via_heap
+                    })
             }
             _ => false,
         };
@@ -1405,7 +1629,11 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
             strip_cells(&mut o2, |fi, _| fi == k);
             strip_cells(&mut n2, |fi, _| fi == k);
             if same(&o2, &n2) {
-                cls.push(MemClass::V4);
+                cls.push(if via_heap {
+                    MemClass::V4h
+                } else {
+                    MemClass::V4
+                });
                 return Some(cls);
             }
         }
@@ -1535,6 +1763,64 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
             });
             if same(&o2, &n2) {
                 cls.push(MemClass::V3);
+                return Some(cls);
+            }
+        }
+    }
+    // V3b
+    {
+        let k = arr(&o, "frames").len().saturating_sub(1);
+        let cells = |m: &Json| -> Vec<Json> {
+            arr(m, "frames")
+                .last()
+                .map(|f| arr(f, "cells").to_vec())
+                .unwrap_or_default()
+        };
+        let names = |c: &[Json]| -> Vec<String> {
+            c.iter().map(|x| str_of(x, "name").to_string()).collect()
+        };
+        let fname = |m: &Json| {
+            arr(m, "frames")
+                .last()
+                .map(|f| str_of(f, "name").to_string())
+        };
+        let (co, cn) = (cells(&o), cells(&n));
+        let (lo, ln) = (names(&co), names(&cn));
+        let p = lo
+            .first()
+            .and_then(|f| ln.iter().position(|x| x == f))
+            .unwrap_or(0);
+        let x: Vec<&String> = ln[..p].iter().collect();
+        let rest = |l: &[String]| -> Vec<String> {
+            l.iter().filter(|v| !x.contains(v)).cloned().collect()
+        };
+        let next = f.old.get(a + 1).map(mem);
+        let evidence = next.as_ref().is_some_and(|m| {
+            let ln2 = names(&cells(m));
+            let first_rest = ln[p..].first();
+            let lim = first_rest
+                .and_then(|r| ln2.iter().position(|v| v == r))
+                .unwrap_or(ln2.len());
+            arr(m, "frames").len() == k + 1
+                && fname(m) == fname(&o)
+                && x.iter().all(|v| ln2[..lim].contains(v))
+        });
+        if !x.is_empty()
+            && arr(&n, "frames").len() == k + 1
+            && fname(&n) == fname(&o)
+            && cn[..p]
+                .iter()
+                .all(|c| str_of(c, "displayValue") == "<UNINITIALIZED>")
+            && rest(&lo) == rest(&ln)
+            && !rest(&ln).is_empty()
+            && evidence
+        {
+            let (mut o2, mut n2) = (o.clone(), n.clone());
+            let drop = |fi: usize, c: &Json| fi == k && x.iter().any(|v| *v == str_of(c, "name"));
+            strip_cells(&mut o2, drop);
+            strip_cells(&mut n2, drop);
+            if same(&o2, &n2) {
+                cls.push(MemClass::V3b);
                 return Some(cls);
             }
         }
@@ -1696,11 +1982,19 @@ pub fn compare_goldens(old: &Json, new: &Json, steps_only: bool) -> CaseResult {
             let (Some(om), Some(nm)) = (os[a].get("memory"), ns[b].get("memory")) else {
                 continue;
             };
-            match compare_memory(om, nm) {
+            let (v, garb) = compare_memory_v6(om, nm);
+            let v6 = !garb.is_empty();
+            match v {
+                MemVerdict::Same if v6 => r.mem_classes.push((a, b, vec![MemClass::V6])),
                 MemVerdict::Same => {}
                 MemVerdict::Improvement(p) => r.improvements.push((a, p)),
                 MemVerdict::Diff(p) => match classify_memory(a, b, &facts) {
-                    Some(c) => r.mem_classes.push((a, b, c)),
+                    Some(mut c) => {
+                        if v6 {
+                            c.push(MemClass::V6);
+                        }
+                        r.mem_classes.push((a, b, c))
+                    }
                     None => r.mem_diffs.push((a, p)),
                 },
             }
@@ -2131,7 +2425,9 @@ pub fn selected(c: &Case, all: &[Case], opts: &Options) -> bool {
 }
 
 /// Runs the gate; returns whether it passed (no DIFF, no FAIL).
-pub fn run(repo: &Path, opts: &Options) -> Result<bool, String> {
+/// Runs the selected cases (in parallel) without printing or writing the
+/// report.
+pub fn run_outcomes(repo: &Path, opts: &Options) -> Result<Vec<Outcome>, String> {
     let cache = cache_dir()?;
     let all = discover(repo)?;
     let cases: Vec<Case> = all
@@ -2161,6 +2457,12 @@ pub fn run(repo: &Path, opts: &Options) -> Result<bool, String> {
         .into_iter()
         .flatten()
         .collect();
+    Ok(outcomes)
+}
+
+pub fn run(repo: &Path, opts: &Options) -> Result<bool, String> {
+    let cache = cache_dir()?;
+    let outcomes = run_outcomes(repo, opts)?;
     let report = report(&outcomes, opts);
     let path = cache.join("gate-report.md");
     std::fs::write(&path, &report).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -2386,9 +2688,12 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
             let _ = writeln!(s, "- old {:?} new {:?}: {}", n.old, n.new, n.what);
         }
         for (i, p) in r.mem_diffs.iter().take(40) {
+            // The engine row aligned with old row `i`.
+            let b = r.steps.pairs.iter().find(|x| x.0 == *i).map(|x| x.1);
             let _ = writeln!(
                 s,
-                "- memory step {i}: {}",
+                "- memory step {i} (new {}): {}",
+                b.map_or("-".to_string(), |b| b.to_string()),
                 p.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
             );
         }

@@ -23,4 +23,5 @@ done
 record dwarf_types "crates/engine/tests/data/dwarf_types.cpp"
 record fib "frontend/tests/fixtures/recursion/fib.cpp"
 record decode_core "crates/engine/tests/data/decode_core.cpp"
+record stl_contiguous "crates/engine/tests/data/stl_contiguous.cpp"
 ls -l "$here"

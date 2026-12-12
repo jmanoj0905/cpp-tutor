@@ -114,4 +114,5 @@ pub(crate) fn decode_block(cx: &mut DecodeCx, a: Allocation, target: TypeId) {
     cx.source = saved_source;
     super::aggregate::finish_array(cx, at, a.base, kids, None);
     cx.st.heap.push((a.base, at));
+    cx.st.heap_ix.insert(a.base, (at, target));
 }

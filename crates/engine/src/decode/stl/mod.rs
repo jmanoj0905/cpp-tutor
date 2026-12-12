@@ -1,0 +1,776 @@
+//! STL container decoders: `frontend/src/viz/stl/` over the decoded tree.
+//!
+//! Today's `resolveContainers` runs the TS registry bottom-up over every
+//! `struct` cell: the first decoder whose pattern matches the cell's `type`
+//! and whose `decode` does not return `null` turns the struct into a
+//! container; otherwise it stays a struct. [`StlDecoder`] does the same in
+//! one place: it decodes the value as the generic struct (the container
+//! keeps that cell's id, name, address, type and `rawValue`, as `...cell`
+//! does), then tries the matching kinds in [`ORDER`], the TS registry order.
+//! Children are decoded first, through the registry, so a member or element
+//! that is itself a container already is one, as bottom-up decoding has it.
+//!
+//! # Heap buffers
+//!
+//! A container's heap buffer was claimed and decoded while its struct was
+//! (the pointer member claims it, first claim wins), so it is a heap root
+//! in [`Scratch::heap_ix`](super::Scratch), keyed by base like
+//! `heapByAddress`. A decoder that inlines it marks it consumed, which
+//! hides it from the heap.
+//!
+//! Two quirks of today's order are kept:
+//! - `normalizeMemory` resolves the heap roots against the *raw* heap map
+//!   and only then re-points it at the decoded roots, so a container
+//!   inside a heap value (`adj[0]` of a `vector<vector<pair<…>>>`) inlines
+//!   its buffer undecoded: its pairs stay structs. [`elements_for`]
+//!   re-decodes such elements with the STL decoders off ([`decode_raw`])
+//!   when, and only when, they hold a decoded STL value.
+//! - the heap is the row's own: a call row's callee (decoded from the next
+//!   step, claiming nothing) finds its by-value copy's buffer only if this
+//!   step's frames reached it, so it can show `vector<int> · 0`, as today.
+//!
+//! # Logical ids
+//!
+//! `containerChild(parent, child, name, i)` gives a child the id
+//! `<parent id>-<idSegment(name, i)>` and rebases its descendants the same
+//! way ([`rebase`]), so a child is keyed by its logical position (`v-1`,
+//! `pr-second`), never by the heap buffer that holds it this step. Children
+//! taken from a hidden subtree (a consumed heap root, the raw struct, an
+//! adaptor's inner container) are rebased in place, without copying: only
+//! the container shows them. A buffer a second container inlines (stale
+//! pointers) and a member that is the container cell itself are deep
+//! copies, as the TS objects are.
+//!
+//! Tasks 10 and 11 add their kinds to [`StlKind`] and [`ORDER`].
+
+pub mod adaptor;
+pub mod contiguous;
+pub mod structlike;
+
+use super::aggregate::decode_struct;
+use super::{CellId, DecodeCx, Decoder, Registry};
+use crate::dwarf::{DwarfModel, Type, TypeId};
+use crate::model::{CellArena, CellRange, HeapKind, Kind, Str};
+
+/// One TS container decoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StlKind {
+    PriorityQueue,
+    Stack,
+    Queue,
+    Deque,
+    Array,
+    VectorBool,
+    Vector,
+    String,
+    Pair,
+    Tuple,
+    Bitset,
+}
+
+/// `viz/stl/registry.ts`'s order. Task 10 slots hash, tree, forward_list
+/// and list in after `Queue`; Task 11 the iterator and smart pointers
+/// after `String`.
+pub const ORDER: [StlKind; 11] = [
+    StlKind::PriorityQueue,
+    StlKind::Stack,
+    StlKind::Queue,
+    StlKind::Deque,
+    StlKind::Array,
+    StlKind::VectorBool,
+    StlKind::Vector,
+    StlKind::String,
+    StlKind::Pair,
+    StlKind::Tuple,
+    StlKind::Bitset,
+];
+
+fn bit(k: StlKind) -> u16 {
+    1 << (k as u16)
+}
+
+/// Registers the STL decoders (ahead of the generic struct decoder).
+pub fn register(r: &mut Registry) {
+    r.register(Box::new(StlDecoder));
+}
+
+/// The kinds whose `match` accepts the type string `t`.
+pub fn kinds_of(t: &str) -> u16 {
+    let mut m = 0;
+    if word_angle(t, "priority_queue", false) {
+        m |= bit(StlKind::PriorityQueue);
+    }
+    if word_angle(t, "stack", true) {
+        m |= bit(StlKind::Stack);
+    }
+    if word_angle(t, "queue", true) && !t.contains("priority_queue") {
+        m |= bit(StlKind::Queue);
+    }
+    if word_angle(t, "deque", true) {
+        m |= bit(StlKind::Deque);
+    }
+    if word_angle(t, "array", true) {
+        m |= bit(StlKind::Array);
+    }
+    let vb = is_vector_bool(t);
+    if vb {
+        m |= bit(StlKind::VectorBool);
+    }
+    if !vb && head_angle(t, "vector").is_some() {
+        m |= bit(StlKind::Vector);
+    }
+    if t.contains("basic_string") || has_word(t, "string") {
+        m |= bit(StlKind::String);
+    }
+    if head_angle(t, "pair").is_some() {
+        m |= bit(StlKind::Pair);
+    }
+    if word_angle(t, "tuple", true) {
+        m |= bit(StlKind::Tuple);
+    }
+    if word_angle(t, "bitset", true) {
+        m |= bit(StlKind::Bitset);
+    }
+    m
+}
+
+/// A type's parse, kept per type id for the model (see
+/// [`Scratch::stl`](super::Scratch)).
+pub struct TypeInfo {
+    pub mask: u16,
+    /// `prettyType(templateArg(type))`.
+    elem: Box<str>,
+    /// `templateArg(type)` (the adaptors show it unprettified).
+    raw_elem: Box<str>,
+    heap_kind: HeapKind,
+    /// `typeBits(type)`: a bitset's N, 0 when none.
+    bits: u32,
+    /// `topLevelTemplateArgs(type).length`: a tuple's declared arity.
+    arity: u32,
+    /// `elem` and `raw_elem` interned in the arena of that generation.
+    interned: Option<(u64, Str, Str)>,
+}
+
+/// [`TypeInfo`] with its strings interned for the current arena.
+#[derive(Clone, Copy)]
+pub struct Info {
+    pub mask: u16,
+    pub elem: Str,
+    pub raw_elem: Str,
+    pub heap_kind: HeapKind,
+    pub bits: u32,
+    pub arity: u32,
+}
+
+fn type_info(t: &str) -> TypeInfo {
+    let mask = kinds_of(t);
+    let raw = template_arg(t, 0);
+    TypeInfo {
+        mask,
+        elem: pretty_type(raw).into(),
+        raw_elem: raw.into(),
+        heap_kind: classify_heap(t),
+        bits: type_bits(t),
+        arity: top_level_template_args(t).len() as u32,
+        interned: None,
+    }
+}
+
+/// The cached [`Info`] of `ty` (parsed once per type per model).
+pub fn info(cx: &mut DecodeCx, ty: TypeId) -> Info {
+    let i = ty.0 as usize;
+    if i >= cx.st.stl.len() {
+        cx.st
+            .stl
+            .resize_with(cx.model.types().len().max(i + 1), || None);
+    }
+    if cx.st.stl[i].is_none() {
+        cx.st.stl[i] = Some(type_info(cx.model.type_name(ty)));
+    }
+    let g = cx.arena.generation();
+    let ti = cx.st.stl[i].as_mut().unwrap();
+    let (elem, raw_elem) = match ti.interned {
+        Some((gen, e, r)) if gen == g => (e, r),
+        _ => {
+            let e = cx.arena.intern(&ti.elem);
+            let r = cx.arena.intern(&ti.raw_elem);
+            ti.interned = Some((g, e, r));
+            (e, r)
+        }
+    };
+    Info {
+        mask: ti.mask,
+        elem,
+        raw_elem,
+        heap_kind: ti.heap_kind,
+        bits: ti.bits,
+        arity: ti.arity,
+    }
+}
+
+/// Every STL container: a struct whose shown type some kind matches.
+pub struct StlDecoder;
+
+impl Decoder for StlDecoder {
+    fn matches(&self, m: &DwarfModel, ty: TypeId) -> bool {
+        matches!(m.ty(m.strip_typedefs(ty)), Type::Struct { .. }) && kinds_of(m.type_name(ty)) != 0
+    }
+
+    fn decode(&self, cx: &mut DecodeCx, at: CellId, addr: u64, ty: TypeId, name: &str) {
+        decode_struct(cx, at, addr, ty, name);
+        if cx.st.raw_stl {
+            return;
+        }
+        let inf = info(cx, ty);
+        for k in ORDER {
+            if inf.mask & bit(k) == 0 {
+                continue;
+            }
+            let done = match k {
+                StlKind::PriorityQueue | StlKind::Stack | StlKind::Queue => {
+                    adaptor::decode(cx, at, k, &inf)
+                }
+                StlKind::Deque => contiguous::deque(cx, at, &inf),
+                StlKind::Array => contiguous::array(cx, at, &inf),
+                StlKind::VectorBool => contiguous::vector_bool(cx, at),
+                StlKind::Vector => contiguous::vector(cx, at, &inf),
+                StlKind::String => contiguous::string(cx, at),
+                StlKind::Pair => structlike::pair(cx, at),
+                StlKind::Tuple => structlike::tuple(cx, at, &inf),
+                StlKind::Bitset => structlike::bitset(cx, at, &inf),
+            };
+            if done {
+                return;
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ the tree --
+
+/// A cell's children (empty when it has none).
+pub fn kids(a: &CellArena, i: CellId) -> CellRange {
+    a.cell(i).children.unwrap_or_default()
+}
+
+/// `findMember`: the first cell named `name` in `i`'s subtree, `i` itself
+/// included, depth first.
+pub fn find_member(a: &CellArena, i: CellId, name: &str) -> Option<CellId> {
+    if a.get(a.cell(i).name) == name {
+        return Some(i);
+    }
+    let ch = kids(a, i);
+    (ch.start..ch.start + ch.len).find_map(|k| find_member(a, k, name))
+}
+
+/// `findPointer`: the target address of that member when it is a
+/// reference cell.
+pub fn find_pointer(a: &CellArena, i: CellId, name: &str) -> Option<u64> {
+    let m = find_member(a, i, name)?;
+    target_of(a, m)
+}
+
+/// A reference cell's numeric target.
+pub fn target_of(a: &CellArena, i: CellId) -> Option<u64> {
+    let c = a.cell(i);
+    match (c.kind, c.target_address) {
+        (Kind::Reference, Some(crate::model::Addr::Num(t))) => Some(t),
+        _ => None,
+    }
+}
+
+/// A cell's numeric address.
+pub fn addr_of(a: &CellArena, i: CellId) -> Option<u64> {
+    super::num_addr(a.cell(i))
+}
+
+/// `idSegment(name, index)`: `[12]` is `12`; otherwise runs of characters
+/// outside `[a-zA-Z0-9_-]` become `-` and leading/trailing `-` go; an empty
+/// result is the index (`item` without one).
+pub fn push_id_segment(out: &mut String, name: &str, index: Option<usize>) {
+    let b = name.as_bytes();
+    if let [b'[', mid @ .., b']'] = b {
+        if !mid.is_empty() && mid.iter().all(u8::is_ascii_digit) {
+            out.push_str(&name[1..name.len() - 1]);
+            return;
+        }
+    }
+    let start = out.len();
+    let ok = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
+    let mut run = false;
+    for &c in b {
+        if ok(c) {
+            if c != b'-' || out.len() > start {
+                out.push(c as char);
+            }
+            run = false;
+        } else if !run {
+            if out.len() > start {
+                out.push('-');
+            }
+            run = true;
+        }
+    }
+    while out.len() > start && out.ends_with('-') {
+        out.pop();
+    }
+    if out.len() == start {
+        match index {
+            Some(i) => super::push_u64(out, i as u64),
+            None => out.push_str("item"),
+        }
+    }
+}
+
+/// `<parent>-<idSegment(name, index)>` in the arena.
+pub fn child_id(cx: &mut DecodeCx, parent: Str, name: Str, index: usize) -> Str {
+    let mut tmp = std::mem::take(&mut cx.st.tmp);
+    tmp.clear();
+    tmp.push_str(cx.arena.get(name));
+    let mk = cx.arena.mark();
+    cx.arena.push_copy(parent);
+    cx.arena.push("-");
+    push_id_segment(cx.arena.text_mut(), &tmp, Some(index));
+    cx.st.tmp = tmp;
+    cx.arena.since(mk)
+}
+
+/// `rebaseCell(cell, id, name)` without copying: sets `i`'s id and
+/// rebases every descendant under it.
+pub fn rebase(cx: &mut DecodeCx, i: CellId, id: Str) {
+    cx.arena.cell_mut(i).id = id;
+    let ch = kids(cx.arena, i);
+    for j in 0..ch.len {
+        let k = ch.start + j;
+        let nm = cx.arena.cell(k).name;
+        let cid = child_id(cx, id, nm, j as usize);
+        rebase(cx, k, cid);
+    }
+}
+
+/// `containerChild(parent, child, name, index)` on cell `i` in place: the
+/// name (when given), then the id under `parent_id`, descendants rebased.
+pub fn adopt(cx: &mut DecodeCx, i: CellId, parent_id: Str, name: Option<Str>, index: usize) {
+    if let Some(n) = name {
+        cx.arena.cell_mut(i).name = n;
+    }
+    let nm = cx.arena.cell(i).name;
+    let id = child_id(cx, parent_id, nm, index);
+    rebase(cx, i, id);
+}
+
+/// Whether a cell in `r` or below is a decoded STL value (so the raw
+/// buffer would read differently).
+pub fn has_container(a: &CellArena, r: CellRange) -> bool {
+    (r.start..r.start + r.len).any(|k| {
+        let c = a.cell(k);
+        c.container_kind.is_some() || c.children.is_some_and(|ch| has_container(a, ch))
+    })
+}
+
+/// Today's heap pass decodes containers against the *raw* heap (the
+/// decoded roots replace them only afterwards), so a container inside a
+/// heap value inlines its buffer's elements undecoded. Fills `dst` with
+/// that raw view of `ty` at `addr`: the value as decoded with every STL
+/// decoder off. It claims nothing new (this step already claimed the same
+/// memory's blocks) and consumes nothing.
+pub fn decode_raw(cx: &mut DecodeCx, dst: CellId, addr: u64, ty: TypeId, name: &str) {
+    let was = std::mem::replace(&mut cx.st.raw_stl, true);
+    let src = std::mem::replace(&mut cx.source, crate::model::Source::Heap);
+    cx.decode(dst, addr, ty, name);
+    cx.source = src;
+    cx.st.raw_stl = was;
+}
+
+/// The cells a container shows for elements `r` of heap root `root`
+/// (base `base`): `r` itself, or, inside a heap value where the raw
+/// elements differ, a raw decode of them (see [`decode_raw`]).
+pub fn elements_for(cx: &mut DecodeCx, base: u64, r: CellRange) -> (CellRange, bool) {
+    if cx.source != crate::model::Source::Heap || !has_container(cx.arena, r) {
+        return (r, false);
+    }
+    let Some(&(root, t)) = cx.st.heap_ix.get(&base) else {
+        return (r, false);
+    };
+    let first = kids(cx.arena, root).start;
+    let es = cx.elem_size(t);
+    let out = cx.arena.alloc(r.len);
+    let mut ib = [0u8; 24];
+    for j in 0..r.len {
+        let i = (r.start - first + j) as u64;
+        let nm = super::index_name(i, &mut ib);
+        decode_raw(cx, out.start + j, base + i * es, t, nm);
+    }
+    (out, true)
+}
+
+/// [`adopt`] as `[index]` (the name set only when `rename`), building the
+/// id from the index directly: the hot path for element children.
+pub fn adopt_index(cx: &mut DecodeCx, i: CellId, parent_id: Str, index: usize, rename: bool) {
+    if rename {
+        let n = index_str(cx.arena, index);
+        cx.arena.cell_mut(i).name = n;
+    }
+    let mk = cx.arena.mark();
+    cx.arena.push_copy(parent_id);
+    cx.arena.push("-");
+    super::push_u64(cx.arena.text_mut(), index as u64);
+    let id = cx.arena.since(mk);
+    if kids(cx.arena, i).len == 0 {
+        cx.arena.cell_mut(i).id = id;
+    } else {
+        rebase(cx, i, id);
+    }
+}
+
+/// Copies cell `src` and its whole subtree into slot `dst`.
+pub fn deep_copy_into(a: &mut CellArena, dst: CellId, src: CellId) {
+    let c = *a.cell(src);
+    *a.cell_mut(dst) = c;
+    if let Some(ch) = c.children {
+        let r = a.alloc(ch.len);
+        for j in 0..ch.len {
+            deep_copy_into(a, r.start + j, ch.start + j);
+        }
+        a.cell_mut(dst).children = Some(r);
+    }
+}
+
+/// A fresh copy of the cells `r`, subtrees included.
+pub fn deep_copy_range(a: &mut CellArena, r: CellRange) -> CellRange {
+    let out = a.alloc(r.len);
+    for j in 0..r.len {
+        deep_copy_into(a, out.start + j, r.start + j);
+    }
+    out
+}
+
+/// `[i]`, in this step's text.
+pub fn index_str(a: &mut CellArena, i: usize) -> Str {
+    let mut b = [0u8; 24];
+    let s = super::index_name(i as u64, &mut b);
+    a.str(s)
+}
+
+/// Turns cell `at` into a container (`{...cell, kind: "container", ...}`).
+#[allow(clippy::too_many_arguments)]
+pub fn set_container(
+    cx: &mut DecodeCx,
+    at: CellId,
+    kind: &str,
+    children: CellRange,
+    length: Option<u32>,
+    elem: Option<Str>,
+    display: Str,
+) {
+    let ck = cx.arena.intern(kind);
+    let c = cx.arena.cell_mut(at);
+    c.kind = Kind::Container;
+    c.container_kind = Some(ck);
+    c.children = Some(children);
+    c.length = length;
+    c.element_type = elem;
+    c.display_value = display;
+}
+
+/// `<head><elem>> · <n>` (`vector<int> · 3`).
+pub fn sized_label(cx: &mut DecodeCx, head: &str, elem: Str, n: u64) -> Str {
+    let mk = cx.arena.mark();
+    cx.arena.push(head);
+    cx.arena.push("<");
+    cx.arena.push_copy(elem);
+    cx.arena.push("> \u{b7} ");
+    super::push_u64(cx.arena.text_mut(), n);
+    cx.arena.since(mk)
+}
+
+/// `parseInt(s, 10)`: leading whitespace, a sign, then digits (as a
+/// double); `None` for NaN.
+pub fn js_parse_int(s: &str) -> Option<f64> {
+    let t = s.trim_start();
+    let (neg, t) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let n = t.bytes().take_while(u8::is_ascii_digit).count();
+    if n == 0 {
+        return None;
+    }
+    let v: f64 = t[..n].parse().ok()?;
+    Some(if neg { -v } else { v })
+}
+
+// -------------------------------------------------------- type strings --
+
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn skip_ws(b: &[u8], mut j: usize) -> usize {
+    while j < b.len() && b[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    j
+}
+
+/// `/\bw\s*</` (or `/w\s*</` without the boundary).
+fn word_angle(t: &str, w: &str, boundary: bool) -> bool {
+    let b = t.as_bytes();
+    t.match_indices(w).any(|(i, _)| {
+        if boundary && i > 0 && is_word(b[i - 1]) {
+            return false;
+        }
+        let j = skip_ws(b, i + w.len());
+        b.get(j) == Some(&b'<')
+    })
+}
+
+/// `/\bw\b/`.
+fn has_word(t: &str, w: &str) -> bool {
+    let b = t.as_bytes();
+    t.match_indices(w).any(|(i, _)| {
+        let e = i + w.len();
+        (i == 0 || !is_word(b[i - 1])) && (e == b.len() || !is_word(b[e]))
+    })
+}
+
+/// `/^(?:std::)?w\s*</`: the index just past `<`.
+fn head_angle(t: &str, w: &str) -> Option<usize> {
+    let s = t.strip_prefix("std::").unwrap_or(t);
+    let off = t.len() - s.len();
+    if !s.starts_with(w) {
+        return None;
+    }
+    let b = t.as_bytes();
+    let j = skip_ws(b, off + w.len());
+    (b.get(j) == Some(&b'<')).then_some(j + 1)
+}
+
+/// `VECTOR_BOOL_RE`: `/^(?:std::)?vector\s*<\s*bool[\s,>]/`.
+fn is_vector_bool(t: &str) -> bool {
+    let Some(j) = head_angle(t, "vector") else {
+        return false;
+    };
+    let b = t.as_bytes();
+    let j = skip_ws(b, j);
+    t[j..].starts_with("bool")
+        && b.get(j + 4)
+            .is_some_and(|&c| c.is_ascii_whitespace() || c == b',' || c == b'>')
+}
+
+/// `templateArg(type, n)`: the n-th argument of the outermost `<…>`,
+/// split at depth-0 commas (counting `<>` only).
+pub fn template_arg(t: &str, n: usize) -> &str {
+    let open = t.find('<').map_or(0, |i| i + 1);
+    let close = match t.rfind('>') {
+        Some(c) => c,
+        // `slice(open, -1)`
+        None => t.len().saturating_sub(1),
+    };
+    if close < open {
+        return "";
+    }
+    let inner = &t[open..close];
+    let (mut depth, mut start, mut idx) = (0i32, 0usize, 0usize);
+    for (i, c) in inner.bytes().enumerate() {
+        match c {
+            b'<' => depth += 1,
+            b'>' => depth -= 1,
+            b',' if depth == 0 => {
+                if idx == n {
+                    return inner[start..i].trim();
+                }
+                idx += 1;
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if idx == n {
+        inner[start..].trim()
+    } else {
+        ""
+    }
+}
+
+/// `topLevelTemplateArgs(type)`: the outermost `<…>`'s arguments, split
+/// at commas outside `<> () {}`.
+pub fn top_level_template_args(t: &str) -> Vec<&str> {
+    let (Some(open), Some(close)) = (t.find('<'), t.rfind('>')) else {
+        return Vec::new();
+    };
+    if close <= open {
+        return Vec::new();
+    }
+    let inner = &t[open + 1..close];
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0i32, 0usize);
+    for (i, c) in inner.bytes().enumerate() {
+        match c {
+            b'<' | b'(' | b'{' => depth += 1,
+            b'>' | b')' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                out.push(inner[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+/// `classifyHeap`: `greater` → min, `less` or no comparator → max, else
+/// custom.
+fn classify_heap(t: &str) -> HeapKind {
+    let args = top_level_template_args(t);
+    match args.get(2) {
+        None => HeapKind::Max,
+        Some(&"") => HeapKind::Max,
+        Some(c) if has_word(c, "greater") => HeapKind::Min,
+        Some(c) if has_word(c, "less") => HeapKind::Max,
+        Some(_) => HeapKind::Custom,
+    }
+}
+
+/// `typeBits`: N of the first `bitset<N`, 0 when none.
+fn type_bits(t: &str) -> u32 {
+    let b = t.as_bytes();
+    for (i, _) in t.match_indices("bitset") {
+        let j = skip_ws(b, i + 6);
+        if b.get(j) != Some(&b'<') {
+            continue;
+        }
+        let j = skip_ws(b, j + 1);
+        let n = b[j..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if n == 0 {
+            continue;
+        }
+        return t[j..j + n].parse().unwrap_or(u32::MAX);
+    }
+    0
+}
+
+/// Matches `\s*<lit>` token by token from `j` (each literal's own spaces
+/// are not flexible); returns the end.
+fn tokens(b: &[u8], mut j: usize, toks: &[&str]) -> Option<usize> {
+    for t in toks {
+        j = skip_ws(b, j);
+        if !b[j..].starts_with(t.as_bytes()) {
+            return None;
+        }
+        j += t.len();
+    }
+    Some(j)
+}
+
+/// `prettyType`: every `std::__cxx11::basic_string<char, std::char_traits
+/// <char>, std::allocator<char> >` (either prefix optional) becomes
+/// `string`.
+pub fn pretty_type(t: &str) -> String {
+    const TOKS: [&str; 13] = [
+        "<",
+        "char",
+        ",",
+        "std::char_traits",
+        "<",
+        "char",
+        ">",
+        ",",
+        "std::allocator",
+        "<",
+        "char",
+        ">",
+        ">",
+    ];
+    let b = t.as_bytes();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0;
+    let mut copied = 0;
+    while i < b.len() {
+        let mut p = i;
+        if b[p..].starts_with(b"std::") {
+            p += 5;
+        }
+        if b[p..].starts_with(b"__cxx11::") {
+            p += 9;
+        }
+        if b[p..].starts_with(b"basic_string") {
+            if let Some(e) = tokens(b, p + 12, &TOKS) {
+                out.push_str(&t[copied..i]);
+                out.push_str("string");
+                i = e;
+                copied = e;
+                continue;
+            }
+        }
+        i += 1;
+        while i < b.len() && !t.is_char_boundary(i) {
+            i += 1;
+        }
+    }
+    out.push_str(&t[copied..]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patterns() {
+        let k = |t| kinds_of(t);
+        assert_eq!(k("vector<int, std::allocator<int> >"), bit(StlKind::Vector));
+        assert_eq!(
+            k("vector<bool, std::allocator<bool> >"),
+            bit(StlKind::VectorBool)
+        );
+        assert_eq!(k("_Vector_base<int, std::allocator<int> >"), 0);
+        assert_eq!(
+            k("stack<int, std::deque<int, std::allocator<int> > >"),
+            bit(StlKind::Stack) | bit(StlKind::Deque)
+        );
+        assert_eq!(
+            k("priority_queue<int, std::vector<int, std::allocator<int> >, std::less<int> >"),
+            bit(StlKind::PriorityQueue)
+        );
+        assert_eq!(k("string"), bit(StlKind::String));
+        assert_eq!(k("my_string"), 0);
+        assert_eq!(k("pair<int, int>"), bit(StlKind::Pair));
+        assert_eq!(k("_Deque_iterator<int, int&, int*>"), 0);
+        assert_eq!(k("bitset<8>"), bit(StlKind::Bitset));
+    }
+
+    #[test]
+    fn type_strings() {
+        let v = "vector<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::allocator<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > >";
+        assert_eq!(pretty_type(template_arg(v, 0)), "string");
+        // The regex consumes only the inner `>`s: the outer spacing stays.
+        assert_eq!(pretty_type(v), "vector<string, std::allocator<string > >");
+        assert_eq!(template_arg("array<int, 3>", 1), "3");
+        assert_eq!(
+            classify_heap("priority_queue<int, std::vector<int>, std::greater<int> >"),
+            HeapKind::Min
+        );
+        assert_eq!(
+            classify_heap("priority_queue<int, std::vector<int>, Cmp>"),
+            HeapKind::Custom
+        );
+        assert_eq!(type_bits("bitset<8ul>"), 8);
+        let mut s = String::new();
+        push_id_segment(&mut s, "<anon_field>#2", Some(0));
+        assert_eq!(s, "anon_field-2");
+        s.clear();
+        push_id_segment(&mut s, "[12]", None);
+        assert_eq!(s, "12");
+        s.clear();
+        push_id_segment(&mut s, "<>", Some(3));
+        assert_eq!(s, "3");
+        assert_eq!(js_parse_int(" 42abc"), Some(42.0));
+        assert_eq!(js_parse_int("<UNINITIALIZED>"), None);
+    }
+}
