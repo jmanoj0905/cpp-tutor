@@ -3,13 +3,12 @@
 //! returns `null` (the cell stays the raw struct, or the next kind tries).
 
 use super::{
-    addr_of, adopt_index, child_id, decode_raw, deep_copy_range, elements_for, find_member,
-    find_pointer, has_container, index_str, js_parse_int, kids, set_container, sized_label,
-    target_of, Info,
+    addr_of, adopt_index, buffer, decode_raw, deep_copy_range, elements_for, find_member,
+    find_pointer, has_container, index_id, index_str, js_parse_int, kids, member_target,
+    set_container, sized_label, target_of, Info,
 };
 use crate::decode::{push_json_str, CellId, DecodeCx};
 use crate::model::{CellRange, Kind, Raw};
-use smallvec::SmallVec;
 
 /// The heap root decoded for block base `base` this step.
 fn heap_root(cx: &DecodeCx, base: u64) -> Option<CellId> {
@@ -95,7 +94,7 @@ pub fn vector(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
         return false;
     }
     let start = find_pointer(cx.arena, at, "_M_start");
-    let buf = start.and_then(|s| heap_root(cx, s));
+    let buf = start.and_then(|s| buffer(cx, inf, "_M_start", s));
     let Some((s, buf)) = start.zip(buf) else {
         let dv = sized_label(cx, "vector", inf.elem, 0);
         set_container(
@@ -154,7 +153,7 @@ fn word_value(s: &str) -> Option<i128> {
     Some(if neg { -v } else { v })
 }
 
-pub fn vector_bool(cx: &mut DecodeCx, at: CellId) -> bool {
+pub fn vector_bool(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
     let a = &*cx.arena;
     let (Some(si), Some(fi)) = (
         find_member(a, at, "_M_start"),
@@ -200,7 +199,7 @@ pub fn vector_bool(cx: &mut DecodeCx, at: CellId) -> bool {
     if size == 0.0 {
         return empty(cx);
     }
-    let Some(buf) = heap_root(cx, s) else {
+    let Some(buf) = buffer(cx, inf, "_M_p", s) else {
         return false;
     };
     let words = kids(cx.arena, buf);
@@ -247,7 +246,7 @@ pub fn vector_bool(cx: &mut DecodeCx, at: CellId) -> bool {
         };
         let set = word.map(|v| (v >> (b % 64)) & 1 == 1);
         let name = index_str(cx.arena, i as usize);
-        let id = child_id(cx, pid, name, i as usize);
+        let id = index_id(cx, pid, i as usize);
         let c = cx.arena.cell_mut(r.start + i);
         *c = crate::model::Cell {
             id,
@@ -298,11 +297,25 @@ pub fn deque(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
         return false;
     };
     let map_addr = find_pointer(a, at, "_M_map");
-    let map_arr = map_addr.and_then(|m| heap_root(cx, m));
+    let map_arr = map_addr.and_then(|m| buffer(cx, inf, "_M_map", m));
+    // In a frame decoded from another step, chunks are claimed here too.
+    let chunk_t = if cx.collects_heap() {
+        None
+    } else {
+        member_target(cx.model, inf.ty, "_M_map")
+            .and_then(|t| crate::decode::pointer::target_of(cx.model, t))
+    };
+    let chunk = |cx: &mut DecodeCx, addr: u64| {
+        heap_root(cx, addr).or_else(|| chunk_t.and_then(|t| cx.heap_for_inline(addr, Some(t))))
+    };
     let empty = s_cur == f_cur && s_node == f_node;
 
-    let mut picked: SmallVec<[CellId; 32]> = SmallVec::new();
-    let mut copy: SmallVec<[bool; 32]> = SmallVec::new();
+    // Reused across values (`Scratch`): no per-deque allocation once warm.
+    let mut picked = std::mem::take(&mut cx.st.stl_ids);
+    let mut copy = std::mem::take(&mut cx.st.stl_flags);
+    let mut mid = std::mem::take(&mut cx.st.stl_slots);
+    picked.clear();
+    copy.clear();
     // Elements of chunk `c` with addresses in `[lo, hi)` (all when None).
     let mut take = |cx: &mut DecodeCx, c: CellId, range: Option<(u64, u64)>| {
         let fresh = addr_of(cx.arena, c).is_none_or(|b| cx.st.consumed.insert(b));
@@ -318,48 +331,57 @@ pub fn deque(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
             }
         }
     };
+    let mut missing = false;
     if s_node == f_node {
-        match heap_root(cx, s_first) {
-            None if !empty => return false,
+        match chunk(cx, s_first) {
+            None if !empty => missing = true,
             None => {}
             Some(c) => take(cx, c, Some((s_cur, f_cur))),
         }
     } else {
-        if let Some(c) = heap_root(cx, s_first) {
+        if let Some(c) = chunk(cx, s_first) {
             take(cx, c, Some((s_cur, s_last)));
         }
         // Middle chunks: the map slots strictly between the two nodes that
         // the map snapshot holds, in address order.
         if let Some(m) = map_arr {
             let slots = kids(cx.arena, m);
-            let mut mid: SmallVec<[(u64, CellId); 16]> = (slots.start..slots.start + slots.len)
-                .filter_map(|k| addr_of(cx.arena, k).map(|x| (x, k)))
-                .filter(|&(x, _)| x > s_node && x < f_node)
-                .collect();
+            mid.clear();
+            mid.extend(
+                (slots.start..slots.start + slots.len)
+                    .filter_map(|k| addr_of(cx.arena, k).map(|x| (x, k)))
+                    .filter(|&(x, _)| x > s_node && x < f_node),
+            );
             mid.sort_by_key(|&(x, _)| x);
-            for (x, _) in mid {
+            for &(x, _) in mid.iter() {
                 // `chunkForSlotAddr`: the first slot at that address.
                 let slot = (slots.start..slots.start + slots.len)
                     .find(|&k| addr_of(cx.arena, k) == Some(x));
-                let chunk = slot
+                let found = slot
                     .and_then(|k| target_of(cx.arena, k))
-                    .and_then(|t| heap_root(cx, t));
-                if let Some(c) = chunk {
+                    .and_then(|t| chunk(cx, t));
+                if let Some(c) = found {
                     take(cx, c, None);
                 }
             }
         }
-        if let Some(c) = heap_root(cx, f_first) {
+        if let Some(c) = chunk(cx, f_first) {
             take(cx, c, Some((f_first, f_cur)));
         }
     }
-    if let Some(m) = map_addr {
-        cx.st.consumed.insert(m);
+    if !missing {
+        if let Some(m) = map_addr {
+            cx.st.consumed.insert(m);
+        }
     }
-    if picked.is_empty() && !empty {
+    let r =
+        (!missing && (!picked.is_empty() || empty)).then(|| adopt_cells(cx, at, &picked, &copy));
+    cx.st.stl_ids = picked;
+    cx.st.stl_flags = copy;
+    cx.st.stl_slots = mid;
+    let Some(r) = r else {
         return false;
-    }
-    let r = adopt_cells(cx, at, &picked, &copy);
+    };
     let dv = sized_label(cx, "deque", inf.elem, r.len as u64);
     set_container(cx, at, "deque", r, Some(r.len), Some(inf.elem), dv);
     true
@@ -408,7 +430,7 @@ fn from_char_code(n: f64) -> char {
     char::from_u32(u).unwrap_or('\u{fffd}')
 }
 
-pub fn string(cx: &mut DecodeCx, at: CellId) -> bool {
+pub fn string(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
     let Some(pm) = find_member(cx.arena, at, "_M_p") else {
         return false;
     };
@@ -429,10 +451,14 @@ pub fn string(cx: &mut DecodeCx, at: CellId) -> bool {
     // The heap buffer holding `_M_p` (it may start before it).
     let mut slice = CellRange::default();
     let mut buf_addr = None;
-    // `heapByAddress` of this row: a frame decoded from another step's
-    // memory claims nothing, so (as on today's call rows) its buffers may
-    // be missing.
-    if let Some(root) = cx.mem.allocation_at(p).and_then(|a| heap_root(cx, a.base)) {
+    // A frame decoded from another step claims its buffer here
+    // (`buffer`).
+    let root = cx
+        .mem
+        .allocation_at(p)
+        .and_then(|a| heap_root(cx, a.base))
+        .or_else(|| buffer(cx, inf, "_M_p", p));
+    if let Some(root) = root {
         let ch = kids(cx.arena, root);
         if let Some(k) = (ch.start..ch.start + ch.len).find(|&k| addr_of(cx.arena, k) == Some(p)) {
             slice = CellRange {
@@ -475,7 +501,8 @@ pub fn string(cx: &mut DecodeCx, at: CellId) -> bool {
         let dv = chars.sub(off, len);
         off += len;
         let name = index_str(cx.arena, i as usize);
-        let id = child_id(cx, pid, name, i as usize);
+        // Not `child_id`: `cx.st.tmp` holds `text` here.
+        let id = index_id(cx, pid, i as usize);
         *cx.arena.cell_mut(r.start + i) = crate::model::Cell {
             id,
             name,

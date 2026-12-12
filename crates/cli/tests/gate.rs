@@ -975,68 +975,6 @@ mod mem_classes {
         assert_eq!(classify(&old, &other, 1, 1, &[]), None);
     }
 
-    /// A vector cell `name` of frame `fid` holding `n` ints of block `h`
-    /// (its struct encoding names the buffer either way).
-    fn vec_cell(fid: &str, name: &str, addr: &str, h: &str, n: usize) -> String {
-        let kids: Vec<String> = (0..n)
-            .map(|i| {
-                format!(
-                    r#"{{"id":"stack-{fid}-{name}-{i}","name":"[{i}]","source":"heap","kind":"scalar","address":"{h}","type":"int","displayValue":"1","rawValue":["C_DATA","{h}","int",1]}}"#
-                )
-            })
-            .collect();
-        format!(
-            r#"{{"id":"stack-{fid}-{name}","name":"{name}","source":"stack","kind":"container","address":"{addr}","type":"vector<int>","displayValue":"vector<int> · {n}","rawValue":["C_STRUCT","{addr}","vector<int>",["_M_start",["C_DATA","{addr}","pointer","{h}"]]],"children":[{}],"length":{n},"containerKind":"vector","elementType":"int"}}"#,
-            kids.join(",")
-        )
-    }
-
-    /// V4h: V4 where the engine's call-row callee shows a by-value vector
-    /// empty (the call row's heap lacks the copy's buffer).
-    #[test]
-    fn v4h_callee_buffer_not_on_the_call_rows_heap() {
-        let f = "total_0x1FFF000A50_1";
-        let mk = |line, ev, cells: Vec<String>| {
-            step(
-                line,
-                ev,
-                &[("main", M, vec![]), ("total", f, cells)],
-                &[],
-                &[],
-            )
-        };
-        let full = || vec_cell(f, "xs", "0x1FFF000A60", "0x4E53080", 3);
-        let stale = || vec_cell(f, "xs", "0x1FFF000A40", "0x4E53000", 3);
-        let empty = || vec_cell(f, "xs", "0x1FFF000A60", "0x4E53080", 0);
-        let old = [
-            mk(5, "call", vec![stale()]),
-            mk(5, "step_line", vec![stale()]),
-            mk(6, "step_line", vec![full()]),
-        ];
-        let new = [
-            mk(5, "call", vec![empty()]),
-            mk(6, "step_line", vec![full()]),
-        ];
-        assert_eq!(
-            classify(&old, &new, 0, 0, &[(1, StepClass::S2)]),
-            Some(vec![MemClass::V4h])
-        );
-        // A different object (its buffer pointer null): a difference.
-        let other = || vec_cell(f, "xs", "0x1FFF000A60", "0x0", 0);
-        let new2 = [
-            mk(5, "call", vec![other()]),
-            mk(6, "step_line", vec![full()]),
-        ];
-        assert_eq!(classify(&old, &new2, 0, 0, &[(1, StepClass::S2)]), None);
-        // Not empty, just shorter: a difference.
-        let short = || vec_cell(f, "xs", "0x1FFF000A60", "0x4E53080", 2);
-        let new3 = [
-            mk(5, "call", vec![short()]),
-            mk(6, "step_line", vec![full()]),
-        ];
-        assert_eq!(classify(&old, &new3, 0, 0, &[(1, StepClass::S2)]), None);
-    }
-
     /// An SSO string's union: `_M_local_buf` (`h`, `i`, NUL, undefined…)
     /// and `_M_allocated_capacity` reading the same eight bytes.
     fn sso(cap: &str, b2: &str) -> Json {

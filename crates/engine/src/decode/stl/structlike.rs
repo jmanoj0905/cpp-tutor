@@ -2,7 +2,7 @@
 //! `bitset` (the smart pointers there are Task 11's).
 
 use super::{
-    adopt, child_id, deep_copy_into, find_member, index_str, js_parse_int, kids, set_container,
+    adopt, deep_copy_into, find_member, index_id, index_str, js_parse_int, kids, set_container,
     Info,
 };
 use crate::decode::{CellId, DecodeCx};
@@ -181,7 +181,7 @@ pub fn bitset(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
     for i in 0..bits.len() {
         let d = bits.sub(i, 1);
         let name = index_str(cx.arena, i as usize);
-        let id = child_id(cx, pid, name, i as usize);
+        let id = index_id(cx, pid, i as usize);
         *cx.arena.cell_mut(r.start + i) = Cell {
             id,
             name,

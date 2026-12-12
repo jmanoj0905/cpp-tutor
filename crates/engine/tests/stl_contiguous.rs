@@ -295,13 +295,19 @@ fn vector_bool_bits() {
 }
 
 #[test]
-fn a_call_rows_callee_sees_the_call_rows_heap() {
+fn a_call_rows_callee_claims_its_own_buffers() {
     let d = decode();
-    // The callee comes from the next step, but the heap is the call
-    // row's: the by-value copy's buffer is not on it yet, so `xs` is
-    // empty there, as today.
+    // The callee is decoded from the next step's memory, which claims
+    // nothing through pointers; its by-value copy's buffer is claimed and
+    // decoded from that memory for the container, and stays hidden.
+    // (Ruling: as the golden for dp/min-cost-stairs shows. A fresh trace of
+    // this program shows `· 0` on this call row; see task-9-report.md.)
     let call = d.at(line_of("int total(vector<int> xs) {"), "call");
-    assert_eq!(s(local(call, "xs"), "displayValue"), "vector<int> \u{b7} 0");
+    let xs = local(call, "xs");
+    assert_eq!(s(xs, "displayValue"), "vector<int> \u{b7} 3");
+    assert_eq!(dvs(xs), ["10", "20", "30"]);
+    let buf = s(&kids(xs)[0], "address");
+    assert!(arr(call, "heap").iter().all(|h| s(h, "address") != buf));
     let next = d.at(line_of("int s = 0;"), "step_line");
     assert_eq!(s(local(next, "xs"), "displayValue"), "vector<int> \u{b7} 3");
 }

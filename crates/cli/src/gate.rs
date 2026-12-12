@@ -4,7 +4,20 @@
 //! `tracer/equivalence/<name>.cpp`), the gate records the code (cached by
 //! [`crate::record`]), runs the engine, writes the result in the golden
 //! format of `frontend/tests/exportVisual.test.ts`, and compares it with the
-//! golden at `$HOME/.cache/cpp-tutor/goldens/<group>__<name>.json`:
+//! golden at `$HOME/.cache/cpp-tutor/goldens/<group>__<name>.json`.
+//!
+//! The goldens are exported by today's pipeline (from `frontend/`):
+//!
+//! ```text
+//! EXPORT_VISUAL_DIR=$HOME/.cache/cpp-tutor/goldens \
+//! EXTRAS_DIR=$HOME/.cache/cpp-tutor/extras \
+//! OVERRIDES_DIR=../tracer/equivalence/overrides \
+//!   npx vitest run tests/exportVisual.test.ts
+//! ```
+//!
+//! `tracer/equivalence/overrides/<group>__<name>.json[.gz]` replaces a
+//! fixture's trace with a fresh old-pipeline (GCC 13) trace where the
+//! committed fixture predates that toolchain (`recursion__subsets-vec`).
 //!
 //! 1. **Steps.** Exact first. Otherwise the two sequences are aligned with an
 //!    LCS over (line, event, function-name stack), and every row outside the
@@ -1245,10 +1258,6 @@ pub enum MemClass {
     /// S2 in memory: a `call` row's callee copied from the old S2 row
     /// (the callee's prologue, parameters not stored yet).
     V4,
-    /// V4 where the engine's call-row callee shows a by-value container
-    /// empty because the call row's heap lacks its buffer (see
-    /// [`unclaimed_buffers`]).
-    V4h,
     /// Stale-PC scope at a loop header: the engine's innermost frame leads
     /// with block-scoped locals (`for (int i = …)`'s `i`, not yet
     /// initialised) that the old row lists later or not at all; the next
@@ -1268,7 +1277,7 @@ pub enum MemClass {
 }
 
 impl MemClass {
-    pub const ALL: [MemClass; 10] = [
+    pub const ALL: [MemClass; 9] = [
         MemClass::S5,
         MemClass::S6,
         MemClass::V1,
@@ -1276,7 +1285,6 @@ impl MemClass {
         MemClass::V3,
         MemClass::V3b,
         MemClass::V4,
-        MemClass::V4h,
         MemClass::V5,
         MemClass::V6,
     ];
@@ -1291,7 +1299,6 @@ impl MemClass {
             MemClass::V4 => "V4",
             MemClass::V5 => "V5",
             MemClass::V3b => "V3b",
-            MemClass::V4h => "V4h",
             MemClass::V6 => "V6",
         }
     }
@@ -1450,68 +1457,6 @@ fn same(o: &Json, n: &Json) -> bool {
     matches!(compare_memory(o, n), MemVerdict::Same)
 }
 
-/// V4h's normalisation of the old post-S2 callee frame `x` against the
-/// engine's call-row callee `y`: every container cell of `x` whose
-/// counterpart in `y` (same position) is the same object (equal
-/// `containerKind`, `address` and `rawValue`, so the same buffer pointers)
-/// but empty (`length` 0, no children) takes `y`'s children, `length` and
-/// `displayValue`. A call row's callee is copied from a later point, but
-/// its heap is the call point's (`fix_call_frames`), which holds a
-/// by-value container's buffer only if the caller's frames reach it.
-/// Returns whether anything changed.
-fn unclaimed_buffers(x: &mut Json, y: &Json) -> bool {
-    let mut changed = false;
-    match (x, y) {
-        (Json::Arr(a), Json::Arr(b)) => {
-            for (p, q) in a.iter_mut().zip(b) {
-                changed |= unclaimed_buffers(p, q);
-            }
-        }
-        (x @ Json::Obj(_), Json::Obj(_)) => {
-            let kind = |j: &Json| j.get("kind").and_then(Json::as_str) == Some("container");
-            let empty = y.get("length").and_then(Json::as_f64) == Some(0.0)
-                && y.get("children")
-                    .and_then(Json::as_arr)
-                    .is_some_and(|c| c.is_empty());
-            let same_obj = kind(x)
-                && kind(y)
-                && x.get("containerKind") == y.get("containerKind")
-                && match (x.get("address"), y.get("address")) {
-                    (Some(p), Some(q)) => same(p, q),
-                    _ => false,
-                }
-                && match (x.get("rawValue"), y.get("rawValue")) {
-                    (Some(p), Some(q)) => same(p, q),
-                    _ => false,
-                };
-            let full = x
-                .get("length")
-                .and_then(Json::as_f64)
-                .is_some_and(|l| l > 0.0);
-            if same_obj && empty && full {
-                for k in ["children", "length", "displayValue"] {
-                    if let (Some(slot), Some(v)) = (x.get_mut(k), y.get(k)) {
-                        *slot = v.clone();
-                    }
-                }
-                return true;
-            }
-            if let Some(q) = y.get("cells") {
-                if let Some(p) = x.get_mut("cells") {
-                    changed |= unclaimed_buffers(p, q);
-                }
-            }
-            if let Some(q) = y.get("children") {
-                if let Some(p) = x.get_mut("children") {
-                    changed |= unclaimed_buffers(p, q);
-                }
-            }
-        }
-        _ => {}
-    }
-    changed
-}
-
 /// Classifies the memory difference of the aligned pair `(a, b)`, or `None`
 /// (a `DIFF`). Normalisations apply first, then one exclusive class:
 ///
@@ -1527,10 +1472,7 @@ fn unclaimed_buffers(x: &mut Json, y: &Json) -> bool {
 ///   copy `fix_call_frames` made), the engine's innermost frame equals the
 ///   innermost frame of the first old row after the S2 run (what the engine
 ///   copied: the callee once its parameters are stored), and without the
-///   innermost frame on both sides the memories are equal. **V4h**: the
-///   same, where that innermost-frame equality holds only after
-///   [`unclaimed_buffers`] (a by-value container of the callee is empty on
-///   the engine's call row because the call row's heap lacks its buffer).
+///   innermost frame on both sides the memories are equal.
 /// - **V2**: in some frame with the same cell names on both sides, a
 ///   top-level cell's old address differs from its new address, an old
 ///   neighbour row (`a - 1` or `a + 1`) shows the same frame's cell of that
@@ -1609,17 +1551,9 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
         let after = f.old.get(r).map(mem).and_then(|m| inner(&m));
         let engine = inner(&n);
         let depth = |m: &Json| arr(m, "frames").len();
-        let mut via_heap = false;
         let evidence = match (&after, &engine) {
             (Some(x), Some(y)) => {
-                f.old.get(r).is_some_and(|s| depth(&mem(s)) == depth(&n))
-                    && (same(x, y) || {
-                        // V4h: the same, but a heap-backed container of the
-                        // callee is empty on the engine's call row.
-                        let mut x2 = x.clone();
-                        via_heap = unclaimed_buffers(&mut x2, y) && same(&x2, y);
-                        via_heap
-                    })
+                f.old.get(r).is_some_and(|s| depth(&mem(s)) == depth(&n)) && same(x, y)
             }
             _ => false,
         };
@@ -1629,11 +1563,7 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
             strip_cells(&mut o2, |fi, _| fi == k);
             strip_cells(&mut n2, |fi, _| fi == k);
             if same(&o2, &n2) {
-                cls.push(if via_heap {
-                    MemClass::V4h
-                } else {
-                    MemClass::V4
-                });
+                cls.push(MemClass::V4);
                 return Some(cls);
             }
         }

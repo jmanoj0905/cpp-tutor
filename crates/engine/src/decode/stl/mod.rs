@@ -160,6 +160,8 @@ pub struct Info {
     pub heap_kind: HeapKind,
     pub bits: u32,
     pub arity: u32,
+    /// The container's declared type.
+    pub ty: TypeId,
 }
 
 fn type_info(t: &str) -> TypeInfo {
@@ -205,7 +207,40 @@ pub fn info(cx: &mut DecodeCx, ty: TypeId) -> Info {
         heap_kind: ti.heap_kind,
         bits: ti.bits,
         arity: ti.arity,
+        ty,
     }
+}
+
+/// The pointee type of the first member named `name` in `ty`'s layout
+/// (depth first through bases and members): the element type of a buffer
+/// a container must decode itself ([`DecodeCx::heap_for_inline`]). Only
+/// called in frames decoded from another step.
+pub fn member_target(m: &DwarfModel, ty: TypeId, name: &str) -> Option<TypeId> {
+    fn go(m: &DwarfModel, ty: TypeId, name: &str, depth: u32) -> Option<TypeId> {
+        if depth > 16 {
+            return None;
+        }
+        for f in m.fields_of(m.strip_typedefs(ty)) {
+            if m.name(f.name) == name {
+                return super::pointer::target_of(m, f.ty);
+            }
+            if let Some(t) = go(m, f.ty, name, depth + 1) {
+                return Some(t);
+            }
+        }
+        None
+    }
+    go(m, ty, name, 0)
+}
+
+/// [`DecodeCx::heap_for_inline`] for member `name`'s buffer at `addr`.
+pub fn buffer(cx: &mut DecodeCx, inf: &Info, name: &str, addr: u64) -> Option<CellId> {
+    let t = if cx.collects_heap() {
+        None
+    } else {
+        member_target(cx.model, inf.ty, name)
+    };
+    cx.heap_for_inline(addr, t)
 }
 
 /// Every STL container: a struct whose shown type some kind matches.
@@ -232,9 +267,9 @@ impl Decoder for StlDecoder {
                 }
                 StlKind::Deque => contiguous::deque(cx, at, &inf),
                 StlKind::Array => contiguous::array(cx, at, &inf),
-                StlKind::VectorBool => contiguous::vector_bool(cx, at),
+                StlKind::VectorBool => contiguous::vector_bool(cx, at, &inf),
                 StlKind::Vector => contiguous::vector(cx, at, &inf),
-                StlKind::String => contiguous::string(cx, at),
+                StlKind::String => contiguous::string(cx, at, &inf),
                 StlKind::Pair => structlike::pair(cx, at),
                 StlKind::Tuple => structlike::tuple(cx, at, &inf),
                 StlKind::Bitset => structlike::bitset(cx, at, &inf),
@@ -335,6 +370,15 @@ pub fn child_id(cx: &mut DecodeCx, parent: Str, name: Str, index: usize) -> Str 
     cx.arena.since(mk)
 }
 
+/// `<parent>-<index>`: the id of child `[index]`, built without a buffer.
+pub fn index_id(cx: &mut DecodeCx, parent: Str, index: usize) -> Str {
+    let mk = cx.arena.mark();
+    cx.arena.push_copy(parent);
+    cx.arena.push("-");
+    super::push_u64(cx.arena.text_mut(), index as u64);
+    cx.arena.since(mk)
+}
+
 /// `rebaseCell(cell, id, name)` without copying: sets `i`'s id and
 /// rebases every descendant under it.
 pub fn rebase(cx: &mut DecodeCx, i: CellId, id: Str) {
@@ -411,11 +455,7 @@ pub fn adopt_index(cx: &mut DecodeCx, i: CellId, parent_id: Str, index: usize, r
         let n = index_str(cx.arena, index);
         cx.arena.cell_mut(i).name = n;
     }
-    let mk = cx.arena.mark();
-    cx.arena.push_copy(parent_id);
-    cx.arena.push("-");
-    super::push_u64(cx.arena.text_mut(), index as u64);
-    let id = cx.arena.since(mk);
+    let id = index_id(cx, parent_id, index);
     if kids(cx.arena, i).len == 0 {
         cx.arena.cell_mut(i).id = id;
     } else {

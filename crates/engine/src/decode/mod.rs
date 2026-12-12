@@ -144,6 +144,11 @@ pub struct Scratch {
     pub(crate) stl: Vec<Option<stl::TypeInfo>>,
     /// A reused buffer for container decoders (names, ids).
     pub(crate) tmp: String,
+    /// Reused by the deque decoder: picked elements, their copy flags and
+    /// the middle map slots.
+    pub(crate) stl_ids: Vec<CellId>,
+    pub(crate) stl_flags: Vec<bool>,
+    pub(crate) stl_slots: Vec<(u64, CellId)>,
     /// Per type: its shown name and that name as a JSON string, interned in
     /// the arena of generation `names_gen`.
     type_names: Vec<Option<(Str, Str)>>,
@@ -328,6 +333,32 @@ impl<'a, 't> DecodeCx<'a, 't> {
         self.st.heap_depth += 1;
         pointer::decode_block(self, a, target);
         self.st.heap_depth -= 1;
+    }
+
+    /// The heap root for the block based at `addr`, which a container
+    /// inlines: the one claimed this step, or, in a frame decoded from
+    /// another step's memory (`frame_source`; it claims nothing through
+    /// pointers), that block claimed now and decoded from that memory as
+    /// `target`s. The container consumes it, so it never shows as a root.
+    pub fn heap_for_inline(&mut self, addr: u64, target: Option<TypeId>) -> Option<CellId> {
+        if let Some(&(r, _)) = self.st.heap_ix.get(&addr) {
+            return Some(r);
+        }
+        let target = target?;
+        if self.collect_heap {
+            return None;
+        }
+        let a = self.mem.allocation_at(addr)?;
+        if !a.live || a.base != addr || !self.st.claimed.insert(a.base) {
+            return None;
+        }
+        pointer::decode_block(self, a, target);
+        self.st.heap_ix.get(&a.base).map(|h| h.0)
+    }
+
+    /// Whether pointers claim heap blocks here (see [`Self::heap_for_inline`]).
+    pub fn collects_heap(&self) -> bool {
+        self.collect_heap
     }
 
     /// Runs the deferred heap blocks (see [`MAX_HEAP_DEPTH`]).
