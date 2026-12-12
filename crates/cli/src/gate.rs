@@ -2725,6 +2725,11 @@ pub fn run(repo: &Path, opts: &Options) -> Result<bool, String> {
     let report = report(&outcomes, opts);
     let path = cache.join("gate-report.md");
     std::fs::write(&path, &report).map_err(|e| format!("{}: {e}", path.display()))?;
+    if opts.groups.is_empty() && opts.only.is_empty() && !opts.steps_only {
+        let counts = cache.join("gate-counts.txt");
+        std::fs::write(&counts, count_table(&outcomes))
+            .map_err(|e| format!("{}: {e}", counts.display()))?;
+    }
     for o in &outcomes {
         let r = &o.result;
         let mut line = format!("{:<28} {}", r.label(), o.case.key());
@@ -2751,6 +2756,47 @@ pub fn run(repo: &Path, opts: &Options) -> Result<bool, String> {
     println!("{s}");
     println!("report: {}", path.display());
     Ok(outcomes.iter().all(|o| o.result.verdict < Verdict::Diff))
+}
+
+/// The per-case class-count table that `crates/cli/tests/data/gate-counts.txt`
+/// pins (see `crates/cli/tests/improvements.rs`): one line per case, sorted,
+/// with the verdict label, the row counts, every step class's row count and
+/// every memory class's pair count. A full `cpp-tutor gate` run also writes
+/// it to `$HOME/.cache/cpp-tutor/gate-counts.txt`.
+pub fn count_table(outcomes: &[Outcome]) -> String {
+    let mut lines: Vec<String> = outcomes
+        .iter()
+        .map(|o| {
+            let r = &o.result;
+            let steps: Vec<String> = r
+                .steps
+                .class_counts()
+                .iter()
+                .map(|(k, n)| format!("{}={n}", k.name()))
+                .collect();
+            let mem: Vec<String> = r
+                .mem_class_counts()
+                .iter()
+                .map(|(k, n)| format!("{}={n}", k.name()))
+                .collect();
+            format!(
+                "{} {} old={} new={} steps[{}] mem[{}] unclassified={} mem_diffs={} improvements={}",
+                o.case.key(),
+                r.label(),
+                r.old_len,
+                r.new_len,
+                steps.join(","),
+                mem.join(","),
+                r.steps.unclassified().count(),
+                r.mem_diffs.len(),
+                r.improvements.len() + r.steps.improvements.len(),
+            )
+        })
+        .collect();
+    lines.sort();
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 fn totals(outcomes: &[Outcome]) -> (BTreeMap<Verdict, usize>, BTreeMap<StepClass, usize>, usize) {

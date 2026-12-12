@@ -12,7 +12,7 @@
 //!
 //!   CPP_TUTOR_GATE=1 cargo test -p cpp-tutor-cli --test improvements -- --ignored
 
-use cpp_tutor_cli::gate::{run_outcomes, Options, Verdict};
+use cpp_tutor_cli::gate::{count_table, run_outcomes, Options, Verdict};
 use std::path::PathBuf;
 
 /// Every IMPROVEMENT row in each scope below: `<case> memory <old row>`
@@ -132,3 +132,44 @@ fn full_gate_improvements_are_exactly_the_pinned_set() {
     );
 }
 
+/// The full gate's per-case class counts, pinned: any drift (a class that
+/// starts or stops firing, a row count that moves, a new case) fails until
+/// `tests/data/gate-counts.txt` is updated on purpose. A full
+/// `cpp-tutor gate` writes the current table to
+/// `$HOME/.cache/cpp-tutor/gate-counts.txt`; diff it against the pinned one.
+#[test]
+#[ignore = "needs CPP_TUTOR_GATE=1, the recorder images and the goldens"]
+fn full_gate_class_counts_are_pinned() {
+    require_gate();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let opts = Options {
+        groups: Vec::new(),
+        only: Vec::new(),
+        steps_only: false,
+        dump: false,
+        jobs: 4,
+    };
+    let got = count_table(&run_outcomes(&repo, &opts).expect("gate"));
+    let pinned_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/gate-counts.txt");
+    let pinned = std::fs::read_to_string(&pinned_path).expect("pinned gate counts");
+    if got != pinned {
+        let actual = std::env::temp_dir().join("gate-counts.actual.txt");
+        let _ = std::fs::write(&actual, &got);
+        let changed: Vec<String> = got
+            .lines()
+            .filter(|l| !pinned.lines().any(|p| p == *l))
+            .map(|l| format!("+ {l}"))
+            .chain(
+                pinned
+                    .lines()
+                    .filter(|p| !got.lines().any(|l| l == *p))
+                    .map(|l| format!("- {l}")),
+            )
+            .collect();
+        panic!(
+            "gate class counts drifted (actual table in {}): explain, then re-pin\n{}",
+            actual.display(),
+            changed.join("\n")
+        );
+    }
+}
