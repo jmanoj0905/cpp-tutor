@@ -876,8 +876,19 @@ impl<'d, 'a> Builder<'d, 'a> {
             match c.tag() {
                 gimli::DW_TAG_formal_parameter | gimli::DW_TAG_variable => {
                     let is_param = c.tag() == gimli::DW_TAG_formal_parameter;
-                    if let Some(v) = self.var(unit, c, is_param)? {
-                        vars.push(v);
+                    if let Some(mut v) = self.var(unit, c, is_param)? {
+                        // Valgrind's `parse_var_DIE` puts a `DW_AT_external`
+                        // variable at the global scope (level 0) however
+                        // deeply it is nested: a block-scope `static` of an
+                        // inline function or template (vague linkage, such as
+                        // libstdc++'s `_Sp_make_shared_tag::_S_ti()::__tag`)
+                        // is one of the old printer's globals, never a local.
+                        if !is_param && self.flag(unit, c, gimli::DW_AT_external)? {
+                            v.is_static = false;
+                            self.m.globals.push(v);
+                        } else {
+                            vars.push(v);
+                        }
                     }
                 }
                 gimli::DW_TAG_lexical_block => {

@@ -14,7 +14,9 @@
 //!    `unresolved: false`, or `unresolved: true` when nothing visible has its
 //!    target address (a freed block, a string literal, garbage). A miss
 //!    keeps the first pass's `targetId`, so a pointer to a freed block's
-//!    base still names that hidden block, and still has a link, as today;
+//!    base still names that hidden block, and still has a link, as today.
+//!    A pointer-like cell (an iterator or smart pointer) has no first-pass
+//!    `targetId`: today's decoder makes it after the first pass;
 //! 4. `nameStructuredBindings` per frame;
 //! 5. the links, from every resolved reference cell, pre-order.
 
@@ -116,7 +118,12 @@ fn first_pass_misses(
         let map = &st.addr_map;
         preorder(a, r, &mut st.walk, |a, i| {
             let c = a.cell(i);
-            if c.kind != Kind::Reference || c.unresolved != Some(true) {
+            // A pointer-like (iterator, smart pointer: a reference with a
+            // `containerKind`) is a new cell a container decoder made after
+            // today's first pass ran on its struct, so it has no first-pass
+            // `targetId` (that went to its `_M_ptr` member, now dropped).
+            if c.kind != Kind::Reference || c.unresolved != Some(true) || c.container_kind.is_some()
+            {
                 return;
             }
             if let Some(Addr::Num(t)) = c.target_address {

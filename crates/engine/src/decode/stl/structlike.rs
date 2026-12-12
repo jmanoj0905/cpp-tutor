@@ -1,5 +1,5 @@
 //! The value containers of `viz/stl/structLike.ts`: `pair`, `tuple` and
-//! `bitset` (the smart pointers there are Task 11's).
+//! `bitset` (its smart pointers are in [`super::pointerlike`]).
 
 use super::{
     adopt, deep_copy_into, find_member, index_id, index_str, js_parse_int, kids, set_container,

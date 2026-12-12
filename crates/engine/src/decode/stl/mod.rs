@@ -41,13 +41,13 @@
 //! pointers) and a member that is the container cell itself are deep
 //! copies, as the TS objects are.
 //!
-//! Task 11 adds its kinds to [`StlKind`] and [`ORDER`].
 
 pub mod adaptor;
 pub mod contiguous;
 pub mod hash;
 pub mod list;
 pub mod node;
+pub mod pointerlike;
 pub mod structlike;
 pub mod tree;
 
@@ -71,14 +71,17 @@ pub enum StlKind {
     VectorBool,
     Vector,
     String,
+    Iterator,
+    SharedPtr,
+    UniquePtr,
+    WeakPtr,
     Pair,
     Tuple,
     Bitset,
 }
 
-/// `viz/stl/registry.ts`'s order. Task 11 slots the iterator and smart
-/// pointers in after `String`.
-pub const ORDER: [StlKind; 15] = [
+/// `viz/stl/registry.ts`'s order.
+pub const ORDER: [StlKind; 19] = [
     StlKind::PriorityQueue,
     StlKind::Stack,
     StlKind::Queue,
@@ -91,6 +94,10 @@ pub const ORDER: [StlKind; 15] = [
     StlKind::VectorBool,
     StlKind::Vector,
     StlKind::String,
+    StlKind::Iterator,
+    StlKind::SharedPtr,
+    StlKind::UniquePtr,
+    StlKind::WeakPtr,
     StlKind::Pair,
     StlKind::Tuple,
     StlKind::Bitset,
@@ -146,6 +153,21 @@ pub fn kinds_of(t: &str) -> u32 {
     }
     if t.contains("basic_string") || has_word(t, "string") {
         m |= bit(StlKind::String);
+    }
+    // `/__normal_iterator\s*</ || /_Deque_iterator\s*</`
+    if word_angle(t, "__normal_iterator", false) || word_angle(t, "_Deque_iterator", false) {
+        m |= bit(StlKind::Iterator);
+    }
+    // `/^(?:std::)?shared_ptr\s*</` and the like (anchored, so the
+    // `__shared_ptr<T, _Lp>` base does not match).
+    if head_angle(t, "shared_ptr").is_some() {
+        m |= bit(StlKind::SharedPtr);
+    }
+    if head_angle(t, "unique_ptr").is_some() {
+        m |= bit(StlKind::UniquePtr);
+    }
+    if head_angle(t, "weak_ptr").is_some() {
+        m |= bit(StlKind::WeakPtr);
     }
     if head_angle(t, "pair").is_some() {
         m |= bit(StlKind::Pair);
@@ -370,6 +392,9 @@ impl Decoder for StlDecoder {
                 StlKind::VectorBool => contiguous::vector_bool(cx, at, &inf),
                 StlKind::Vector => contiguous::vector(cx, at, &inf),
                 StlKind::String => contiguous::string(cx, at, &inf),
+                StlKind::Iterator | StlKind::SharedPtr | StlKind::UniquePtr | StlKind::WeakPtr => {
+                    pointerlike::decode(cx, at, k)
+                }
                 StlKind::Pair => structlike::pair(cx, at),
                 StlKind::Tuple => structlike::tuple(cx, at, &inf),
                 StlKind::Bitset => structlike::bitset(cx, at, &inf),
@@ -882,7 +907,23 @@ mod tests {
         assert_eq!(k("string"), bit(StlKind::String));
         assert_eq!(k("my_string"), 0);
         assert_eq!(k("pair<int, int>"), bit(StlKind::Pair));
-        assert_eq!(k("_Deque_iterator<int, int&, int*>"), 0);
+        assert_eq!(
+            k("_Deque_iterator<int, int&, int*>"),
+            bit(StlKind::Iterator)
+        );
+        assert_eq!(
+            k("__gnu_cxx::__normal_iterator<int*, std::vector<int, std::allocator<int> > >"),
+            bit(StlKind::Iterator)
+        );
+        assert_eq!(k("shared_ptr<int>"), bit(StlKind::SharedPtr));
+        assert_eq!(
+            k("std::unique_ptr<int, std::default_delete<int> >"),
+            bit(StlKind::UniquePtr)
+        );
+        assert_eq!(k("weak_ptr<int>"), bit(StlKind::WeakPtr));
+        // Anchored: the base classes do not match.
+        assert_eq!(k("__shared_ptr<int, (__gnu_cxx::_Lock_policy)2>"), 0);
+        assert_eq!(k("__weak_ptr<int, (__gnu_cxx::_Lock_policy)2>"), 0);
         assert_eq!(k("bitset<8>"), bit(StlKind::Bitset));
     }
 

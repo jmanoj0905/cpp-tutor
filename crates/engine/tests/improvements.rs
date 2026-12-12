@@ -11,7 +11,7 @@
 //!
 //!   CPP_TUTOR_GATE=1 cargo test -p engine --test improvements
 
-use cpp_tutor_cli::gate::{run_outcomes, Options};
+use cpp_tutor_cli::gate::{run_outcomes, Options, Verdict};
 use std::path::PathBuf;
 
 /// Every IMPROVEMENT row in each scope below: `<case> memory <old row>`
@@ -42,6 +42,14 @@ fn improvements(groups: &[&str], only: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     for o in run_outcomes(&repo, &opts).expect("gate") {
         let key = o.case.key();
+        // A FAIL or DIFF case has no improvements to list, so it would pass
+        // an empty pin list vacuously.
+        assert!(
+            !matches!(o.result.verdict, Verdict::Fail | Verdict::Diff),
+            "{key}: {:?} {}",
+            o.result.verdict,
+            o.result.note
+        );
         for (a, _) in &o.result.improvements {
             out.push(format!("{key} memory {a}"));
         }
@@ -94,6 +102,35 @@ fn task_10_scope_improvements_are_pinned() {
     got.sort();
     assert_eq!(
         got, PINNED_T10,
+        "IMPROVEMENT rows changed: pin or explain them"
+    );
+}
+
+/// Every IMPROVEMENT in the full gate (every fixture and every extra,
+/// `spin` and `long_run` included). Task 11's own scope (iterator,
+/// smartptr, sharedptr) has none, so the full list is Task 10's one row:
+/// any new IMPROVEMENT anywhere fails here until it is pinned.
+const PINNED_FULL: &[&str] = PINNED_T10;
+
+#[test]
+fn task_11_scope_has_no_improvements() {
+    if !enabled() {
+        eprintln!("skipped: set CPP_TUTOR_GATE=1");
+        return;
+    }
+    let got = improvements(&["stl"], &["iterator", "smartptr", "sharedptr"]);
+    assert_eq!(got, PINNED, "IMPROVEMENT rows changed: pin or explain them");
+}
+
+#[test]
+fn full_gate_improvements_are_exactly_the_pinned_set() {
+    if !enabled() {
+        eprintln!("skipped: set CPP_TUTOR_GATE=1");
+        return;
+    }
+    let got = improvements(&[], &[]);
+    assert_eq!(
+        got, PINNED_FULL,
         "IMPROVEMENT rows changed: pin or explain them"
     );
 }
