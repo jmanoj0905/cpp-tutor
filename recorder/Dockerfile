@@ -44,6 +44,13 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #          fd 1 and 2 from a syscall wrapper, MAX_STEPS, and END with the
 #          exit status (128 + signal for a fatal signal, via a small core
 #          accessor, since the tool's fini always gets 0).
+#        - Dying stack: before an epilogue pops a frame (Memcheck makes
+#          it unaddressable), the validity of its still-addressable bytes
+#          is saved per line; a line logged later in the same step
+#          window gives its now-unaddressable bytes that saved validity,
+#          so a return step shows the frame as it was just before the
+#          pop. The save is cleared at each STEP (FORMAT.md, "Replay
+#          semantics").
 #        - Header: the main executable's runtime load base (its offset-0
 #          client mapping; 0 for a non-PIE), so the engine can relocate
 #          DWARF addresses without guessing.

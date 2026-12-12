@@ -28,7 +28,7 @@ valid up to its last complete record.
 | version    | u16 LE   | `1`                                          |
 | arch       | u8       | `1` = amd64, `2` = arm64                     |
 | line size  | u8       | `64` (bytes per dirty line)                  |
-| load base  | varint   | runtime base of the main executable's mapping: the load bias of a PIE (`ET_DYN`, linked at 0), `0` for a non-PIE; also `0` if the recorder could not find the mapping |
+| load base  | varint   | runtime base of the main executable's mapping (see "Load base" below) |
 | exe path   | string   | path of the traced executable (varint len + UTF-8) |
 
 A reader must reject a wrong magic (`BadMagic`), a version it does not know,
@@ -91,7 +91,9 @@ No fields. Marks that the step limit was reached.
 
 ### `END` (tag 7)
 
-`exit_code` (zigzag varint).
+`exit_code` (zigzag varint): the program's exit status, or `128 + signal`
+for a fatal signal. Written once, last. A run that hit `MAX_STEPS` or was
+killed by the watchdog has no `END`.
 
 ## Field ranges
 
@@ -108,3 +110,71 @@ earlier record is delivered intact. An unknown tag is treated the same way,
 since nothing after it can be framed. Reaching end of file exactly on a record
 boundary is a clean end (`truncated() == false`), whether or not `END` was
 seen.
+
+## Replay semantics
+
+The log records facts, not a memory image. A reader rebuilds the program's
+memory (bytes plus Memcheck validity) at step `i` by replaying, in log
+order, everything up to and including STEP `i`:
+
+- **Seed.** Memory starts as the executable's loaded sections (initialised
+  globals, `.rodata`) moved by the load bias. Bytes that are never stored to
+  are never in the log. Relocations written by `ld.so` are stores, so they
+  are in the first STEP.
+- **Events before lines.** The ALLOC/FREE events between STEP `i - 1` and
+  STEP `i` apply first, then STEP `i`'s dirty lines. A line holds the state
+  at its step, after every event before it.
+- **ALLOC** marks `[addr, addr + size)` *undefined* (validity `0x00`) and
+  records the block. A fresh malloc/new block's bytes do not change, only
+  their validity, so the recorder does not dirty them: the event alone says
+  so.
+- **FREE** marks the block *unaddressable*; it is no longer a live block.
+- **realloc** is a FREE of the old block followed by an ALLOC of kind `3`
+  for the new one. The bytes it copies (the smaller of the two sizes) are
+  written host-side, so those lines are dirtied and arrive in the next STEP
+  with their real bytes and validity. calloc's zeroing is dirtied the same
+  way.
+- **Dirty lines** overwrite the line's 64 data bytes and 64 validity bytes.
+  Unaddressable bytes read as validity `0x00`; a line that is not readable
+  by the client at all is logged with zero data and zero validity.
+- **Popped stack keeps its pre-pop validity** (the "Dying stack" rule). When
+  an epilogue pops a frame, Memcheck makes its bytes unaddressable. If a
+  line holding them is logged in the same step window (a store before the
+  `ret` dirtied it), its now-unaddressable bytes carry the validity they had
+  just before the pop, not `0x00`. So a `return` step shows the returning
+  frame as it was. The saved validity is cleared at each STEP.
+- **Stack re-marking.** Memcheck re-marks newly allocated stack as undefined
+  without any guest store. So at each written STEP the recorder also dirties
+  `[sp - redzone, previous step's sp - redzone)` when the stack grew (red
+  zone: 128 bytes on amd64, 0 on arm64), and at the first STEP everything
+  from `sp - redzone` to the top of the stack (capped at 256 KiB, for the
+  argv/env the core set up).
+
+## STEP writing and `MAX_STEPS`
+
+Every instrumented IMark in user code (in `--source-filename`) counts toward
+`MAX_STEPS` (30000). A STEP record is written only when the line, SP or FP
+changed since the last STEP, or `flags` is non-zero (a superblock's first
+IMark, so loop back-edges are visible, or a return's last IMark): consecutive
+IMarks with the same line, SP and FP and flags 0 are one STEP. So the
+30000-IMark budget is spent faster than the STEP count grows. When the count
+passes 30000, the recorder writes `MAX_STEPS`, flushes and exits 0, with no
+`END`.
+
+## Load base
+
+The header's load base is the runtime address of the main executable's
+offset-0 client mapping. For a PIE (`ET_DYN`, linked at 0) it is the load
+bias: add it to every DWARF and symbol address. For a non-PIE it is `0`.
+It is also `0` if the recorder could not find the mapping; a reader then
+infers the bias of a PIE from the first STEP ips (which are all in user
+code).
+
+## Interpreting the end of a log
+
+- `END` present: the program finished; the status is in `END`.
+- `MAX_STEPS` present: the step budget ran out.
+- Neither: the run was cut, by the watchdog, a crash of Valgrind itself or
+  a partial write. That holds whether the last record is partial
+  (`truncated()`) or the log ends exactly on a record boundary. The engine
+  labels both as too long, as the old tracer's `--trace-truncated` did.
