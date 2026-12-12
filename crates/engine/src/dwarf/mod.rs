@@ -688,9 +688,11 @@ impl<'d, 'a> Builder<'d, 'a> {
             let c = child.entry();
             match c.tag() {
                 gimli::DW_TAG_member | gimli::DW_TAG_inheritance => {
-                    // Static data members are declarations without storage here.
+                    // Static data members are declarations without storage
+                    // here. Artificial members (`_vptr.X`) were never shown.
                     if c.attr_value(gimli::DW_AT_declaration)?.is_some()
                         || c.attr_value(gimli::DW_AT_external)?.is_some()
+                        || c.attr_value(gimli::DW_AT_artificial)?.is_some()
                     {
                         continue;
                     }

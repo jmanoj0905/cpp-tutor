@@ -1,0 +1,316 @@
+//! Base and enum values: the old printer's `Te_TyBase` / `Te_TyEnum`
+//! output, then `decodeMemoryValue`'s `C_DATA` scalar branch.
+//!
+//! - signed: 1 byte as a one-character JSON string (`"\\0"` for NUL), 2/4/8
+//!   bytes as `%d`/`%ld`; unsigned (also `bool`, `char` on arm64,
+//!   `char16_t`/`char32_t`): `%u`/`%lu`; floats as `%f` (six decimals),
+//!   which JSON then reads back as a number; enums as `%d` of the four bytes
+//!   at the address (`%ld` for eight-byte enums), named `anonymous enum`
+//!   when unnamed.
+//! - a variable of type `void` (or a heap byte behind a `void*`) is one
+//!   unsigned byte named `void byte`.
+//! - the display: `true`/`false` for a `bool` 0/1, a quoted glyph or escape
+//!   for a plain `char` code (`'x'`, `'\0'`), JavaScript's `String(n)` for a
+//!   number (so integers beyond 2^53 round as they do in the browser), the
+//!   string itself otherwise.
+//!
+//! The `type` shown is the outermost typedef's name, else the type's own.
+
+use super::{push_addr, push_js_number, push_json_str, DecodeCx, Decoder, Defined};
+use crate::dwarf::{DwarfModel, Type, TypeId};
+use crate::model::{Addr, Kind, Raw, Str};
+
+pub struct ScalarDecoder;
+
+const DW_ATE_FLOAT: u8 = 0x04;
+const DW_ATE_SIGNED: u8 = 0x05;
+const DW_ATE_SIGNED_CHAR: u8 = 0x06;
+
+/// A decoded leaf value.
+#[derive(Debug, Clone, Copy)]
+enum Val {
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    /// A float the printer could not print (`******` became `null`).
+    Null,
+    /// A signed one-byte value, printed as a JSON string.
+    Char(u8),
+}
+
+impl Decoder for ScalarDecoder {
+    fn matches(&self, m: &DwarfModel, ty: TypeId) -> bool {
+        matches!(
+            m.ty(m.strip_typedefs(ty)),
+            Type::Base { .. } | Type::Enum { .. } | Type::Void
+        )
+    }
+
+    fn decode(&self, cx: &mut DecodeCx, at: u32, addr: u64, ty: TypeId, name: &str) {
+        let m = cx.model;
+        let core = m.strip_typedefs(ty);
+        let mut shown = m.type_name(ty);
+        let (size, enc, is_enum) = match m.ty(core) {
+            Type::Base { size, enc, .. } => (*size, *enc, false),
+            Type::Enum { size, .. } => {
+                if shown == "<anonymous>" {
+                    shown = "anonymous enum";
+                }
+                (*size, 0, true)
+            }
+            // Te_TyVoid masquerades as a one-byte unsigned "void byte".
+            _ => {
+                shown = "void byte";
+                (1, 0, false)
+            }
+        };
+        cx.begin(at, name);
+        let (ty_s, ty_q) = cx.type_strs(ty, shown);
+        {
+            let c = cx.arena.cell_mut(at);
+            c.kind = Kind::Scalar;
+            c.address = Some(Addr::Num(addr));
+            c.ty = Some(ty_s);
+        }
+        let mut buf = [0u8; 16];
+        let n = (size as usize).min(16);
+        let val = match cx.check(addr, &mut buf[..n]) {
+            Defined::NoAccess => return text_value(cx, at, addr, ty_q, "<UNALLOCATED>"),
+            Defined::Uninit => return text_value(cx, at, addr, ty_q, "<UNINITIALIZED>"),
+            Defined::Value => {
+                if is_enum {
+                    if size <= 4 {
+                        // `%d` of `*(int*)addr`, whatever the enum's size.
+                        let mut b4 = [0u8; 4];
+                        cx.mem.read(addr, &mut b4);
+                        Val::Int(i32::from_le_bytes(b4) as i64)
+                    } else {
+                        Val::Int(i64::from_le_bytes(buf[..8].try_into().unwrap()))
+                    }
+                } else {
+                    leaf(&buf, size, enc)
+                }
+            }
+        };
+        finish(cx, at, addr, shown, ty_q, val);
+    }
+}
+
+fn leaf(b: &[u8; 16], size: u64, enc: u8) -> Val {
+    let u = |n: usize| -> u64 {
+        let mut w = [0u8; 8];
+        w[..n].copy_from_slice(&b[..n]);
+        u64::from_le_bytes(w)
+    };
+    match enc {
+        DW_ATE_FLOAT => match size {
+            4 => Val::Float(f32::from_le_bytes(b[..4].try_into().unwrap()) as f64),
+            8 => Val::Float(f64::from_le_bytes(b[..8].try_into().unwrap())),
+            _ => Val::Null,
+        },
+        DW_ATE_SIGNED | DW_ATE_SIGNED_CHAR => match size {
+            1 => Val::Char(b[0]),
+            2 => Val::Int(u(2) as u16 as i16 as i64),
+            4 => Val::Int(u(4) as u32 as i32 as i64),
+            _ => Val::Int(u(8) as i64),
+        },
+        // unsigned, unsigned char, boolean, UTF, and the "void byte"
+        _ => match size {
+            1 | 2 | 4 => Val::UInt(u(size as usize)),
+            _ => Val::UInt(u(8)),
+        },
+    }
+}
+
+/// `printf("%f")` read back by `JSON.parse`; `None` for the non-finite
+/// values the printer wrote as `******` (`null`).
+fn printf_f(v: f64) -> Option<f64> {
+    use std::fmt::Write as _;
+    if !v.is_finite() {
+        return None;
+    }
+    // Small magnitudes fit a stack buffer; `%f` of a huge value has up to
+    // 309 integer digits, which rounding at six decimals cannot change.
+    if v.abs() >= 1e15 {
+        return Some(v);
+    }
+    let mut s = super::StackBuf::<48>::new();
+    let _ = write!(s, "{v:.6}");
+    s.as_str().parse().ok()
+}
+
+/// A `<UNALLOCATED>` / `<UNINITIALIZED>` scalar.
+pub(crate) fn text_value(cx: &mut DecodeCx, at: u32, addr: u64, ty_q: Str, text: &str) {
+    let dv = cx.arena.intern(text);
+    let m = cx.arena.mark();
+    {
+        let t = cx.arena.text_mut();
+        t.push_str("[\"C_DATA\",\"");
+        push_addr(t, addr);
+        t.push_str("\",");
+    }
+    cx.arena.push_copy(ty_q);
+    {
+        let t = cx.arena.text_mut();
+        t.push(',');
+        push_json_str(t, text);
+        t.push(']');
+    }
+    let raw = cx.arena.since(m);
+    let c = cx.arena.cell_mut(at);
+    c.kind = Kind::Scalar;
+    c.display_value = dv;
+    c.raw = Raw::Json(raw);
+}
+
+fn finish(cx: &mut DecodeCx, at: u32, addr: u64, ty: &str, ty_q: Str, val: Val) {
+    // rawValue
+    let m = cx.arena.mark();
+    {
+        let t = cx.arena.text_mut();
+        t.push_str("[\"C_DATA\",\"");
+        push_addr(t, addr);
+        t.push_str("\",");
+    }
+    cx.arena.push_copy(ty_q);
+    cx.arena.push(",");
+    let v0 = cx.arena.mark();
+    push_val(cx.arena.text_mut(), val);
+    let v1 = cx.arena.mark();
+    cx.arena.push("]");
+    let raw = cx.arena.since(m);
+    // An integer `String(n)` shows exactly as JSON wrote it: share the text.
+    let plain = match val {
+        Val::Int(i) => i.unsigned_abs() <= 1 << 53,
+        Val::UInt(u) => u <= 1 << 53,
+        _ => false,
+    };
+    if plain && ty != "bool" && ty != "char" {
+        let dv = cx.arena.span(v0, v1);
+        let c = cx.arena.cell_mut(at);
+        c.kind = Kind::Scalar;
+        c.display_value = dv;
+        c.raw = Raw::Json(raw);
+        return;
+    }
+    // displayValue (`formatScalar`)
+    let m = cx.arena.mark();
+    {
+        let t = cx.arena.text_mut();
+        match val {
+            Val::Null => t.push_str("null"),
+            Val::Char(b) => t.push_str(char_string(b).as_str()),
+            Val::Float(f) => match printf_f(f) {
+                Some(f) => push_js_number(t, f),
+                None => t.push_str("null"),
+            },
+            Val::Int(_) | Val::UInt(_) => {
+                let n = match val {
+                    Val::Int(i) => i as f64,
+                    Val::UInt(u) => u as f64,
+                    _ => 0.0,
+                };
+                if ty == "bool" && (n == 0.0 || n == 1.0) {
+                    t.push_str(if n == 1.0 { "true" } else { "false" });
+                } else if ty == "char" {
+                    push_char(t, n);
+                } else {
+                    push_int_js(t, val);
+                }
+            }
+        }
+    }
+    let dv = cx.arena.since(m);
+    let c = cx.arena.cell_mut(at);
+    c.kind = Kind::Scalar;
+    c.display_value = dv;
+    c.raw = Raw::Json(raw);
+}
+
+/// The JSON the printer wrote for `val`, as `JSON.stringify` re-emits it.
+fn push_val(t: &mut String, val: Val) {
+    match val {
+        Val::Null => t.push_str("null"),
+        Val::Char(b) => push_json_str(t, char_string(b).as_str()),
+        Val::Float(f) => match printf_f(f) {
+            Some(f) => push_js_number(t, f),
+            None => t.push_str("null"),
+        },
+        Val::Int(i) => super::push_i64(t, i),
+        Val::UInt(u) => super::push_u64(t, u),
+    }
+}
+
+/// An integer as JavaScript's `String(n)` shows it: exact up to 2^53, the
+/// nearest double beyond.
+fn push_int_js(t: &mut String, val: Val) {
+    match val {
+        Val::Int(i) if i.unsigned_abs() <= 1 << 53 => super::push_i64(t, i),
+        Val::UInt(u) if u <= 1 << 53 => super::push_u64(t, u),
+        Val::Int(i) => push_js_number(t, i as f64),
+        Val::UInt(u) => push_js_number(t, u as f64),
+        _ => {}
+    }
+}
+
+/// The printer's one-character string for a signed byte: `\0` for NUL.
+struct CharStr([u8; 4], usize);
+
+impl CharStr {
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0[..self.1]).unwrap_or("\u{fffd}")
+    }
+}
+
+fn char_string(b: u8) -> CharStr {
+    if b == 0 {
+        return CharStr([b'\\', b'0', 0, 0], 2);
+    }
+    let c = if b < 0x80 { b as char } else { '\u{fffd}' };
+    let mut buf = [0u8; 4];
+    let n = c.encode_utf8(&mut buf).len();
+    CharStr(buf, n)
+}
+
+/// `formatChar`: escapes for 0, 9, 10, 13; printable ASCII quoted; the
+/// number otherwise.
+fn push_char(t: &mut String, code: f64) {
+    let esc = match code as i64 {
+        0 => Some("\\0"),
+        9 => Some("\\t"),
+        10 => Some("\\n"),
+        13 => Some("\\r"),
+        _ => None,
+    };
+    if let Some(e) = esc {
+        t.push('\'');
+        t.push_str(e);
+        t.push('\'');
+    } else if (32.0..=126.0).contains(&code) {
+        t.push('\'');
+        t.push(code as u8 as char);
+        t.push('\'');
+    } else {
+        push_js_number(t, code);
+    }
+}
+
+/// The `__return__` local `attach_return_values` adds to a returning frame:
+/// `["C_DATA", "<register>", "int", value]`, marked internal.
+pub fn return_cell(cx: &mut DecodeCx, at: u32, v: i32) {
+    cx.begin(at, "__return__");
+    let reg = cx.arena.intern("<register>");
+    let ty = cx.arena.intern("int");
+    let m = cx.arena.mark();
+    cx.arena
+        .push_fmt(format_args!("[\"C_DATA\",\"<register>\",\"int\",{v}]"));
+    let raw = cx.arena.since(m);
+    let dv = cx.arena.fmt(format_args!("{v}"));
+    let c = cx.arena.cell_mut(at);
+    c.kind = Kind::Scalar;
+    c.address = Some(Addr::Text(reg));
+    c.ty = Some(ty);
+    c.display_value = dv;
+    c.raw = Raw::Json(raw);
+    c.internal = Some(true);
+}

@@ -527,3 +527,359 @@ fn a_filled_return_value_is_an_improvement() {
     // The reverse is a difference.
     assert_eq!(compare_steps(&new, &old).unclassified().count(), 1);
 }
+
+// ---- memory classes ----
+
+mod mem_classes {
+    use cpp_tutor_cli::gate::{classify_memory, is_ctor, MemClass, MemFacts, StepClass};
+    use cpp_tutor_cli::jsonv::{parse, Json};
+    use std::collections::HashMap;
+
+    /// A scalar stack cell of frame `fid`.
+    fn cell(fid: &str, name: &str, addr: &str, dv: &str) -> String {
+        format!(
+            r#"{{"id":"stack-{fid}-{name}","name":"{name}","source":"stack","kind":"scalar","address":"{addr}","type":"int","displayValue":"{dv}","rawValue":["C_DATA","{addr}","int","{dv}"]}}"#
+        )
+    }
+
+    /// A reference cell pointing at heap block `h`.
+    fn ptr(fid: &str, name: &str, addr: &str, h: &str) -> String {
+        format!(
+            r#"{{"id":"stack-{fid}-{name}","name":"{name}","source":"stack","kind":"reference","address":"{addr}","type":"pointer","displayValue":"-> {h}","rawValue":["C_DATA","{addr}","pointer","{h}"],"targetAddress":"{h}","targetId":"heap-heap-{h}","unresolved":false}}"#
+        )
+    }
+
+    fn block(h: &str) -> String {
+        format!(
+            r#"{{"id":"heap-heap-{h}","name":"{h}","source":"heap","kind":"array","address":"{h}","type":"array","displayValue":"int[1]","rawValue":["C_ARRAY","{h}",["C_DATA","{h}","int",1]],"length":1,"children":[{{"id":"heap-heap-{h}--0-","name":"[0]","source":"heap","kind":"scalar","address":"{h}","type":"int","displayValue":"1","rawValue":["C_DATA","{h}","int",1]}}]}}"#
+        )
+    }
+
+    fn link(from: &str, name: &str, h: &str) -> String {
+        format!(
+            r#"{{"fromId":"{from}","fromName":"{name}","toId":"heap-heap-{h}","targetAddress":"{h}"}}"#
+        )
+    }
+
+    /// A step: `frames` are (name, id, cells).
+    fn step(
+        line: u32,
+        event: &str,
+        frames: &[(&str, &str, Vec<String>)],
+        heap: &[String],
+        links: &[String],
+    ) -> Json {
+        let fr: Vec<String> = frames
+            .iter()
+            .map(|(n, id, cs)| {
+                format!(r#"{{"id":"{id}","name":"{n}","cells":[{}]}}"#, cs.join(","))
+            })
+            .collect();
+        let names: Vec<String> = frames
+            .iter()
+            .map(|(n, id, _)| format!(r#"{{"func":"{n}","frame_id":"{}"}}"#, &id[n.len() + 1..]))
+            .collect();
+        parse(&format!(
+            r#"{{"line":{line},"event":"{event}","func_name":"","frames":[{}],"stdout":"","returns":[],"error":null,"label":null,
+            "memory":{{"globals":[],"frames":[{}],"heap":[{}],"links":[{}]}}}}"#,
+            names.join(","),
+            fr.join(","),
+            heap.join(","),
+            links.join(",")
+        ))
+        .unwrap()
+    }
+
+    fn classify(
+        old: &[Json],
+        new: &[Json],
+        a: usize,
+        b: usize,
+        cls: &[(usize, StepClass)],
+    ) -> Option<Vec<MemClass>> {
+        let old_class: HashMap<usize, StepClass> = cls.iter().copied().collect();
+        classify_memory(
+            a,
+            b,
+            &MemFacts {
+                old,
+                new,
+                old_class: &old_class,
+            },
+        )
+    }
+
+    const M: &str = "main_0x1FFF000AC0_0";
+
+    #[test]
+    fn constructor_names() {
+        assert!(is_ctor("ListNode::ListNode(int)"));
+        assert!(is_ctor("Box<int>::Box()"));
+        assert!(is_ctor("ns::A::A(int, int)"));
+        assert!(!is_ctor("ListNode::size() const"));
+        assert!(!is_ctor("main"));
+        assert!(!is_ctor("fib(int)"));
+    }
+
+    /// V1: a constructor frame with no old cells loses its new cells, the
+    /// heap block only `this` reaches, and the link; anything else stays.
+    #[test]
+    fn v1_constructor_frame() {
+        let c = "ListNode::ListNode(int)_0x1FFF000A90_1";
+        let old = [step(
+            5,
+            "call",
+            &[
+                ("main", M, vec![cell(M, "n", "0x1FFF000ADC", "1")]),
+                ("ListNode::ListNode(int)", c, vec![]),
+            ],
+            &[],
+            &[],
+        )];
+        let this = format!("stack-{c}-this");
+        let new = [step(
+            5,
+            "call",
+            &[
+                ("main", M, vec![cell(M, "n", "0x1FFF000ADC", "1")]),
+                (
+                    "ListNode::ListNode(int)",
+                    c,
+                    vec![ptr(c, "this", "0x1FFF000A98", "0x4E53080")],
+                ),
+            ],
+            &[block("0x4E53080")],
+            &[link(&this, "this", "0x4E53080")],
+        )];
+        assert_eq!(classify(&old, &new, 0, 0, &[]), Some(vec![MemClass::V1]));
+        // Not a constructor: a difference.
+        let f = "make(int)_0x1FFF000A90_1";
+        let old = [step(
+            5,
+            "call",
+            &[("main", M, vec![]), ("make(int)", f, vec![])],
+            &[],
+            &[],
+        )];
+        let new = [step(
+            5,
+            "call",
+            &[
+                ("main", M, vec![]),
+                ("make(int)", f, vec![cell(f, "v", "0x1FFF000A94", "3")]),
+            ],
+            &[],
+            &[],
+        )];
+        assert_eq!(classify(&old, &new, 0, 0, &[]), None);
+        // A value change elsewhere is still a difference.
+        let old = [step(
+            5,
+            "call",
+            &[
+                ("main", M, vec![cell(M, "n", "0x1FFF000ADC", "1")]),
+                ("ListNode::ListNode(int)", c, vec![]),
+            ],
+            &[],
+            &[],
+        )];
+        let new = [step(
+            5,
+            "call",
+            &[
+                ("main", M, vec![cell(M, "n", "0x1FFF000ADC", "2")]),
+                (
+                    "ListNode::ListNode(int)",
+                    c,
+                    vec![cell(c, "v", "0x1FFF000A94", "1")],
+                ),
+            ],
+            &[],
+            &[],
+        )];
+        assert_eq!(classify(&old, &new, 0, 0, &[]), None);
+    }
+
+    /// V2: an old cell at a stale address, shown at the engine's address on
+    /// an old neighbouring row.
+    #[test]
+    fn v2_stale_address() {
+        let row = |addr: &str, dv: &str| {
+            step(
+                2,
+                "step_line",
+                &[("main", M, vec![cell(M, "p", addr, dv)])],
+                &[],
+                &[],
+            )
+        };
+        let old = [
+            row("0x1FFF000AD8", "<UNALLOCATED>"),
+            row("0x1FFF000AB8", "<UNALLOCATED>"),
+            row("0x1FFF000AD8", "5"),
+        ];
+        let new = [
+            row("0x1FFF000AD8", "<UNALLOCATED>"),
+            row("0x1FFF000AD8", "<UNINITIALIZED>"),
+            row("0x1FFF000AD8", "5"),
+        ];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), Some(vec![MemClass::V2]));
+        // No neighbour shows the engine's address: a difference.
+        let old = [row("0x1FFF000AB8", "<UNALLOCATED>")];
+        let new = [row("0x1FFF000AD8", "<UNINITIALIZED>")];
+        assert_eq!(classify(&old, &new, 0, 0, &[]), None);
+    }
+
+    /// V3: the innermost frame differs only by cells on one side.
+    #[test]
+    fn v3_block_scope() {
+        let f = "ok(int, int)_0x1FFF000A90_1";
+        let mk = |cells: Vec<String>| {
+            step(
+                9,
+                "return",
+                &[("main", M, vec![]), ("ok(int, int)", f, cells)],
+                &[],
+                &[],
+            )
+        };
+        let old = [mk(vec![
+            cell(f, "i", "0x1FFF000A6C", "0"),
+            cell(f, "r", "0x1FFF000A5C", "1"),
+        ])];
+        let new = [mk(vec![cell(f, "r", "0x1FFF000A5C", "1")])];
+        assert_eq!(classify(&old, &new, 0, 0, &[]), Some(vec![MemClass::V3]));
+        // The engine shows a block local the old trace left out.
+        let wide = [mk(vec![
+            cell(f, "j", "0x1FFF000A60", "2"),
+            cell(f, "i", "0x1FFF000A6C", "0"),
+            cell(f, "r", "0x1FFF000A5C", "1"),
+        ])];
+        assert_eq!(classify(&old, &wide, 0, 0, &[]), Some(vec![MemClass::V3]));
+        // Extra cells on both sides: a difference.
+        let new = [mk(vec![
+            cell(f, "j", "0x1FFF000A60", "2"),
+            cell(f, "r", "0x1FFF000A5C", "1"),
+        ])];
+        assert_eq!(classify(&old, &new, 0, 0, &[]), None);
+        // An extra cell after the shared ones (not a block local): a difference.
+        let old2 = [mk(vec![
+            cell(f, "r", "0x1FFF000A5C", "1"),
+            cell(f, "x", "0x1FFF000A60", "2"),
+        ])];
+        let new2 = [mk(vec![cell(f, "r", "0x1FFF000A5C", "1")])];
+        assert_eq!(classify(&old2, &new2, 0, 0, &[]), None);
+        // A shared cell whose value differs: a difference.
+        let new = [mk(vec![cell(f, "r", "0x1FFF000A5C", "2")])];
+        assert_eq!(classify(&old, &new, 0, 0, &[]), None);
+    }
+
+    /// V4: a call row's callee copied from the old S2 row.
+    #[test]
+    fn v4_callee_from_s2_row() {
+        let f = "fib(int)_0x1FFF000A90_1";
+        let mk = |line, ev, dv: &str| {
+            step(
+                line,
+                ev,
+                &[
+                    ("main", M, vec![]),
+                    ("fib(int)", f, vec![cell(f, "n", "0x1FFF000ABC", dv)]),
+                ],
+                &[],
+                &[],
+            )
+        };
+        let old = [
+            mk(1, "call", "<UNINITIALIZED>"),
+            mk(1, "step_line", "<UNINITIALIZED>"),
+            mk(2, "step_line", "4"),
+        ];
+        let new = [mk(1, "call", "4"), mk(2, "step_line", "4")];
+        assert_eq!(
+            classify(&old, &new, 0, 0, &[(1, StepClass::S2)]),
+            Some(vec![MemClass::V4])
+        );
+        // Without the S2 row: a difference.
+        assert_eq!(classify(&old, &new, 0, 0, &[]), None);
+    }
+
+    /// V5: between a return and the next call, the old row shows the next
+    /// call's state and the engine's row the state right after the return.
+    #[test]
+    fn v5_post_return_landing() {
+        let g = "insert(int)_0x1FFF000A90_1";
+        let mk = |line, ev, i: &str, callee: bool| {
+            let mut fr = vec![("main", M, vec![cell(M, "i", "0x1FFF000ACC", i)])];
+            if callee {
+                fr.push(("insert(int)", g, vec![cell(g, "v", "0x1FFF000A9C", "5")]));
+            }
+            step(line, ev, &fr, &[], &[])
+        };
+        let old = [
+            mk(14, "return", "0", true),
+            mk(27, "step_line", "1", false),
+            mk(9, "call", "1", true),
+        ];
+        let new = [
+            mk(14, "return", "0", true),
+            mk(27, "step_line", "0", false),
+            mk(9, "call", "1", true),
+        ];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), Some(vec![MemClass::V5]));
+        // Old row not equal to the next call's state: a difference.
+        let old = [
+            mk(14, "return", "0", true),
+            mk(27, "step_line", "2", false),
+            mk(9, "call", "1", true),
+        ];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), None);
+    }
+
+    /// S5m: the engine's first row is the old S5 row 0's state.
+    #[test]
+    fn s5m_prologue_row() {
+        let mk = |id: &str, dv: &str| {
+            step(
+                2,
+                "step_line",
+                &[("main", id, vec![cell(id, "s", "0x1FFF000AB4", dv)])],
+                &[],
+                &[],
+            )
+        };
+        let old = [
+            mk("main_0x1FFF000BE0_0", "<UNALLOCATED>"),
+            mk(M, "<UNINITIALIZED>"),
+        ];
+        let new = [mk(M, "<UNALLOCATED>")];
+        assert_eq!(
+            classify(&old, &new, 1, 0, &[(0, StepClass::S5)]),
+            Some(vec![MemClass::S5])
+        );
+        assert_eq!(classify(&old, &new, 1, 0, &[]), None);
+    }
+
+    /// S6m: a libc frame the engine names `???`.
+    #[test]
+    fn s6m_libc_frame() {
+        let old = [step(
+            4,
+            "step_line",
+            &[
+                ("main", M, vec![]),
+                ("qsort_r", "qsort_r_0x1FFF000A50_1", vec![]),
+            ],
+            &[],
+            &[],
+        )];
+        let new = [step(
+            4,
+            "step_line",
+            &[("main", M, vec![]), ("???", "???_0x1FFF000A50_1", vec![])],
+            &[],
+            &[],
+        )];
+        assert_eq!(classify(&old, &new, 0, 0, &[]), Some(vec![MemClass::S6]));
+    }
+}

@@ -1,0 +1,222 @@
+//! The tail of `normalizeMemory`, over the decoded cells:
+//!
+//! 0. a first `resolveReferences` pass over everything decoded, the heap
+//!    roots in the order of their `0x…` keys (the old JSON was written with
+//!    sorted keys), empty ones included;
+//! 1. the visible heap: without blocks a container decoder consumed and
+//!    without empty arrays (a freed block);
+//! 2. the address map of the final visible tree (globals, frames outermost
+//!    first, visible heap; pre-order, first cell per address wins);
+//! 3. the final `resolveReferences`: a reference gets `targetId` and
+//!    `unresolved: false`, or `unresolved: true` when nothing visible has its
+//!    target address (a freed block, a string literal, garbage). A miss
+//!    keeps the first pass's `targetId`, so a pointer to a freed block's
+//!    base still names that hidden block, and still has a link, as today;
+//! 4. `nameStructuredBindings` per frame;
+//! 5. the links, from every resolved reference cell, pre-order.
+
+use super::{addr_str_cmp, num_addr, Scratch};
+use crate::model::{Addr, CellArena, CellRange, Kind, Link, VisualMemory};
+use smallvec::SmallVec;
+
+/// Calls `f` on every cell under `roots`, pre-order.
+fn preorder(
+    a: &mut CellArena,
+    roots: CellRange,
+    stack: &mut Vec<(u32, u32)>,
+    mut f: impl FnMut(&mut CellArena, u32),
+) {
+    stack.clear();
+    stack.push((roots.start, roots.start + roots.len));
+    while let Some(top) = stack.last_mut() {
+        if top.0 == top.1 {
+            stack.pop();
+            continue;
+        }
+        let i = top.0;
+        top.0 += 1;
+        f(a, i);
+        if let Some(ch) = a.cell(i).children {
+            if ch.len > 0 {
+                stack.push((ch.start, ch.start + ch.len));
+            }
+        }
+    }
+}
+
+fn roots(vm: &VisualMemory) -> SmallVec<[CellRange; 18]> {
+    let mut r: SmallVec<[CellRange; 18]> = SmallVec::new();
+    r.push(vm.globals);
+    r.extend(vm.frames.iter().map(|f| f.cells));
+    r.push(vm.heap);
+    r
+}
+
+/// One `resolveReferences` pass over `rs`: build the address map, then set
+/// `targetId`/`unresolved: false` where found, `unresolved: true` (keeping
+/// any earlier `targetId`) where not.
+fn resolve_pass(a: &mut CellArena, rs: &[CellRange], st: &mut Scratch) {
+    st.addr_map.clear();
+    for &r in rs {
+        let map = &mut st.addr_map;
+        preorder(a, r, &mut st.walk, |a, i| {
+            if let Some(n) = num_addr(a.cell(i)) {
+                map.entry(n).or_insert(i);
+            }
+        });
+    }
+    for &r in rs {
+        let map = &st.addr_map;
+        preorder(a, r, &mut st.walk, |a, i| {
+            let c = a.cell(i);
+            if c.kind != Kind::Reference {
+                return;
+            }
+            let Some(Addr::Num(t)) = c.target_address else {
+                return;
+            };
+            match map.get(&t) {
+                Some(&j) => {
+                    let id = a.cell(j).id;
+                    let c = a.cell_mut(i);
+                    c.target_id = Some(id);
+                    c.unresolved = Some(false);
+                }
+                None => a.cell_mut(i).unresolved = Some(true),
+            }
+        });
+    }
+}
+
+/// Copies the root cells `ids` into a new contiguous range.
+fn gather(a: &mut CellArena, ids: impl ExactSizeIterator<Item = u32>) -> CellRange {
+    let r = a.alloc(ids.len() as u32);
+    for (k, id) in ids.enumerate() {
+        let c = *a.cell(id);
+        *a.cell_mut(r.start + k as u32) = c;
+    }
+    r
+}
+
+pub(crate) fn finish(vm: &mut VisualMemory, st: &mut Scratch) {
+    // Today's first pass resolves against every decoded cell, the raw heap
+    // (empty and consumed blocks included) too.
+    st.heap.sort_by(|x, y| addr_str_cmp(x.0, y.0));
+    let all = gather(&mut vm.cells, st.heap.iter().map(|h| h.1));
+    vm.heap = all;
+    let hidden = |a: &CellArena, consumed: &crate::fxhash::FxHashSet<u64>, i: u32| {
+        let c = a.cell(i);
+        num_addr(c).is_some_and(|b| consumed.contains(&b))
+            || (c.kind == Kind::Array && c.children.is_none_or(|ch| ch.len == 0))
+    };
+    // With nothing hidden the final pass gives the same result alone.
+    if all
+        .indices()
+        .any(|i| hidden(&vm.cells, &st.consumed, i as u32))
+    {
+        let rs = roots(vm);
+        resolve_pass(&mut vm.cells, &rs, st);
+    }
+
+    // 1. visible heap
+    let a = &mut vm.cells;
+    let visible: SmallVec<[u32; 32]> = all
+        .indices()
+        .map(|i| i as u32)
+        .filter(|&i| !hidden(a, &st.consumed, i))
+        .collect();
+    vm.heap = gather(a, visible.iter().copied());
+
+    // 2, 3. the final pass, against the visible tree
+    let rs = roots(vm);
+    resolve_pass(&mut vm.cells, &rs, st);
+
+    // 4. structured bindings
+    for f in 0..vm.frames.len() {
+        name_structured_bindings(&mut vm.cells, vm.frames[f].cells, &mut st.walk);
+    }
+
+    // 5. links
+    vm.links.clear();
+    let a = &mut vm.cells;
+    for &r in &rs {
+        let links = &mut vm.links;
+        preorder(a, r, &mut st.walk, |a, i| {
+            let c = a.cell(i);
+            if c.kind != Kind::Reference {
+                return;
+            }
+            if let (Some(to), Some(t)) = (c.target_id, c.target_address) {
+                links.push(Link {
+                    from_id: c.id,
+                    from_name: c.name,
+                    to_id: to,
+                    target_address: t,
+                });
+            }
+        });
+    }
+}
+
+/// `nameStructuredBindings`: C++17 `auto [a, b] = …` gives a hidden local
+/// `<anon_var>` and one reference per binding. The hidden cell is renamed
+/// `[a, b]` (bindings in target-address order) and each binding points at
+/// the deepest cell at its target address inside the hidden object.
+fn name_structured_bindings(a: &mut CellArena, cells: CellRange, walk: &mut Vec<(u32, u32)>) {
+    for h in cells.indices() {
+        let h = h as u32;
+        if a.get(a.cell(h).name) != "<anon_var>" {
+            continue;
+        }
+        let mut inside: SmallVec<[u32; 32]> = SmallVec::new();
+        preorder(a, CellRange { start: h, len: 1 }, walk, |_, i| {
+            inside.push(i)
+        });
+        let mut bindings: SmallVec<[u32; 8]> = cells
+            .indices()
+            .map(|i| i as u32)
+            .filter(|&i| {
+                let c = a.cell(i);
+                c.kind == Kind::Reference
+                    && c.target_id
+                        .is_some_and(|t| inside.iter().any(|&k| a.get(a.cell(k).id) == a.get(t)))
+            })
+            .collect();
+        if bindings.is_empty() {
+            continue;
+        }
+        let key = |a: &CellArena, i: u32| match a.cell(i).target_address {
+            Some(Addr::Num(n)) => Some(n),
+            _ => None,
+        };
+        // NaN keys compare as equal in a stable JS sort; numbers ascending.
+        bindings.sort_by(|&x, &y| match (key(a, x), key(a, y)) {
+            (Some(p), Some(q)) => p.cmp(&q),
+            _ => std::cmp::Ordering::Equal,
+        });
+        let mk = a.mark();
+        a.push("[");
+        for (k, &b) in bindings.iter().enumerate() {
+            if k > 0 {
+                a.push(", ");
+            }
+            let n = a.cell(b).name;
+            a.push_copy(n);
+        }
+        a.push("]");
+        let renamed = a.since(mk);
+        a.cell_mut(h).name = renamed;
+        for &b in &bindings {
+            let Some(t) = key(a, b) else { continue };
+            let deepest = inside
+                .iter()
+                .rev()
+                .find(|&&k| num_addr(a.cell(k)) == Some(t))
+                .copied();
+            if let Some(d) = deepest {
+                let id = a.cell(d).id;
+                a.cell_mut(b).target_id = Some(id);
+            }
+        }
+    }
+}

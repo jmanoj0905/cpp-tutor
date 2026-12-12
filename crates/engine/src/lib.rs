@@ -1,7 +1,9 @@
 //! cpp-tutor engine: turns a tracelog recording into per-step memory views.
 
+pub mod decode;
 pub mod dwarf;
 pub mod frames;
+pub mod fxhash;
 pub mod json;
 pub mod memory;
 pub mod model;

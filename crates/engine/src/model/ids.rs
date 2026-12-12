@@ -42,3 +42,37 @@ pub fn write_child_prefix(out: &mut String, prefix: &str, name: &str) {
     out.push('-');
     out.push_str(name);
 }
+
+/// Appends `s` sanitised as one part of an id: `toCellId`'s parts are
+/// joined by `-`, an id character, so no run of other characters crosses a
+/// join and each part can be sanitised alone (and cached). Works on bytes:
+/// every byte of a non-ASCII character is a non-id byte, so a multi-byte
+/// character collapses into its run exactly as the character would.
+pub fn push_sanitised_part(out: &mut String, s: &str) {
+    let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let bytes = s.as_bytes();
+    // `[123]` (array and container children): `-123-`.
+    if let [b'[', mid @ .., b']'] = bytes {
+        if !mid.is_empty() && mid.iter().all(u8::is_ascii_digit) {
+            out.push('-');
+            out.push_str(&s[1..s.len() - 1]);
+            out.push('-');
+            return;
+        }
+    }
+    let Some(first) = bytes.iter().position(|&b| !ok(b)) else {
+        out.push_str(s);
+        return;
+    };
+    out.push_str(&s[..first]);
+    let mut run = false;
+    for &b in &bytes[first..] {
+        if ok(b) {
+            out.push(b as char);
+            run = false;
+        } else if !run {
+            out.push('-');
+            run = true;
+        }
+    }
+}

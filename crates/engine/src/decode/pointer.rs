@@ -1,0 +1,117 @@
+//! Pointers and references: the old printer's `Te_TyPtr` / `Te_TyRef`
+//! output, then `decodeMemoryValue`'s pointer branch.
+//!
+//! - type `pointer` always (typedef names are dropped, as before);
+//! - a null pointer is the scalar `0x0`; any other value is a reference cell
+//!   `-> 0x…` whose `targetAddress` [`super::links`] resolves against the
+//!   final visible tree (stack, globals or heap; a pointer into a string
+//!   literal or a freed block, or a garbage value, stays unresolved);
+//! - a value inside a heap block claims the block (see the module docs of
+//!   [`super`]): a live one is decoded right away, depth first, as the old
+//!   printer recursed, into a heap root `["C_ARRAY", base, …]` of the
+//!   pointer's target type.
+
+use super::{index_name, push_addr, scalar, DecodeCx, Decoder, Defined};
+use crate::dwarf::{DwarfModel, Type, TypeId};
+use crate::memory::Allocation;
+use crate::model::{Addr, Kind, Raw, Source};
+
+pub struct PointerDecoder;
+
+/// The target type of a pointer or reference type (after typedefs).
+pub fn target_of(m: &DwarfModel, ty: TypeId) -> Option<TypeId> {
+    match m.ty(m.strip_typedefs(ty)) {
+        Type::Pointer { target, .. } | Type::Reference { target } => Some(*target),
+        _ => None,
+    }
+}
+
+impl Decoder for PointerDecoder {
+    fn matches(&self, m: &DwarfModel, ty: TypeId) -> bool {
+        target_of(m, ty).is_some()
+    }
+
+    fn decode(&self, cx: &mut DecodeCx, at: u32, addr: u64, ty: TypeId, name: &str) {
+        let target = target_of(cx.model, ty).unwrap_or(TypeId::VOID);
+        cx.begin(at, name);
+        let (ty_s, ty_q) = cx.type_strs(ty, "pointer");
+        {
+            let c = cx.arena.cell_mut(at);
+            c.address = Some(Addr::Num(addr));
+            c.ty = Some(ty_s);
+        }
+        let mut b = [0u8; 8];
+        let v = match cx.check(addr, &mut b) {
+            Defined::NoAccess => return scalar::text_value(cx, at, addr, ty_q, "<UNALLOCATED>"),
+            Defined::Uninit => return scalar::text_value(cx, at, addr, ty_q, "<UNINITIALIZED>"),
+            Defined::Value => u64::from_le_bytes(b),
+        };
+        let m = cx.arena.mark();
+        {
+            let t = cx.arena.text_mut();
+            t.push_str("[\"C_DATA\",\"");
+            push_addr(t, addr);
+            t.push_str("\",\"pointer\",\"");
+            push_addr(t, v);
+            t.push_str("\"]");
+        }
+        let raw = cx.arena.since(m);
+        let m = cx.arena.mark();
+        if v != 0 {
+            cx.arena.push("-> ");
+        }
+        push_addr(cx.arena.text_mut(), v);
+        let dv = cx.arena.since(m);
+        {
+            let c = cx.arena.cell_mut(at);
+            c.raw = Raw::Json(raw);
+            c.display_value = dv;
+            if v == 0 {
+                c.kind = Kind::Scalar;
+            } else {
+                c.kind = Kind::Reference;
+                c.target_address = Some(Addr::Num(v));
+            }
+        }
+        if v != 0 {
+            if let Some(a) = cx.mem.allocation_at(v) {
+                cx.claim_heap(a, target);
+            }
+        }
+    }
+}
+
+/// Decodes heap block `a` (no elements when freed) as `size / sizeof(target)` elements of
+/// `target` into a new heap root (`normalizeHeap`'s cell for
+/// `["C_ARRAY", base, …]`: named and keyed by the base address).
+pub(crate) fn decode_block(cx: &mut DecodeCx, a: Allocation, target: TypeId) {
+    let es = cx.elem_size(target);
+    let n = if a.live {
+        a.size.checked_div(es).unwrap_or(0)
+    } else {
+        0
+    };
+    let at = cx.arena.alloc(1).start;
+    let saved_source = std::mem::replace(&mut cx.source, Source::Heap);
+    let mut nb = [0u8; 24];
+    let base_name = {
+        let mut w = &mut nb[..];
+        let _ = std::io::Write::write_fmt(&mut w, format_args!("0x{:X}", a.base));
+        let k = 24 - w.len();
+        std::str::from_utf8(&nb[..k]).unwrap_or("")
+    };
+    let saved_prefix = cx.enter_prefix("heap");
+    cx.begin(at, base_name);
+    let p = cx.push_prefix(base_name);
+    let kids = cx.arena.alloc(n as u32);
+    let mut ib = [0u8; 24];
+    for i in 0..n {
+        let nm = index_name(i, &mut ib);
+        cx.decode(kids.start + i as u32, a.base + i * es, target, nm);
+    }
+    cx.pop_prefix(p);
+    cx.leave_prefix(saved_prefix);
+    cx.source = saved_source;
+    super::aggregate::finish_array(cx, at, a.base, kids, None);
+    cx.st.heap.push((a.base, at));
+}

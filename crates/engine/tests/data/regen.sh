@@ -22,4 +22,5 @@ for name in loops_returns heap_interior statics_globals ptr_literals; do
 done
 record dwarf_types "crates/engine/tests/data/dwarf_types.cpp"
 record fib "frontend/tests/fixtures/recursion/fib.cpp"
+record decode_core "crates/engine/tests/data/decode_core.cpp"
 ls -l "$here"

@@ -1,7 +1,7 @@
 //! `cpp-tutor`: the native engine's command line.
 //!
 //!   cpp-tutor record <file> [--stdin <s>]   record a program, print its run dir
-//!   cpp-tutor gate [--group g] [--only a,b] [--steps-only] [--dump] [--jobs n]
+//!   cpp-tutor gate [--group g]... [--only a,b] [--steps-only] [--dump] [--jobs n]
 //!                                           run the equivalence gates
 
 use cpp_tutor_cli::gate;
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>]\n       \
-                     cpp-tutor gate [--group g] [--only a,b] [--steps-only] [--dump] [--jobs n]";
+                     cpp-tutor gate [--group g]... [--only a,b] [--steps-only] [--dump] [--jobs n]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,7 +80,7 @@ fn cmd_record(args: &[String]) -> ExitCode {
 
 fn cmd_gate(args: &[String]) -> ExitCode {
     let mut opts = gate::Options {
-        group: None,
+        groups: Vec::new(),
         only: Vec::new(),
         steps_only: false,
         dump: false,
@@ -98,7 +98,7 @@ fn cmd_gate(args: &[String]) -> ExitCode {
                     return ExitCode::from(64);
                 };
                 match args[i].as_str() {
-                    "--group" => opts.group = Some(v),
+                    "--group" => opts.groups.push(v),
                     "--only" => opts.only = v.split(',').map(str::to_string).collect(),
                     _ => match v.parse() {
                         Ok(n) => opts.jobs = n,

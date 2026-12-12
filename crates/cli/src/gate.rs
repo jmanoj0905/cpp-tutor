@@ -26,12 +26,13 @@
 
 use crate::jsonv::{self, Json};
 use crate::record::{record, Lang};
-use engine::dwarf::{DwarfModel, Type, TypeId};
+use engine::decode::{hash_json, Inputs, StepDecoder};
 use engine::frames::{frames_at, CallSites, UNKNOWN};
 use engine::json::JsonWriter;
-use engine::model::{decode_step, write_memory_json, CellArena};
+use engine::model::{write_memory_json, CellArena};
 use engine::program::Program;
 use engine::steps::{build_steps, fingerprint, StepRow};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -1096,6 +1097,422 @@ pub fn compare_memory(old: &Json, new: &Json) -> MemVerdict {
     }
 }
 
+// -------------------------------------------------------- memory classes --
+
+/// Classes of memory differences on an aligned pair (old pipeline vs
+/// engine). Like the step classes, each names an old-pipeline mechanism and
+/// is pending the user's approval; the gate counts such pairs as classified,
+/// not `DIFF`. Each rule is narrow and documented on [`classify_memory`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MemClass {
+    /// S5 in memory: the engine's single `main` prologue row is the old
+    /// S5 row 0's state (pre-prologue), not row 1's.
+    S5,
+    /// S6 in memory: libc frames named `???` (their names and ids).
+    S6,
+    /// A constructor frame shows `this` and parameters where the old trace
+    /// showed none (and what only they point to).
+    V1,
+    /// Stale-register addresses: old cells read at addresses computed from
+    /// stale SP/FP, while the old neighbouring rows show the variable at the
+    /// engine's address.
+    V2,
+    /// Stale-PC scope: the innermost frame's cells differ only by variables
+    /// on one side (block-scoped locals at a block boundary).
+    V3,
+    /// S2 in memory: a `call` row's callee copied from the old S2 row
+    /// (the callee's prologue, parameters not stored yet).
+    V4,
+    /// Post-return landing: on a row between a return and the next call
+    /// (`for (…) root = insert(root, …)`), the old row shows the next
+    /// call's state (its landing point was deleted by the same-line-return
+    /// rule because stale frame ids split the line's run), the engine's row
+    /// the state right after the return.
+    V5,
+}
+
+impl MemClass {
+    pub const ALL: [MemClass; 7] = [
+        MemClass::S5,
+        MemClass::S6,
+        MemClass::V1,
+        MemClass::V2,
+        MemClass::V3,
+        MemClass::V4,
+        MemClass::V5,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            MemClass::S5 => "S5m",
+            MemClass::S6 => "S6m",
+            MemClass::V1 => "V1",
+            MemClass::V2 => "V2",
+            MemClass::V3 => "V3",
+            MemClass::V4 => "V4",
+            MemClass::V5 => "V5",
+        }
+    }
+}
+
+fn arr<'a>(j: &'a Json, k: &str) -> &'a [Json] {
+    j.get(k).and_then(Json::as_arr).unwrap_or(&[])
+}
+
+fn arr_mut<'a>(j: &'a mut Json, k: &str) -> Option<&'a mut Vec<Json>> {
+    j.get_mut(k).and_then(Json::as_arr_mut)
+}
+
+fn str_of<'a>(j: &'a Json, k: &str) -> &'a str {
+    j.get(k).and_then(Json::as_str).unwrap_or("")
+}
+
+/// Every cell id under `cells`, pre-order.
+fn cell_ids(cells: &[Json], out: &mut HashSet<String>) {
+    for c in cells {
+        out.insert(str_of(c, "id").to_string());
+        cell_ids(arr(c, "children"), out);
+    }
+}
+
+/// The `targetId`s of the reference cells under `cells`.
+fn target_ids<'a>(cells: &'a [Json], out: &mut Vec<&'a str>) {
+    for c in cells {
+        if let Some(t) = c.get("targetId").and_then(Json::as_str) {
+            out.push(t);
+        }
+        target_ids(arr(c, "children"), out);
+    }
+}
+
+/// Removes from step memory `m` the frame cells `drop(frame, cell)` picks,
+/// then the heap roots only they reach (by `targetId`, transitively), then
+/// the links from anything removed.
+fn strip_cells(m: &mut Json, mut drop: impl FnMut(usize, &Json) -> bool) {
+    let mut removed: HashSet<String> = HashSet::new();
+    if let Some(frames) = arr_mut(m, "frames") {
+        for (fi, f) in frames.iter_mut().enumerate() {
+            if let Some(cells) = arr_mut(f, "cells") {
+                let mut keep = Vec::new();
+                for c in cells.drain(..) {
+                    if drop(fi, &c) {
+                        cell_ids(std::slice::from_ref(&c), &mut removed);
+                    } else {
+                        keep.push(c);
+                    }
+                }
+                *cells = keep;
+            }
+        }
+    }
+    if removed.is_empty() {
+        return;
+    }
+    // Heap roots reachable from what is left.
+    let heap = arr(m, "heap");
+    let mut owner: HashMap<String, usize> = HashMap::new();
+    for (r, h) in heap.iter().enumerate() {
+        let mut ids = HashSet::new();
+        cell_ids(std::slice::from_ref(h), &mut ids);
+        for id in ids {
+            owner.insert(id, r);
+        }
+    }
+    let mut roots: Vec<&Json> = arr(m, "globals").iter().collect();
+    for f in arr(m, "frames") {
+        roots.extend(arr(f, "cells"));
+    }
+    let mut todo: Vec<&str> = Vec::new();
+    for c in &roots {
+        target_ids(std::slice::from_ref(*c), &mut todo);
+    }
+    let mut reach: HashSet<usize> = HashSet::new();
+    while let Some(t) = todo.pop() {
+        if let Some(&r) = owner.get(t) {
+            if reach.insert(r) {
+                target_ids(std::slice::from_ref(&heap[r]), &mut todo);
+            }
+        }
+    }
+    let drop_roots: Vec<usize> = (0..heap.len()).filter(|r| !reach.contains(r)).collect();
+    for &r in &drop_roots {
+        cell_ids(std::slice::from_ref(&heap[r]), &mut removed);
+    }
+    if let Some(h) = arr_mut(m, "heap") {
+        let mut i = 0;
+        h.retain(|_| {
+            let k = !drop_roots.contains(&i);
+            i += 1;
+            k
+        });
+    }
+    if let Some(links) = arr_mut(m, "links") {
+        links.retain(|l| !removed.contains(str_of(l, "fromId")));
+    }
+}
+
+/// `X::X(…)` (template arguments of the class ignored): a constructor.
+pub fn is_ctor(name: &str) -> bool {
+    let q = name.split('(').next().unwrap_or("");
+    let Some((pre, last)) = q.rsplit_once("::") else {
+        return false;
+    };
+    let class = pre.rsplit("::").next().unwrap_or(pre);
+    let class = class.split('<').next().unwrap_or(class);
+    !last.is_empty() && class == last
+}
+
+fn frame_names(m: &Json) -> Vec<&str> {
+    arr(m, "frames").iter().map(|f| str_of(f, "name")).collect()
+}
+
+/// S6: rename old frames the engine names `???` (with their ids).
+fn normalise_s6(old: &mut Json, new: &Json) -> bool {
+    let nn: Vec<String> = frame_names(new).iter().map(|s| s.to_string()).collect();
+    let mut hit = false;
+    if let Some(frames) = arr_mut(old, "frames") {
+        if frames.len() != nn.len() {
+            return false;
+        }
+        for (f, n) in frames.iter_mut().zip(&nn) {
+            let name = str_of(f, "name").to_string();
+            if n == UNKNOWN && name != UNKNOWN && arr(f, "cells").is_empty() {
+                let id = str_of(f, "id").to_string();
+                let rest = id.strip_prefix(name.as_str()).unwrap_or(&id).to_string();
+                if let Some(v) = f.get_mut("name") {
+                    *v = Json::Str(UNKNOWN.into());
+                }
+                if let Some(v) = f.get_mut("id") {
+                    *v = Json::Str(format!("{UNKNOWN}{rest}"));
+                }
+                hit = true;
+            }
+        }
+    }
+    hit
+}
+
+/// The facts [`classify_memory`] needs beyond the pair itself.
+pub struct MemFacts<'a> {
+    pub old: &'a [Json],
+    pub new: &'a [Json],
+    /// Old rows the step comparison classified, with their class.
+    pub old_class: &'a HashMap<usize, StepClass>,
+}
+
+fn mem(step: &Json) -> Json {
+    step.get("memory").cloned().unwrap_or(Json::Null)
+}
+
+fn same(o: &Json, n: &Json) -> bool {
+    matches!(compare_memory(o, n), MemVerdict::Same)
+}
+
+/// Classifies the memory difference of the aligned pair `(a, b)`, or `None`
+/// (a `DIFF`). Normalisations apply first, then one exclusive class:
+///
+/// - **S6m** (normalisation): an old frame with no cells at a position the
+///   engine names `???` takes the name `???` (and the matching id).
+/// - **V1** (normalisation): a frame whose old name is a constructor
+///   ([`is_ctor`]), with no old cells and some new ones, loses its new
+///   cells, the heap roots only they reach, and their links.
+/// - **S5m**: `(a, b) = (1, 0)`, old row 0 is S5, and the new memory equals
+///   old row 0's.
+/// - **V4**: old row `a` is a `call` whose next row is S2, new row `b` is a
+///   `call`, old row `a`'s innermost frame equals old row `a + 1`'s (the
+///   copy `fix_call_frames` made), and without the innermost frame on both
+///   sides the memories are equal.
+/// - **V2**: in some frame with the same cell names on both sides, a
+///   top-level cell's old address differs from its new address, and an old
+///   neighbour row (`a - 1` or `a + 1`) shows the same frame's cell of that
+///   name at the new address. Without those cells (both sides) the
+///   memories are equal.
+/// - **V3**: the innermost frames' cell names differ, the extra names are
+///   all on one side and lead its list (block-scoped locals come first),
+///   the rest equals the other side's non-empty list, and without the extra
+///   cells the memories are equal.
+/// - **V5**: rows `a`/`b` are `step_line`s right after a `return` and right
+///   before a `call`, on both sides; old row `a`'s memory
+///   equals old row `a + 1`'s without its callee frame (the next call's
+///   state), and new row `b`'s equals new row `b - 1`'s without its
+///   returning frame (the state right after the return).
+pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>> {
+    let mut o = mem(&f.old[a]);
+    let mut n = mem(&f.new[b]);
+    let mut cls = Vec::new();
+    if normalise_s6(&mut o, &n) {
+        cls.push(MemClass::S6);
+    }
+    let ctor: Vec<usize> = arr(&o, "frames")
+        .iter()
+        .zip(arr(&n, "frames"))
+        .enumerate()
+        .filter(|(_, (fo, fnw))| {
+            is_ctor(str_of(fo, "name"))
+                && arr(fo, "cells").is_empty()
+                && !arr(fnw, "cells").is_empty()
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if !ctor.is_empty() {
+        strip_cells(&mut n, |fi, _| ctor.contains(&fi));
+        cls.push(MemClass::V1);
+    }
+    if same(&o, &n) {
+        return (!cls.is_empty()).then_some(cls);
+    }
+    // S5m
+    if a == 1 && b == 0 && f.old_class.get(&0) == Some(&StepClass::S5) {
+        let o0 = mem(&f.old[0]);
+        if same(&o0, &n) {
+            cls.push(MemClass::S5);
+            return Some(cls);
+        }
+    }
+    // V4
+    let ev = |s: &Json| str_of(s, "event").to_string();
+    if ev(&f.old[a]) == "call"
+        && ev(&f.new[b]) == "call"
+        && f.old_class.get(&(a + 1)) == Some(&StepClass::S2)
+    {
+        let inner = |m: &Json| arr(m, "frames").last().cloned();
+        let next = mem(&f.old[a + 1]);
+        if inner(&mem(&f.old[a])) == inner(&next) {
+            let (mut o2, mut n2) = (o.clone(), n.clone());
+            let k = arr(&o2, "frames").len().saturating_sub(1);
+            strip_cells(&mut o2, |fi, _| fi == k);
+            strip_cells(&mut n2, |fi, _| fi == k);
+            if same(&o2, &n2) {
+                cls.push(MemClass::V4);
+                return Some(cls);
+            }
+        }
+    }
+    // V2
+    {
+        let mut stale: HashSet<(usize, String)> = HashSet::new();
+        for (fi, (fo, fnw)) in arr(&o, "frames").iter().zip(arr(&n, "frames")).enumerate() {
+            let (co, cn) = (arr(fo, "cells"), arr(fnw, "cells"));
+            let names = |c: &[Json]| {
+                c.iter()
+                    .map(|x| str_of(x, "name").to_string())
+                    .collect::<Vec<_>>()
+            };
+            if names(co) != names(cn) {
+                continue;
+            }
+            for (x, y) in co.iter().zip(cn) {
+                let (ax, ay) = (str_of(x, "address"), str_of(y, "address"));
+                if ax == ay {
+                    continue;
+                }
+                let name = str_of(x, "name");
+                let seen = [a.wrapping_sub(1), a + 1].iter().any(|&k| {
+                    f.old.get(k).is_some_and(|s| {
+                        arr(&mem(s), "frames").get(fi).is_some_and(|fr| {
+                            arr(fr, "cells")
+                                .iter()
+                                .any(|c| str_of(c, "name") == name && str_of(c, "address") == ay)
+                        })
+                    })
+                });
+                if seen {
+                    stale.insert((fi, name.to_string()));
+                }
+            }
+        }
+        if !stale.is_empty() {
+            let (mut o2, mut n2) = (o.clone(), n.clone());
+            let pick = |fi: usize, c: &Json| stale.contains(&(fi, str_of(c, "name").to_string()));
+            strip_cells(&mut o2, pick);
+            strip_cells(&mut n2, pick);
+            if same(&o2, &n2) {
+                cls.push(MemClass::V2);
+                return Some(cls);
+            }
+        }
+    }
+    // V3
+    {
+        let last = |m: &Json| -> Vec<String> {
+            arr(m, "frames")
+                .last()
+                .map(|f| {
+                    arr(f, "cells")
+                        .iter()
+                        .map(|c| str_of(c, "name").to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let (lo, ln) = (last(&o), last(&n));
+        let only_o: Vec<&String> = lo.iter().filter(|x| !ln.contains(x)).collect();
+        let only_n: Vec<&String> = ln.iter().filter(|x| !lo.contains(x)).collect();
+        let shared_o: Vec<&String> = lo.iter().filter(|x| ln.contains(x)).collect();
+        let shared_n: Vec<&String> = ln.iter().filter(|x| lo.contains(x)).collect();
+        let k = arr(&o, "frames").len().saturating_sub(1);
+        // Block-scoped locals are listed first (innermost block first), so
+        // the extras must lead the longer list, after which it is the
+        // shorter one; and the shorter one is not empty.
+        let (long, short, extra) = if only_n.is_empty() {
+            (&lo, &ln, only_o.len())
+        } else {
+            (&ln, &lo, only_n.len())
+        };
+        if (only_o.is_empty() != only_n.is_empty())
+            && shared_o == shared_n
+            && !short.is_empty()
+            && long[extra..] == short[..]
+            && arr(&n, "frames").len() == k + 1
+        {
+            let (mut o2, mut n2) = (o.clone(), n.clone());
+            strip_cells(&mut o2, |fi, c| {
+                fi == k && !ln.iter().any(|x| x == str_of(c, "name"))
+            });
+            strip_cells(&mut n2, |fi, c| {
+                fi == k && !lo.iter().any(|x| x == str_of(c, "name"))
+            });
+            if same(&o2, &n2) {
+                cls.push(MemClass::V3);
+                return Some(cls);
+            }
+        }
+    }
+    // V5
+    let at = |s: &[Json], i: usize, e: &str| s.get(i).is_some_and(|x| str_of(x, "event") == e);
+    if a > 0
+        && b > 0
+        && at(f.old, a - 1, "return")
+        && at(f.new, b - 1, "return")
+        && at(f.old, a, "step_line")
+        && at(f.new, b, "step_line")
+        && at(f.old, a + 1, "call")
+        && at(f.new, b + 1, "call")
+    {
+        let without_last = |m: Json| -> Json {
+            let mut m = m;
+            let k = arr(&m, "frames").len().saturating_sub(1);
+            strip_cells(&mut m, |fi, _| fi == k);
+            if let Some(fr) = arr_mut(&mut m, "frames") {
+                fr.truncate(k);
+            }
+            m
+        };
+        let depth = |m: &Json| arr(m, "frames").len();
+        let next_call = without_last(mem(&f.old[a + 1]));
+        let landing = without_last(mem(&f.new[b - 1]));
+        if depth(&next_call) == depth(&o)
+            && depth(&landing) == depth(&n)
+            && same(&o, &next_call)
+            && same(&landing, &n)
+        {
+            cls.push(MemClass::V5);
+            return Some(cls);
+        }
+    }
+    None
+}
+
 // ----------------------------------------------------------- comparison --
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1118,6 +1535,8 @@ pub struct CaseResult {
     pub improvements: Vec<(usize, Vec<String>)>,
     /// (old index, paths) of memory differences.
     pub mem_diffs: Vec<(usize, Vec<String>)>,
+    /// (old index, new index, classes) of classified memory differences.
+    pub mem_classes: Vec<(usize, usize, Vec<MemClass>)>,
     pub note: String,
 }
 
@@ -1130,19 +1549,32 @@ impl CaseResult {
             new_len: 0,
             improvements: Vec::new(),
             mem_diffs: Vec::new(),
+            mem_classes: Vec::new(),
             note,
         }
     }
 
-    /// `OK`, `STEP-CLASSIFIED(S1,S3)`, `IMPROVEMENT`, `DIFF` or `FAIL`.
+    /// Pairs per memory class.
+    pub fn mem_class_counts(&self) -> BTreeMap<MemClass, usize> {
+        let mut m = BTreeMap::new();
+        for (_, _, cs) in &self.mem_classes {
+            for c in cs {
+                *m.entry(*c).or_insert(0) += 1;
+            }
+        }
+        m
+    }
+
+    /// `OK`, `STEP-CLASSIFIED(S1,S3,V1)`, `IMPROVEMENT`, `DIFF` or `FAIL`.
     pub fn label(&self) -> String {
         match self.verdict {
             Verdict::Ok => "OK".into(),
             Verdict::Fail => "FAIL".into(),
             Verdict::Diff => "DIFF".into(),
             Verdict::Classified | Verdict::Improvement => {
-                let classes: Vec<&str> =
+                let mut classes: Vec<&str> =
                     self.steps.class_counts().keys().map(|c| c.name()).collect();
+                classes.extend(self.mem_class_counts().keys().map(|c| c.name()));
                 let mut s = String::new();
                 if !classes.is_empty() {
                     s = format!("STEP-CLASSIFIED({})", classes.join(","));
@@ -1182,10 +1614,23 @@ pub fn compare_goldens(old: &Json, new: &Json, steps_only: bool) -> CaseResult {
         new_len: nrecs.len(),
         improvements: Vec::new(),
         mem_diffs: Vec::new(),
+        mem_classes: Vec::new(),
         note: String::new(),
         steps,
     };
     if !steps_only {
+        let old_class: HashMap<usize, StepClass> = r
+            .steps
+            .notes
+            .iter()
+            .filter(|n| n.side == Side::Old)
+            .filter_map(|n| Some((n.old?, n.class?)))
+            .collect();
+        let facts = MemFacts {
+            old: os,
+            new: ns,
+            old_class: &old_class,
+        };
         for &(a, b) in &r.steps.pairs {
             let (Some(om), Some(nm)) = (os[a].get("memory"), ns[b].get("memory")) else {
                 continue;
@@ -1193,7 +1638,10 @@ pub fn compare_goldens(old: &Json, new: &Json, steps_only: bool) -> CaseResult {
             match compare_memory(om, nm) {
                 MemVerdict::Same => {}
                 MemVerdict::Improvement(p) => r.improvements.push((a, p)),
-                MemVerdict::Diff(p) => r.mem_diffs.push((a, p)),
+                MemVerdict::Diff(p) => match classify_memory(a, b, &facts) {
+                    Some(c) => r.mem_classes.push((a, b, c)),
+                    None => r.mem_diffs.push((a, p)),
+                },
             }
         }
     }
@@ -1201,7 +1649,7 @@ pub fn compare_goldens(old: &Json, new: &Json, steps_only: bool) -> CaseResult {
         Verdict::Diff
     } else if !r.improvements.is_empty() || !r.steps.improvements.is_empty() {
         Verdict::Improvement
-    } else if !r.steps.exact() {
+    } else if !r.steps.exact() || !r.mem_classes.is_empty() {
         Verdict::Classified
     } else {
         Verdict::Ok
@@ -1220,27 +1668,6 @@ pub struct EngineRun {
     pub steps_time: Duration,
 }
 
-/// Byte size of `t` for the temporary fingerprint (capped).
-fn type_size(m: &DwarfModel, t: TypeId) -> u64 {
-    let mut t = t;
-    for _ in 0..64 {
-        match m.ty(t) {
-            Type::Base { size, .. } | Type::Pointer { size, .. } => return *size,
-            Type::Struct { size, .. } | Type::Enum { size, .. } => return *size,
-            Type::Reference { .. } => return 8,
-            Type::Array { elem, dims } => {
-                let n: u64 = dims.iter().product();
-                return n.saturating_mul(type_size(m, *elem));
-            }
-            Type::Typedef { target, .. } | Type::Qual { target } => t = *target,
-            Type::Void => return 0,
-        }
-    }
-    0
-}
-
-const FP_CAP: u64 = 1 << 16;
-
 /// Writes the engine's steps for `exe` + `log` in the golden format.
 pub fn run_engine(exe: &[u8], log: &[u8], source: &str) -> Result<EngineRun, String> {
     let prog = Program::load(exe, log).map_err(|e| e.to_string())?;
@@ -1248,38 +1675,30 @@ pub fn run_engine(exe: &[u8], log: &[u8], source: &str) -> Result<EngineRun, Str
     let (model, syms) = (&prog.model, &prog.syms);
     let sites = CallSites::build(&trace, syms);
 
-    // Temporary fingerprint (Task 8 replaces it): the replayed bytes of every
-    // frame variable, each frame read at its `frame_source` step (a fixed
-    // call row's callee from the next raw step, so no return value).
-    let mut buf = Vec::new();
+    let inp = Inputs {
+        trace: &trace,
+        model,
+        syms,
+        sites: &sites,
+    };
+    // The decoder, arena and JSON buffer are shared by the fingerprint
+    // (during `build_steps`) and the output below.
+    let dec = RefCell::new((
+        StepDecoder::default(),
+        CellArena::default(),
+        JsonWriter::new(),
+    ));
+    // A row's state: the hash of its visual model's JSON, each frame decoded
+    // from its `frame_source` step (a fixed call row's callee from the next
+    // raw step, without a return value).
     let fp = |row: &StepRow| -> u64 {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        let mut mix = |b: u8| {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        };
-        let mut k = 0;
-        while k < row.frame_source.len() {
-            // Frames that share a source step share one seek.
-            let src = row.frame_source[k] as usize;
-            let mem = trace.seek(src);
-            let frames = frames_at(&trace, model, syms, &sites, src, &mem);
-            while k < row.frame_source.len() && row.frame_source[k] as usize == src {
-                if let Some(f) = frames.get(k) {
-                    for v in &f.vars {
-                        let Some(addr) = v.addr else { continue };
-                        let size = type_size(model, v.var.ty).min(FP_CAP) as usize;
-                        buf.resize(size, 0);
-                        mem.read(addr, &mut buf);
-                        for &b in &buf {
-                            mix(b);
-                        }
-                    }
-                }
-                k += 1;
-            }
-        }
-        fingerprint(row, h)
+        let mut g = dec.borrow_mut();
+        let (d, arena, w) = &mut *g;
+        let mem = d.decode_row(inp, row, arena);
+        w.clear();
+        write_memory_json(&mem, w);
+        *arena = mem.into_arena();
+        fingerprint(row, hash_json(w.as_str()))
     };
 
     let t0 = Instant::now();
@@ -1291,8 +1710,8 @@ pub fn run_engine(exe: &[u8], log: &[u8], source: &str) -> Result<EngineRun, Str
     );
     let steps_time = t0.elapsed();
 
+    let (mut dec, mut arena, _) = dec.into_inner();
     let mut w = JsonWriter::new();
-    let mut arena = CellArena::default();
     let mut interior_unknown = 0;
     w.begin_object();
     // Every raw step's line (the recorder writes a step on every line
@@ -1373,7 +1792,7 @@ pub fn run_engine(exe: &[u8], log: &[u8], source: &str) -> Result<EngineRun, Str
             _ => w.null(),
         }
         w.key("memory");
-        let mem = decode_step(&trace, model, &seq, i, &mut arena);
+        let mem = dec.decode_step(inp, &seq, i, &mut arena);
         write_memory_json(&mem, &mut w);
         arena = mem.into_arena();
         w.end_object();
@@ -1529,7 +1948,9 @@ pub fn discover(repo: &Path) -> Result<Vec<Case>, String> {
 }
 
 pub struct Options {
-    pub group: Option<String>,
+    /// `--group` (repeatable).
+    pub groups: Vec<String>,
+    /// `--only` names (`name` or `group__name`).
     pub only: Vec<String>,
     pub steps_only: bool,
     /// Also write each engine golden to `<cache>/engine/<key>.json`.
@@ -1624,13 +2045,38 @@ fn run_case(case: &Case, cache: &Path, opts: &Options) -> Outcome {
     out
 }
 
+fn only_matches(c: &Case, opts: &Options) -> bool {
+    opts.only.iter().any(|o| *o == c.name || *o == c.key())
+}
+
+/// Case selection. With no `--group`, every case (narrowed by `--only` when
+/// given). A listed group contributes all its cases, or only its `--only`
+/// cases when some `--only` name belongs to it; an `--only` name in an
+/// unlisted group adds that case. So `--group stl --only deque --group dp`
+/// is stl's `deque` plus all of dp, and `--group ub --only ptr_literals` is
+/// all of ub plus the extra `ptr_literals`.
+pub fn selected(c: &Case, all: &[Case], opts: &Options) -> bool {
+    if opts.groups.is_empty() {
+        return opts.only.is_empty() || only_matches(c, opts);
+    }
+    if opts.groups.contains(&c.group) {
+        let narrowed = all
+            .iter()
+            .any(|x| x.group == c.group && only_matches(x, opts));
+        !narrowed || only_matches(c, opts)
+    } else {
+        only_matches(c, opts)
+    }
+}
+
 /// Runs the gate; returns whether it passed (no DIFF, no FAIL).
 pub fn run(repo: &Path, opts: &Options) -> Result<bool, String> {
     let cache = cache_dir()?;
-    let cases: Vec<Case> = discover(repo)?
-        .into_iter()
-        .filter(|c| opts.group.as_deref().is_none_or(|g| g == c.group))
-        .filter(|c| opts.only.is_empty() || opts.only.iter().any(|o| *o == c.name || *o == c.key()))
+    let all = discover(repo)?;
+    let cases: Vec<Case> = all
+        .iter()
+        .filter(|c| selected(c, &all, opts))
+        .cloned()
         .collect();
     if cases.is_empty() {
         return Err("no cases match".into());
@@ -1713,7 +2159,21 @@ fn summary(outcomes: &[Outcome]) -> String {
         g(Verdict::Fail),
         classes.join(" "),
         un
-    )
+    ) + &format!("; memory-classified pairs [{}]", mem_totals(outcomes))
+}
+
+/// `V1=3 V2=1 …` over every case.
+fn mem_totals(outcomes: &[Outcome]) -> String {
+    let mut m: BTreeMap<MemClass, usize> = BTreeMap::new();
+    for o in outcomes {
+        for (k, n) in o.result.mem_class_counts() {
+            *m.entry(k).or_insert(0) += n;
+        }
+    }
+    m.iter()
+        .map(|(k, n)| format!("{}={n}", k.name()))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn report(outcomes: &[Outcome], opts: &Options) -> String {
@@ -1824,6 +2284,33 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
         }
         let _ = writeln!(s);
     }
+    let _ = writeln!(
+        s,
+        "## Memory classes (every pair; all pending approval)\n\n\
+         Rules: `classify_memory` in `crates/cli/src/gate.rs`. S5m and S6m are the \
+         S5 and S6 mechanisms seen in memory; V1–V4 are listed in \
+         `pending-user-approval.md`.\n"
+    );
+    for k in MemClass::ALL {
+        let rows: Vec<String> = outcomes
+            .iter()
+            .flat_map(|o| {
+                o.result
+                    .mem_classes
+                    .iter()
+                    .filter(move |(_, _, c)| c.contains(&k))
+                    .map(move |(a, b, c)| {
+                        let names: Vec<&str> = c.iter().map(|x| x.name()).collect();
+                        format!("- `{}` old {a} new {b} ({})", o.case.key(), names.join("+"))
+                    })
+            })
+            .collect();
+        let _ = writeln!(s, "### {} ({} pairs)\n", k.name(), rows.len());
+        for r in rows {
+            let _ = writeln!(s, "{r}");
+        }
+        let _ = writeln!(s);
+    }
     let _ = writeln!(s, "## DIFF and FAIL\n");
     for o in outcomes
         .iter()
@@ -1837,7 +2324,7 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
         for n in r.steps.unclassified() {
             let _ = writeln!(s, "- old {:?} new {:?}: {}", n.old, n.new, n.what);
         }
-        for (i, p) in r.mem_diffs.iter().take(10) {
+        for (i, p) in r.mem_diffs.iter().take(40) {
             let _ = writeln!(
                 s,
                 "- memory step {i}: {}",

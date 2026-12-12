@@ -24,11 +24,8 @@
 
 pub mod ids;
 
-use crate::dwarf::DwarfModel;
+use crate::fxhash::FxHashMap;
 use crate::json::JsonWriter;
-use crate::steps::StepSequence;
-use crate::store::Trace;
-use std::collections::HashMap;
 use std::fmt::Write as _;
 
 /// `MemorySource`.
@@ -186,15 +183,37 @@ pub struct Link {
 }
 
 /// Per-step cell storage, reused across steps.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct CellArena {
     cells: Vec<Cell>,
     text: String,
     interned: String,
-    intern_map: HashMap<Box<str>, Str>,
+    intern_map: FxHashMap<Box<str>, Str>,
+    /// Identifies this arena's interned strings (a clone shares them), so
+    /// callers can cache interned [`Str`]s across steps.
+    generation: u64,
+}
+
+impl Default for CellArena {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        CellArena {
+            cells: Vec::new(),
+            text: String::new(),
+            interned: String::new(),
+            intern_map: FxHashMap::default(),
+            generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
 }
 
 impl CellArena {
+    /// See the field: interned [`Str`]s cached under one generation stay
+    /// valid for every arena with that generation.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Drops this step's cells and text; keeps allocations and interned
     /// strings.
     pub fn clear(&mut self) {
@@ -261,6 +280,65 @@ impl CellArena {
         }
     }
 
+    /// The current end of this step's text, for [`Self::since`].
+    pub fn mark(&self) -> u32 {
+        self.text.len() as u32
+    }
+
+    /// The text appended since `mark` (through [`Self::push`],
+    /// [`Self::push_fmt`], [`Self::push_copy`] or [`Self::text_mut`]).
+    pub fn since(&self, mark: u32) -> Str {
+        Str {
+            off: mark,
+            len: self.text.len() as u32 - mark,
+        }
+    }
+
+    /// The text between two marks (`from <= to <= current end`).
+    pub fn span(&self, from: u32, to: u32) -> Str {
+        debug_assert!(from <= to && to as usize <= self.text.len());
+        Str {
+            off: from,
+            len: to - from,
+        }
+    }
+
+    /// Appends `s` to this step's text (see [`Self::mark`]).
+    pub fn push(&mut self, s: &str) {
+        self.text.push_str(s);
+    }
+
+    /// Appends formatted text (see [`Self::mark`]).
+    pub fn push_fmt(&mut self, args: std::fmt::Arguments) {
+        let _ = self.text.write_fmt(args);
+    }
+
+    /// Appends a copy of `s` (a span of this step's text or an interned
+    /// string) without an intermediate buffer.
+    pub fn push_copy(&mut self, s: Str) {
+        let (off, len) = (s.off & !INTERNED, s.len);
+        let r = off as usize..(off + len) as usize;
+        if s.off & INTERNED != 0 {
+            self.text.push_str(&self.interned[r]);
+        } else {
+            // SAFETY: `r` is a span this arena handed out, so it starts and
+            // ends on char boundaries of `text`, and copying whole UTF-8
+            // sequences keeps `text` valid UTF-8.
+            unsafe { self.text.as_mut_vec() }.extend_from_within(r);
+        }
+    }
+
+    /// This step's text buffer, for writers that append directly (see
+    /// [`Self::mark`]).
+    pub fn text_mut(&mut self) -> &mut String {
+        &mut self.text
+    }
+
+    /// The cells allocated so far this step.
+    pub fn all_cells(&self) -> &[Cell] {
+        &self.cells
+    }
+
     /// A string kept across steps (type names); one copy per distinct value.
     pub fn intern(&mut self, s: &str) -> Str {
         if let Some(&r) = self.intern_map.get(s) {
@@ -297,27 +375,10 @@ pub struct VisualMemory {
 }
 
 impl VisualMemory {
-    /// Gives the arena back for the next step's [`decode_step`].
+    /// Gives the arena back for the next step's
+    /// [`decode_step`](crate::decode::decode_step).
     pub fn into_arena(self) -> CellArena {
         self.cells
-    }
-}
-
-/// The visual model of step `row` of `steps`. Takes the arena's
-/// allocations (pass it back via [`VisualMemory::into_arena`]).
-///
-/// Stub: returns an empty memory. Tasks 8–11 fill it in.
-pub fn decode_step(
-    _trace: &Trace,
-    _model: &DwarfModel,
-    _steps: &StepSequence,
-    _row: usize,
-    arena: &mut CellArena,
-) -> VisualMemory {
-    arena.clear();
-    VisualMemory {
-        cells: std::mem::take(arena),
-        ..VisualMemory::default()
     }
 }
 
