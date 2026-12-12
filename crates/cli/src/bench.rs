@@ -7,8 +7,8 @@
 //! - `record s`: an uncached `cpp-tutor record` (docker, compile, recorder);
 //! - `load ms`: the executable's DWARF, symbols and seed image;
 //! - `index ms`: indexing the log (step table, checkpoints);
-//! - `steps ms`: the visible step sequence (which decodes every raw row once
-//!   for its fingerprint);
+//! - `steps ms`: the visible step sequence (a program cut at `MAX_STEPS`
+//!   also decodes the rows its loop check fingerprints);
 //! - `seek+decode µs`: the mean `seek` + decode of one visible step;
 //! - `json ms`: the visual JSON of every visible step;
 //! - `engine ms`: load + index + steps + json.
@@ -17,12 +17,12 @@
 //! columns and of 5 for the engine's.
 
 use crate::record::{record, record_uncached, Lang};
-use crate::show::build_rows;
 use engine::decode::{Inputs, StepDecoder};
 use engine::frames::CallSites;
 use engine::json::JsonWriter;
 use engine::model::{write_memory_json, CellArena};
 use engine::program::Program;
+use engine::steps::build_model_steps;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -113,7 +113,7 @@ fn engine_times(exe: &[u8], log: &[u8], src: &str, row: &mut Row) -> Result<(), 
             syms: &prog.syms,
             sites: &sites,
         };
-        let seq = build_rows(inp, src);
+        let seq = build_model_steps(inp, src);
         steps.push(t0.elapsed());
         row.rows = seq.rows.len();
         row.raw_steps = trace.len();

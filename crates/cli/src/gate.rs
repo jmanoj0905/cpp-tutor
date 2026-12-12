@@ -39,13 +39,12 @@
 
 use crate::jsonv::{self, Json};
 use crate::record::{record, Lang};
-use engine::decode::{hash_json, Inputs, StepDecoder};
+use engine::decode::{Inputs, StepDecoder};
 use engine::frames::{frames_at, CallSites, UNKNOWN};
 use engine::json::JsonWriter;
 use engine::model::{write_memory_json, CellArena};
 use engine::program::Program;
-use engine::steps::{build_steps, fingerprint, StepRow};
-use std::cell::RefCell;
+use engine::steps::build_model_steps;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -2398,36 +2397,12 @@ pub fn run_engine(exe: &[u8], log: &[u8], source: &str) -> Result<EngineRun, Str
         syms,
         sites: &sites,
     };
-    // The decoder, arena and JSON buffer are shared by the fingerprint
-    // (during `build_steps`) and the output below.
-    let dec = RefCell::new((
-        StepDecoder::default(),
-        CellArena::default(),
-        JsonWriter::new(),
-    ));
-    // A row's state: the hash of its visual model's JSON, each frame decoded
-    // from its `frame_source` step (a fixed call row's callee from the next
-    // raw step, without a return value).
-    let fp = |row: &StepRow| -> u64 {
-        let mut g = dec.borrow_mut();
-        let (d, arena, w) = &mut *g;
-        let mem = d.decode_row(inp, row, arena);
-        w.clear();
-        write_memory_json(&mem, w);
-        *arena = mem.into_arena();
-        fingerprint(row, hash_json(w.as_str()))
-    };
-
     let t0 = Instant::now();
-    let seq = build_steps(
-        &trace,
-        |i| frames_at(&trace, model, syms, &sites, i, &trace.seek(i)),
-        fp,
-        source,
-    );
+    let seq = build_model_steps(inp, source);
     let steps_time = t0.elapsed();
 
-    let (mut dec, mut arena, _) = dec.into_inner();
+    let mut dec = StepDecoder::default();
+    let mut arena = CellArena::default();
     let mut w = JsonWriter::new();
     let mut interior_unknown = 0;
     w.begin_object();

@@ -40,7 +40,9 @@ pub use limits::{
     DISPLAY_CAP, LOOP_MSG_TEMPLATE, SPIN_RUN, TOO_LONG_MSG,
 };
 
+use crate::decode::{Inputs, StepDecoder};
 use crate::dwarf::{DwarfModel, FuncId};
+use crate::model::{hash_memory, CellArena};
 use crate::frames::{frames_at, CallSites, Frame, FrameId, Symbols};
 use crate::store::{self, Trace};
 use filter::Work;
@@ -307,6 +309,28 @@ pub fn build_steps_with<'a>(
     fix_call_frames(&mut rows);
     fix_precall_lines(&mut rows);
     apply_step_limits(rows, fingerprint, max_steps_exceeded, spin, DISPLAY_CAP)
+}
+
+/// The visible steps of a recording with the visual model as each row's
+/// state: [`build_steps`] fingerprinting a row by [`hash_memory`] of its
+/// decoded model (equal exactly when the models' JSON is equal). Rows are
+/// fingerprinted only where the step limits need them (at `MAX_STEPS`).
+pub fn build_model_steps<'a>(inp: Inputs<'a, '_>, source: &str) -> StepSequence<'a> {
+    let mut dec = StepDecoder::default();
+    let mut arena = CellArena::default();
+    let fp = |row: &StepRow| -> u64 {
+        let mem = dec.decode_row(inp, row, &mut arena);
+        let h = hash_memory(&mem);
+        arena = mem.into_arena();
+        fingerprint(row, h)
+    };
+    let (trace, model, syms, sites) = (inp.trace, inp.model, inp.syms, inp.sites);
+    build_steps(
+        trace,
+        |i| frames_at(trace, model, syms, sites, i, &trace.seek(i)),
+        fp,
+        source,
+    )
 }
 
 /// [`build_steps`] over a recorded trace: one [`CallSites`] table, then

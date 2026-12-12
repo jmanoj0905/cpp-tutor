@@ -7,20 +7,20 @@
 //! - `full_json_shortest_path_dag`: the visual model JSON of every step of
 //!   shortestPathDAG (today's largest fixture), < 20 ms.
 //!
-//! Steps are built once, outside the timed loops, with the gate's
-//! fingerprint (the decoded model's JSON hash). `index_*` and
-//! `seek_decode_json_10k_values` are informational.
+//! Steps are built once, outside the timed loops, by
+//! `engine::steps::build_model_steps` (as the gate builds them). `index_*`,
+//! `seek_decode_10k_values_cold` and `seek_decode_json_10k_values` are
+//! informational.
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use engine::decode::{hash_json, Inputs, StepDecoder};
-use engine::frames::{frames_at, CallSites};
+use engine::decode::{Inputs, StepDecoder};
+use engine::frames::CallSites;
 use engine::json::JsonWriter;
 use engine::model::{write_memory_json, CellArena};
 use engine::program::Program;
-use engine::steps::{build_steps, fingerprint, StepRow, StepSequence};
+use engine::steps::build_model_steps;
 use engine::CHECKPOINT_EVERY;
 use flate2::read::GzDecoder;
-use std::cell::RefCell;
 use std::hint::black_box;
 use std::io::Read;
 use std::path::PathBuf;
@@ -42,27 +42,6 @@ fn source(rel: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-/// The gate's step sequence: rows fingerprinted by their model's JSON.
-fn steps<'a>(inp: Inputs<'a, '_>, src: &str) -> StepSequence<'a> {
-    let dec = RefCell::new((StepDecoder::default(), CellArena::default(), JsonWriter::new()));
-    let fp = |row: &StepRow| -> u64 {
-        let mut g = dec.borrow_mut();
-        let (d, arena, w) = &mut *g;
-        let mem = d.decode_row(inp, row, arena);
-        w.clear();
-        write_memory_json(&mem, w);
-        *arena = mem.into_arena();
-        fingerprint(row, hash_json(w.as_str()))
-    };
-    let (trace, model, syms, sites) = (inp.trace, inp.model, inp.syms, inp.sites);
-    build_steps(
-        trace,
-        |i| frames_at(trace, model, syms, sites, i, &trace.seek(i)),
-        fp,
-        src,
-    )
-}
-
 fn bench_10k(c: &mut Criterion) {
     let (exe, log) = (data("bench_10k.exe.gz"), data("bench_10k.tlog.gz"));
     let src = data("bench_10k.cpp");
@@ -77,7 +56,7 @@ fn bench_10k(c: &mut Criterion) {
         syms: &prog.syms,
         sites: &sites,
     };
-    let seq = steps(inp, &src);
+    let seq = build_model_steps(inp, &src);
     let mut dec = StepDecoder::default();
     let mut arena = CellArena::default();
     // The row with the most cells; among those, the furthest from a
@@ -117,6 +96,15 @@ fn bench_10k(c: &mut Criterion) {
             n
         })
     });
+    // A fresh decoder and arena per call: dispatch caches, interned type
+    // and index names, and buffers all built from empty (informational).
+    c.bench_function("seek_decode_10k_values_cold", |b| {
+        b.iter(|| {
+            let mut d = StepDecoder::default();
+            let mut a = CellArena::default();
+            d.decode_row(inp, black_box(row), &mut a).cells.len()
+        })
+    });
     let mut w = JsonWriter::new();
     c.bench_function("seek_decode_json_10k_values", |b| {
         b.iter(|| {
@@ -144,7 +132,7 @@ fn bench_dag(c: &mut Criterion) {
         syms: &prog.syms,
         sites: &sites,
     };
-    let seq = steps(inp, &src);
+    let seq = build_model_steps(inp, &src);
     eprintln!("shortestPathDAG: {} raw steps, {} rows", trace.len(), seq.rows.len());
     let mut dec = StepDecoder::default();
     let mut arena = CellArena::default();

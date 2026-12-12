@@ -17,7 +17,7 @@ record() { # <name> <source>
   gzip -9 -n -c "$dir/run.tlog" > "$here/$1.tlog.gz"
 }
 
-for name in loops_returns heap_interior statics_globals ptr_literals; do
+for name in loops_returns heap_interior statics_globals ptr_literals long_run; do
   record "$name" "tracer/equivalence/$name.cpp"
 done
 record dwarf_types "crates/engine/tests/data/dwarf_types.cpp"

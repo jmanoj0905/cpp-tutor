@@ -1,7 +1,7 @@
-// Synthetic budget program (Task 12): about 2,000 visible steps over a
-// 10,000-element vector<int> plus an array of 500 structs, so every step
-// past the setup shows over 10k values. The fill runs in libstdc++ headers
-// (std::iota), whose instructions don't count as user-code steps.
+// Synthetic budget program (Task 12): a 10,000-element vector<int> and 500
+// structs (filled in libstdc++ headers, which don't count as user steps),
+// then a loop that runs into MAX_STEPS: the recording is cut there and never
+// returns, leaving about 2,000 visible steps that each show over 10k values.
 #include <numeric>
 #include <vector>
 

@@ -109,25 +109,47 @@ pub fn fix_precall_lines(rows: &mut [StepRow]) {
 
 /// `step_limits._loop_cut_index`: keep through the second occurrence of the
 /// final state, if there was a distinct state between the two sightings.
-fn loop_cut_index(fps: &[u64]) -> Option<usize> {
-    let n = fps.len();
+/// Fingerprints lazily: the last row, then rows from the start until the
+/// second sighting (the same answer as over every row's fingerprint).
+fn loop_cut_index(rows: &[StepRow], fingerprint: &mut impl FnMut(&StepRow) -> u64) -> Option<usize> {
+    let n = rows.len();
     if n < 2 {
         return None;
     }
-    let last = fps[n - 1];
+    let last_row = &rows[n - 1];
+    let last = fingerprint(last_row);
     let mut first = None;
-    for i in 0..n {
-        if fps[i] != last {
+    // Whether a distinct state was seen since the first sighting.
+    let mut body = false;
+    for (i, row) in rows.iter().enumerate() {
+        // A row whose line, frames or return value differ from the last
+        // row's has a different fingerprint (they are hashed into it), so
+        // its memory need not be decoded to tell.
+        let differs = if i == n - 1 {
+            false
+        } else {
+            !same_shape(row, last_row) || fingerprint(row) != last
+        };
+        if differs {
+            body |= first.is_some();
             continue;
         }
-        let Some(f) = first else {
+        if first.is_none() {
             first = Some(i);
             continue;
-        };
-        let has_body = fps[f + 1..i].iter().any(|&x| x != last);
-        return has_body.then_some(i + 1);
+        }
+        return body.then_some(i + 1);
     }
     None
+}
+
+/// Whether two rows agree on everything [`super::fingerprint`] hashes
+/// besides the memory state.
+fn same_shape(a: &StepRow, b: &StepRow) -> bool {
+    a.line == b.line
+        && a.ret_value == b.ret_value
+        && a.frames.len() == b.frames.len()
+        && a.frames.iter().zip(&b.frames).all(|(x, y)| x.frame_id == y.frame_id)
 }
 
 /// `step_limits.apply_step_limits`. The label replaces the last row's event
@@ -151,8 +173,7 @@ pub fn apply_step_limits<'a>(
                 label: Some(Label::InfiniteLoop { line }),
             };
         }
-        let fps: Vec<u64> = rows.iter().map(&mut fingerprint).collect();
-        if let Some(cut) = loop_cut_index(&fps) {
+        if let Some(cut) = loop_cut_index(&rows, &mut fingerprint) {
             rows.truncate(cut);
             let line = rows[cut - 1].line;
             return StepSequence {

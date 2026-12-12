@@ -2,36 +2,13 @@
 //! reuses its cached recording) and prints one visible step's visual JSON.
 
 use crate::record::{record, Lang};
-use engine::decode::{hash_json, Inputs, StepDecoder};
-use engine::frames::{frames_at, CallSites};
+use engine::decode::{Inputs, StepDecoder};
+use engine::frames::CallSites;
 use engine::json::JsonWriter;
 use engine::model::{write_memory_json, CellArena};
 use engine::program::Program;
-use engine::steps::{build_steps, fingerprint, StepRow, StepSequence};
-use std::cell::RefCell;
+use engine::steps::build_model_steps;
 use std::path::Path;
-
-/// The visible steps of a recording, as the gate builds them: each row
-/// fingerprinted by the hash of its visual model's JSON.
-pub fn build_rows<'a>(inp: Inputs<'a, '_>, source: &str) -> StepSequence<'a> {
-    let dec = RefCell::new((StepDecoder::default(), CellArena::default(), JsonWriter::new()));
-    let fp = |row: &StepRow| -> u64 {
-        let mut g = dec.borrow_mut();
-        let (d, arena, w) = &mut *g;
-        let mem = d.decode_row(inp, row, arena);
-        w.clear();
-        write_memory_json(&mem, w);
-        *arena = mem.into_arena();
-        fingerprint(row, hash_json(w.as_str()))
-    };
-    let (trace, model, syms, sites) = (inp.trace, inp.model, inp.syms, inp.sites);
-    build_steps(
-        trace,
-        |i| frames_at(trace, model, syms, sites, i, &trace.seek(i)),
-        fp,
-        source,
-    )
-}
 
 /// Writes step `step` of `exe` + `log` as
 /// `{"step", "steps", "line", "event", "memory"}`. An out-of-range step is
@@ -46,7 +23,7 @@ pub fn step_json(exe: &[u8], log: &[u8], source: &str, step: usize) -> Result<St
         syms: &prog.syms,
         sites: &sites,
     };
-    let seq = build_rows(inp, source);
+    let seq = build_model_steps(inp, source);
     if step >= seq.rows.len() {
         return Err(format!(
             "step {step} out of range: the program has {} visible steps",

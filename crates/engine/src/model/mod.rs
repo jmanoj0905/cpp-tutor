@@ -587,3 +587,315 @@ pub fn write_memory_json(m: &VisualMemory, out: &mut JsonWriter) {
     out.end_array();
     out.end_object();
 }
+
+// ------------------------------------------------------------ hashing --
+
+/// A word-at-a-time hash over a byte stream: bytes are packed into 64-bit
+/// words in stream order whatever the call boundaries, so equal streams
+/// hash equal however they were fed.
+struct Fnv {
+    h: u64,
+    word: u64,
+    n: u32,
+}
+
+impl Fnv {
+    fn new() -> Fnv {
+        Fnv {
+            h: 0xcbf2_9ce4_8422_2325,
+            word: 0,
+            n: 0,
+        }
+    }
+    #[inline]
+    fn mix(&mut self, w: u64) {
+        self.h = (self.h.rotate_left(5) ^ w).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    #[inline]
+    fn bytes(&mut self, mut b: &[u8]) {
+        while self.n != 0 && !b.is_empty() {
+            self.word |= (b[0] as u64) << (8 * self.n);
+            self.n += 1;
+            b = &b[1..];
+            if self.n == 8 {
+                let w = self.word;
+                self.mix(w);
+                self.word = 0;
+                self.n = 0;
+            }
+        }
+        let mut chunks = b.chunks_exact(8);
+        for c in &mut chunks {
+            self.mix(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+        for &x in chunks.remainder() {
+            self.word |= (x as u64) << (8 * self.n);
+            self.n += 1;
+        }
+    }
+    #[inline]
+    fn byte(&mut self, x: u8) {
+        self.bytes(&[x]);
+    }
+    fn finish(mut self) -> u64 {
+        let w = self.word ^ ((self.n as u64) << 59);
+        self.mix(w);
+        // A final avalanche, so nearby inputs spread over the whole word.
+        let mut h = self.h;
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 33;
+        h
+    }
+    /// A length-prefixed string (an injective encoding of any text).
+    #[inline]
+    fn str(&mut self, s: &str) {
+        self.bytes(&(s.len() as u32).to_le_bytes());
+        self.bytes(s.as_bytes());
+    }
+    fn opt_str(&mut self, a: &CellArena, s: Option<Str>) {
+        match s {
+            Some(s) => {
+                self.byte(1);
+                self.str(a.get(s));
+            }
+            None => self.byte(0),
+        }
+    }
+    fn opt_bool(&mut self, b: Option<bool>) {
+        self.byte(match b {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        });
+    }
+}
+
+/// `0x` and upper-case hex digits of `n`, on the stack.
+fn hex(n: u64) -> ([u8; 18], usize) {
+    let mut buf = [0u8; 18];
+    buf[0] = b'0';
+    buf[1] = b'x';
+    let d = if n == 0 {
+        1
+    } else {
+        (64 - n.leading_zeros()).div_ceil(4) as usize
+    };
+    for i in 0..d {
+        buf[2 + i] = b"0123456789ABCDEF"[((n >> (4 * (d - 1 - i))) & 0xf) as usize];
+    }
+    (buf, d + 2)
+}
+
+/// An address as its output text (`0x…` upper-case hex, or the token), so
+/// two addresses hash equal exactly when they print equal.
+fn hash_addr(h: &mut Fnv, a: &CellArena, addr: Addr) {
+    match addr {
+        Addr::Num(n) => {
+            let (buf, len) = hex(n);
+            h.bytes(&(len as u32).to_le_bytes());
+            h.bytes(&buf[..len]);
+        }
+        Addr::Text(s) => h.str(a.get(s)),
+    }
+}
+
+/// The bytes [`crate::json::escape_into`] writes for `s`.
+fn hash_json_string(h: &mut Fnv, s: &str) {
+    h.byte(b'"');
+    for c in s.chars() {
+        match c {
+            '"' => h.bytes(b"\\\""),
+            '\\' => h.bytes(b"\\\\"),
+            '\n' => h.bytes(b"\\n"),
+            '\r' => h.bytes(b"\\r"),
+            '\t' => h.bytes(b"\\t"),
+            '\u{8}' => h.bytes(b"\\b"),
+            '\u{c}' => h.bytes(b"\\f"),
+            c if (c as u32) < 0x20 => {
+                let mut b = *b"\\u00XX";
+                b[4] = b"0123456789abcdef"[(c as usize) >> 4];
+                b[5] = b"0123456789abcdef"[(c as usize) & 0xf];
+                h.bytes(&b);
+            }
+            c => {
+                let mut b = [0u8; 4];
+                h.bytes(c.encode_utf8(&mut b).as_bytes());
+            }
+        }
+    }
+    h.byte(b'"');
+}
+
+/// A raw value as the bytes of its JSON text, then a NUL (JSON text never
+/// holds one), so values that print the same hash the same whatever their
+/// variant ([`Raw::Json`] against [`Raw::Array`], `Int` against `UInt`).
+fn hash_raw(h: &mut Fnv, a: &CellArena, raw: Raw) {
+    /// The text an enclosing array embeds (see [`CellArena::push_raw`]).
+    fn embedded(h: &mut Fnv, a: &CellArena, raw: Raw) {
+        match raw {
+            Raw::Json(s) => h.bytes(a.get(s).as_bytes()),
+            Raw::Array { addr, kids } => {
+                h.bytes(b"[\"C_ARRAY\",\"");
+                let (buf, len) = hex(addr);
+                h.bytes(&buf[..len]);
+                h.bytes(b"\"");
+                for k in kids.indices() {
+                    h.bytes(b",");
+                    embedded(h, a, a.cells[k].raw);
+                }
+                h.bytes(b"]");
+            }
+            _ => h.bytes(b"null"),
+        }
+    }
+    if raw == Raw::Absent {
+        h.byte(0);
+        return;
+    }
+    h.byte(1);
+    let mut nb = crate::decode::StackBuf::<64>::new();
+    match raw {
+        Raw::Absent => {}
+        Raw::Null => h.bytes(b"null"),
+        Raw::Bool(b) => h.bytes(if b { b"true" } else { b"false" }),
+        Raw::Int(v) => {
+            let _ = write!(nb, "{v}");
+            h.bytes(nb.as_str().as_bytes());
+        }
+        Raw::UInt(v) => {
+            let _ = write!(nb, "{v}");
+            h.bytes(nb.as_str().as_bytes());
+        }
+        Raw::Float(v) => {
+            // `JsonWriter::f64`.
+            if !v.is_finite() {
+                h.bytes(b"null");
+            } else if v == v.trunc() && v.abs() < 1e21 {
+                let _ = write!(nb, "{}", v as i128);
+                h.bytes(nb.as_str().as_bytes());
+            } else if write!(nb, "{v}").is_ok() {
+                h.bytes(nb.as_str().as_bytes());
+            } else {
+                h.bytes(format!("{v}").as_bytes());
+            }
+        }
+        Raw::Str(s) => hash_json_string(h, a.get(s)),
+        Raw::Json(_) | Raw::Array { .. } => embedded(h, a, raw),
+    }
+    h.byte(0);
+}
+
+fn hash_cells(h: &mut Fnv, a: &CellArena, r: CellRange) {
+    h.bytes(&r.len.to_le_bytes());
+    for i in r.indices() {
+        hash_cell(h, a, &a.cells[i]);
+    }
+}
+
+fn hash_cell(h: &mut Fnv, a: &CellArena, c: &Cell) {
+    h.str(a.get(c.id));
+    h.str(a.get(c.name));
+    h.str(c.source.as_str());
+    h.str(c.kind.as_str());
+    match c.address {
+        Some(x) => {
+            h.byte(1);
+            hash_addr(h, a, x);
+        }
+        None => h.byte(0),
+    }
+    h.opt_str(a, c.ty);
+    h.str(a.get(c.display_value));
+    hash_raw(h, a, c.raw);
+    match c.target_address {
+        Some(x) => {
+            h.byte(1);
+            hash_addr(h, a, x);
+        }
+        None => h.byte(0),
+    }
+    h.opt_str(a, c.target_id);
+    h.opt_bool(c.unresolved);
+    match c.children {
+        Some(ch) => {
+            h.byte(1);
+            hash_cells(h, a, ch);
+        }
+        None => h.byte(0),
+    }
+    match c.length {
+        Some(n) => {
+            h.byte(1);
+            h.bytes(&n.to_le_bytes());
+        }
+        None => h.byte(0),
+    }
+    h.opt_str(a, c.element_type);
+    h.opt_str(a, c.container_kind);
+    match c.heap_kind {
+        Some(k) => {
+            h.byte(1);
+            h.str(k.as_str());
+        }
+        None => h.byte(0),
+    }
+    h.opt_bool(c.placeholders);
+    h.opt_str(a, c.note);
+    h.opt_bool(c.internal);
+}
+
+/// A hash of `m` taken from the cells directly, without writing JSON: two
+/// models hash equal exactly when [`write_memory_json`] writes them equal
+/// (up to 64-bit collisions). Every field is fed as the text it prints as,
+/// length-prefixed or terminated, in the writer's order.
+pub fn hash_memory(m: &VisualMemory) -> u64 {
+    let a = &m.cells;
+    let mut h = Fnv::new();
+    hash_cells(&mut h, a, m.globals);
+    h.bytes(&(m.frames.len() as u32).to_le_bytes());
+    for f in &m.frames {
+        h.str(a.get(f.id));
+        h.str(a.get(f.name));
+        hash_cells(&mut h, a, f.cells);
+    }
+    hash_cells(&mut h, a, m.heap);
+    h.bytes(&(m.links.len() as u32).to_le_bytes());
+    for l in &m.links {
+        h.str(a.get(l.from_id));
+        h.str(a.get(l.from_name));
+        h.str(a.get(l.to_id));
+        hash_addr(&mut h, a, l.target_address);
+    }
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Fnv;
+
+    /// The stream hash depends on the bytes alone, not on how they were split.
+    #[test]
+    fn stream_hash_ignores_call_boundaries() {
+        let text: Vec<u8> = (0..61u8).map(|i| i.wrapping_mul(37)).collect();
+        let whole = {
+            let mut h = Fnv::new();
+            h.bytes(&text);
+            h.finish()
+        };
+        for split in 0..text.len() {
+            for split2 in split..text.len() {
+                let mut h = Fnv::new();
+                h.bytes(&text[..split]);
+                h.bytes(&text[split..split2]);
+                for &b in &text[split2..] {
+                    h.byte(b);
+                }
+                assert_eq!(h.finish(), whole, "{split} {split2}");
+            }
+        }
+        let mut h = Fnv::new();
+        h.bytes(&text[..60]);
+        assert_ne!(h.finish(), whole);
+    }
+}
