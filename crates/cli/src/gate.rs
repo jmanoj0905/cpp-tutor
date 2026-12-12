@@ -150,8 +150,8 @@ impl StepRec {
 
 /// Classes of step-sequence differences (old pipeline vs engine). Every one
 /// is pending the user's approval (`pending-user-approval.md`); the gate
-/// counts them as classified, not `DIFF`. The old frame ids (and, for S10,
-/// some lines) came from Valgrind's stale guest registers, so these are
+/// counts them as classified, not `DIFF`. The old frame ids came from
+/// Valgrind's stale guest registers, so these are
 /// artefacts of the old sequence that the new log cannot reproduce. Each
 /// class's exact rule is documented where it is detected
 /// ([`pre_classify`], [`classify_gaps`], [`compare_steps`]).
@@ -182,13 +182,10 @@ pub enum StepClass {
     S8,
     /// An old `step_line` right before the `exception` row on its line.
     S9,
-    /// Old rows on lines no executed instruction has (stale-PC line), and a
-    /// garbage `__return__` from a function returning a non-scalar.
-    S10,
 }
 
 impl StepClass {
-    pub const ALL: [StepClass; 12] = [
+    pub const ALL: [StepClass; 11] = [
         StepClass::S1,
         StepClass::S2,
         StepClass::S3,
@@ -200,7 +197,6 @@ impl StepClass {
         StepClass::S7,
         StepClass::S8,
         StepClass::S9,
-        StepClass::S10,
     ];
 
     pub fn name(self) -> &'static str {
@@ -216,7 +212,6 @@ impl StepClass {
             StepClass::S7 => "S7",
             StepClass::S8 => "S8",
             StepClass::S9 => "S9",
-            StepClass::S10 => "S10",
         }
     }
 }
@@ -324,28 +319,8 @@ fn field_diffs(o: &StepRec, n: &StepRec, user: &HashSet<&str>) -> (Vec<String>, 
     (d, relaxed)
 }
 
-/// Facts about the engine's run that some class rules need as evidence.
-#[derive(Debug, Clone, Default)]
-pub struct RunFacts {
-    /// The line of every raw step of the engine's run (the recorder writes a
-    /// step on every line change in user code), indexed by raw step. `None`
-    /// when unknown (hand-made goldens): the rules that need it do not fire.
-    pub raw_lines: Option<Vec<i64>>,
-}
-
 /// Aligns `old` with `new` and notes every difference; see the module docs.
 pub fn compare_steps(old: &[StepRec], new: &[StepRec]) -> StepCompare {
-    compare_steps_with(old, new, &RunFacts::default())
-}
-
-/// The fp part of a `0x{FP}_{depth}` frame id.
-fn id_fp(id: &str) -> Option<u64> {
-    let hex = id.strip_prefix("0x")?.split('_').next()?;
-    u64::from_str_radix(hex, 16).ok()
-}
-
-/// [`compare_steps`] with run facts (see [`RunFacts`]).
-pub fn compare_steps_with(old: &[StepRec], new: &[StepRec], facts: &RunFacts) -> StepCompare {
     let user: HashSet<&str> = new
         .iter()
         .flat_map(|r| r.frames.iter().map(String::as_str))
@@ -418,8 +393,6 @@ pub fn compare_steps_with(old: &[StepRec], new: &[StepRec], facts: &RunFacts) ->
             (relaxed_key || relaxed_fn).then_some(StepClass::S6)
         } else if d.len() == 1 && d[0].starts_with("func_name ") && s8_pair(o, nw) {
             Some(StepClass::S8)
-        } else if d.len() == 1 && d[0].starts_with("returns ") && s10_return(o, nw) {
-            Some(StepClass::S10)
         } else {
             None
         };
@@ -446,7 +419,7 @@ pub fn compare_steps_with(old: &[StepRec], new: &[StepRec], facts: &RunFacts) ->
         let k = next.unwrap_or(out.pairs.len());
         let before = k.checked_sub(1).map(|p| out.pairs[p]);
         let after = next.map(|p| out.pairs[p]);
-        let mut notes = classify_gaps(old, new, &pre, go, gn, (before, after), facts);
+        let mut notes = classify_gaps(old, new, &pre, go, gn, (before, after));
         let ctx = |p: Option<(usize, usize)>| {
             p.map_or("-".to_string(), |(i, _)| {
                 format!("old#{i} {}", old[i].with_ids())
@@ -458,38 +431,8 @@ pub fn compare_steps_with(old: &[StepRec], new: &[StepRec], facts: &RunFacts) ->
         }
         out.notes.extend(notes);
     }
-    s10_new_side(old, new, &mut out.notes);
     out.notes.sort_by_key(|r| (r.old.or(r.new), r.new));
     out
-}
-
-/// **S10** (new side): an unclassified new-only `step_line` in the gap that
-/// starts at the aligned old row `a` closing an S10 old row's gap `(b, a)`,
-/// with the S10 row's stack, on the line of `old[b]` or `old[a]`: the
-/// engine's real re-visit of the lines around where the old trace showed
-/// a stale line instead.
-fn s10_new_side(old: &[StepRec], new: &[StepRec], notes: &mut [RowNote]) {
-    let anchors: Vec<(usize, usize, usize)> = notes
-        .iter()
-        .filter(|n| n.class == Some(StepClass::S10) && n.side == Side::Old)
-        .filter_map(|n| Some((n.old?, n.gap.0?, n.gap.1?)))
-        .collect();
-    for x in notes
-        .iter_mut()
-        .filter(|x| x.class.is_none() && x.side == Side::New)
-    {
-        let Some(j) = x.new else { continue };
-        let nr = &new[j];
-        let hit = anchors.iter().any(|&(i, b, a)| {
-            x.gap.0 == Some(a)
-                && is(nr, "step_line")
-                && nr.frames == old[i].frames
-                && (nr.line == old[b].line || nr.line == old[a].line)
-        });
-        if hit {
-            x.class = Some(StepClass::S10);
-        }
-    }
 }
 
 fn names(r: &StepRec) -> &[String] {
@@ -511,33 +454,6 @@ fn parent_ids(r: &StepRec) -> &[String] {
 fn s8_pair(o: &StepRec, n: &StepRec) -> bool {
     let k = o.frames.len();
     is(o, "call") && k >= 2 && o.func_name == o.frames[k - 2] && n.func_name == n.frames[k - 1]
-}
-
-/// **S10** (return part): an aligned `return` pair that differs only in a
-/// `__return__` both sides have, at the same depth, where both values are
-/// 32-bit integers whose unsigned form lies within 64 KiB of the low 32
-/// bits of one of that side's frame pointers: a stack address left in the
-/// return register by a function that returns a non-scalar (the old
-/// pipeline treats any `return <expr>;` as an `int`).
-fn s10_return(o: &StepRec, n: &StepRec) -> bool {
-    let stacky = |r: &StepRec| {
-        r.returns.len() == 1
-            && r.returns[0].1.parse::<i64>().is_ok_and(|v| {
-                let u = (v as i32) as u32 as u64;
-                v >= i32::MIN as i64
-                    && v <= i32::MAX as i64
-                    && r.frame_ids
-                        .iter()
-                        .filter_map(|id| id_fp(id))
-                        .any(|fp| (fp & 0xFFFF_FFFF).abs_diff(u) < 0x1_0000)
-            })
-    };
-    is(o, "return")
-        && o.returns.len() == 1
-        && n.returns.len() == 1
-        && o.returns[0].0 == n.returns[0].0
-        && stacky(o)
-        && stacky(n)
 }
 
 /// S3's head row `X`: an old `step_line` right after a `return` row `R`,
@@ -688,12 +604,6 @@ pub type GapBounds = (Option<(usize, usize)>, Option<(usize, usize)>);
 ///   same line, stack and frame ids (the old trace had one record per
 ///   instruction, so the faulting instruction was a second record on the
 ///   line; the engine's recorder has one step per line run).
-/// - **S10** (with [`RunFacts::raw_lines`]) `o` is a `step_line` on a line
-///   that none of the engine's raw steps between the aligned rows around
-///   the gap ran on (the recorder writes a step on every line change, so
-///   no instruction of that line ran there: a line taken from the stale
-///   PC); or `o` is a `step_line` right after such a row, with the same
-///   stack and ids, back on the line of the row before it.
 ///
 /// New-only row `n[j]`:
 /// - **S1** in a gap with an S1 old row `X`: `n[j]` is the `call` `X`
@@ -707,16 +617,16 @@ pub type GapBounds = (Option<(usize, usize)>, Option<(usize, usize)>);
 ///   but different frame ids (an id change: the filter drops the first point
 ///   after one).
 /// - **S4b** the `}` step merged into the old `return`: `n[j]` is a
-///   `step_line` followed by the `return` on the same line with the same
-///   stack, it is the gap's only new row, the gap's old rows (if any) are
+///   `step_line` on another line than the aligned new row before it,
+///   followed by the `return` on the same line with the same stack and
+///   frame ids, it is the gap's only new row, the gap's old rows (if any) are
 ///   all classified artefacts, and that `return` is aligned with an old
 ///   `return` on the same line and stack (so the old trace has no row of
 ///   its own for the step). The golden
 ///   carries no frame-id evidence for this shape: the old point it lost is
 ///   the `ret` after the row, which the golden never shows.
 ///
-/// S6, S8 and the return part of S10 are aligned-pair classes (see
-/// [`compare_steps_with`]).
+/// S6 and S8 are aligned-pair classes (see [`compare_steps`]).
 pub fn classify_gaps(
     old: &[StepRec],
     new: &[StepRec],
@@ -724,7 +634,6 @@ pub fn classify_gaps(
     go: &[usize],
     gn: &[usize],
     bounds: GapBounds,
-    facts: &RunFacts,
 ) -> Vec<RowNote> {
     let mut old_class: Vec<Option<StepClass>> = go.iter().map(|&i| pre[i]).collect();
     let mut new_class: Vec<Option<StepClass>> = vec![None; gn.len()];
@@ -760,7 +669,7 @@ pub fn classify_gaps(
         }
     }
 
-    // S7, S9, S10, S3b on the remaining old rows
+    // S7, S9, S3b on the remaining old rows
     for k in 0..go.len() {
         if old_class[k].is_some() {
             continue;
@@ -782,29 +691,6 @@ pub fn classify_gaps(
         }) {
             old_class[k] = Some(StepClass::S9);
             continue;
-        }
-        if let Some(lines) = &facts.raw_lines {
-            // The engine's raw steps between the aligned rows around the gap.
-            let lo = bounds.0.and_then(|(_, j)| new[j].raw).unwrap_or(0);
-            let hi = bounds
-                .1
-                .and_then(|(_, j)| new[j].raw)
-                .unwrap_or(lines.len().saturating_sub(1));
-            let ran = lines
-                .get(lo..=hi.min(lines.len().saturating_sub(1)))
-                .is_some_and(|r| r.contains(&o.line));
-            if !ran {
-                old_class[k] = Some(StepClass::S10);
-                continue;
-            }
-            let prev_s10 = k > 0 && go[k - 1] + 1 == i && old_class[k - 1] == Some(StepClass::S10);
-            if prev_s10 && i >= 2 {
-                let (b, x) = (&old[i - 2], &old[i - 1]);
-                if o.line == b.line && o.frames == x.frames && o.frame_ids == x.frame_ids {
-                    old_class[k] = Some(StepClass::S10);
-                    continue;
-                }
-            }
         }
         // S7
         let Some(kc) = go.iter().position(|&x| x == i + 1) else {
@@ -855,9 +741,11 @@ pub fn classify_gaps(
                 new_class[0] = Some(StepClass::S4);
             } else if is(n, "step_line")
                 && na == j + 1
+                && n.line != new[nb].line
                 && is(&new[na], "return")
                 && new[na].line == n.line
                 && new[na].frames == n.frames
+                && new[na].frame_ids == n.frame_ids
                 && is(after, "return")
                 && after.line == n.line
                 && after.frames == n.frames
@@ -1453,8 +1341,9 @@ fn frame_names(m: &Json) -> Vec<&str> {
     arr(m, "frames").iter().map(|f| str_of(f, "name")).collect()
 }
 
-/// S6: rename old frames the engine names `???` (with their ids).
-fn normalise_s6(old: &mut Json, new: &Json) -> bool {
+/// S6: rename old frames the engine names `???` (with their ids), unless
+/// the old name is a user function (`user`).
+fn normalise_s6(old: &mut Json, new: &Json, user: &HashSet<String>) -> bool {
     let nn: Vec<String> = frame_names(new).iter().map(|s| s.to_string()).collect();
     let mut hit = false;
     if let Some(frames) = arr_mut(old, "frames") {
@@ -1463,7 +1352,11 @@ fn normalise_s6(old: &mut Json, new: &Json) -> bool {
         }
         for (f, n) in frames.iter_mut().zip(&nn) {
             let name = str_of(f, "name").to_string();
-            if n == UNKNOWN && name != UNKNOWN && arr(f, "cells").is_empty() {
+            if n == UNKNOWN
+                && name != UNKNOWN
+                && !user.contains(&name)
+                && arr(f, "cells").is_empty()
+            {
                 let id = str_of(f, "id").to_string();
                 let rest = id.strip_prefix(name.as_str()).unwrap_or(&id).to_string();
                 if let Some(v) = f.get_mut("name") {
@@ -1485,6 +1378,10 @@ pub struct MemFacts<'a> {
     pub new: &'a [Json],
     /// Old rows the step comparison classified, with their class.
     pub old_class: &'a HashMap<usize, StepClass>,
+    /// User-code function names: the engine golden's `user_funcs` (every
+    /// DWARF subprogram) plus every engine frame name but `???`. S6m never
+    /// renames one of these.
+    pub user: &'a HashSet<String>,
 }
 
 fn parse_hex(s: &str) -> Option<i128> {
@@ -1824,7 +1721,8 @@ fn same(o: &Json, n: &Json) -> bool {
 /// (a `DIFF`). Normalisations apply first, then one exclusive class:
 ///
 /// - **S6m** (normalisation): an old frame with no cells at a position the
-///   engine names `???` takes the name `???` (and the matching id).
+///   engine names `???`, whose name is not a user function
+///   ([`MemFacts::user`]), takes the name `???` (and the matching id).
 /// - **V1** (normalisation): a frame whose old name is a constructor
 ///   ([`is_ctor`]), with no old cells and some new ones, loses its new
 ///   cells, the heap roots only they reach, and their links.
@@ -1900,7 +1798,7 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
     let mut o = mem(&f.old[a]);
     let mut n = mem(&f.new[b]);
     let mut cls = Vec::new();
-    if normalise_s6(&mut o, &n) {
+    if normalise_s6(&mut o, &n, f.user) {
         cls.push(MemClass::S6);
     }
     let ctor: Vec<usize> = arr(&o, "frames")
@@ -2303,19 +2201,32 @@ fn steps_of(golden: &Json) -> &[Json] {
     golden.get("steps").and_then(Json::as_arr).unwrap_or(&[])
 }
 
+/// [`MemFacts::user`] of an engine golden.
+pub fn user_funcs(new: &Json) -> HashSet<String> {
+    let mut user: HashSet<String> = new
+        .get("user_funcs")
+        .and_then(Json::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|n| n.as_str().map(str::to_string))
+        .collect();
+    for st in steps_of(new) {
+        for f in arr(st, "frames") {
+            let name = str_of(f, "func");
+            if !name.is_empty() && name != UNKNOWN {
+                user.insert(name.to_string());
+            }
+        }
+    }
+    user
+}
+
 /// Compares two goldens (old = today's pipeline, new = the engine).
 pub fn compare_goldens(old: &Json, new: &Json, steps_only: bool) -> CaseResult {
     let (os, ns) = (steps_of(old), steps_of(new));
     let orecs: Vec<StepRec> = os.iter().map(StepRec::from_golden).collect();
     let nrecs: Vec<StepRec> = ns.iter().map(StepRec::from_golden).collect();
-    // The engine golden lists every raw step's line (S10 evidence).
-    let facts = RunFacts {
-        raw_lines: new
-            .get("raw_lines")
-            .and_then(Json::as_arr)
-            .map(|a| a.iter().map(|l| l.as_f64().unwrap_or(0.0) as i64).collect()),
-    };
-    let steps = compare_steps_with(&orecs, &nrecs, &facts);
+    let steps = compare_steps(&orecs, &nrecs);
     let mut r = CaseResult {
         verdict: Verdict::Ok,
         old_len: orecs.len(),
@@ -2334,10 +2245,12 @@ pub fn compare_goldens(old: &Json, new: &Json, steps_only: bool) -> CaseResult {
             .filter(|n| n.side == Side::Old)
             .filter_map(|n| Some((n.old?, n.class?)))
             .collect();
+        let user = user_funcs(new);
         let facts = MemFacts {
             old: os,
             new: ns,
             old_class: &old_class,
+            user: &user,
         };
         for &(a, b) in &r.steps.pairs {
             let (Some(om), Some(nm)) = (os[a].get("memory"), ns[b].get("memory")) else {
@@ -2413,12 +2326,14 @@ pub fn run_engine(
     let mut w = JsonWriter::new();
     let mut interior_unknown = 0;
     w.begin_object();
-    // Every raw step's line (the recorder writes a step on every line
-    // change in user code), for the gate's S10 rule.
-    w.key("raw_lines");
+    // The display name of every DWARF subprogram (user code), for the
+    // S6m rule: an old frame with one of these names is never libc's.
+    w.key("user_funcs");
     w.begin_array();
-    for i in 0..trace.len() {
-        w.i64(trace.step(i).line as i64);
+    for f in model.funcs() {
+        if let Some(name) = syms.name_at(f.lo) {
+            w.string(name);
+        }
     }
     w.end_array();
     w.key("steps");
@@ -2898,7 +2813,7 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
     let _ = writeln!(s, "{}\n", summary(outcomes));
     let _ = writeln!(
         s,
-        "**Every step class below (S1-S10, S3b, S4b) is pending the user's approval** \
+        "**Every step class below (S1-S9, S3b, S4b) is pending the user's approval** \
          (`pending-user-approval.md`). The gate counts classified rows as accepted only \
          so that unexplained rows stand out; the rule for each class is documented in \
          `crates/cli/src/gate.rs`.\n"

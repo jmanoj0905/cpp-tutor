@@ -132,9 +132,7 @@ fn structural_null_is_not_a_placeholder() {
 
 // ---- step classes (shapes taken from the real fixtures named) ----
 
-use cpp_tutor_cli::gate::{
-    compare_steps, compare_steps_with, RunFacts, StepClass, StepCompare, StepRec,
-};
+use cpp_tutor_cli::gate::{compare_steps, StepClass, StepCompare, StepRec};
 use StepClass::*;
 
 /// A row whose frame ids are a consistent stack (`0x{1000 - 0x30 d}_{d}`).
@@ -354,6 +352,22 @@ fn s4b_last_line_step_merged_into_the_old_return() {
         r(11, "return", M),
     ];
     assert_eq!(classes(&compare_steps(&old, &new)), vec![None]);
+    // Not a repeat of the line of the aligned row before it.
+    let old = vec![r(11, "step_line", M), r(11, "return", M)];
+    let new = vec![
+        r(11, "step_line", M),
+        r(11, "step_line", M),
+        r(11, "return", M),
+    ];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![None]);
+    // Not when the return is in another frame (different frame ids).
+    let old = vec![r(10, "step_line", M), r(11, "return", M)];
+    let new = vec![
+        r(10, "step_line", M),
+        rid(11, "step_line", M, "0x2000_0"),
+        r(11, "return", M),
+    ];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![None]);
 }
 
 #[test]
@@ -445,57 +459,6 @@ fn s9_step_line_before_the_exception() {
 }
 
 #[test]
-fn s10_stale_pc_lines_and_stack_address_returns() {
-    // recursion/subsets-vec, main's tail: old 34, 27, 34, 35; the engine's
-    // raw steps between 34 and 35 never ran line 27.
-    let old = vec![
-        r(34, "step_line", M),
-        r(27, "step_line", M),
-        r(34, "step_line", M),
-        r(35, "step_line", M),
-    ];
-    let mut new = vec![r(34, "step_line", M), r(35, "step_line", M)];
-    new[0].raw = Some(1);
-    new[1].raw = Some(2);
-    let facts = RunFacts {
-        raw_lines: Some(vec![30, 34, 35]),
-    };
-    assert_eq!(
-        classes(&compare_steps_with(&old, &new, &facts)),
-        vec![Some(S10); 2]
-    );
-    // Without the run's lines the rule cannot fire.
-    assert_eq!(classes(&compare_steps(&old, &new)), vec![None; 2]);
-    // If line 27 did run there, it is not a stale line.
-    let facts = RunFacts {
-        raw_lines: Some(vec![30, 34, 27, 35]),
-    };
-    new[1].raw = Some(3);
-    assert_eq!(
-        compare_steps_with(&old, &new, &facts)
-            .unclassified()
-            .count(),
-        2
-    );
-
-    // The garbage `__return__`: low 32 bits of a stack address on both sides.
-    let s = &["main", "subsets"][..];
-    let mut o = r(23, "return", s);
-    o.frame_ids = vec!["0x1FFF000B00_0".into(), "0x1FFF000AB0_1".into()];
-    o.returns = vec![(1, "-16774328".into())]; // 0xFF000A48
-    let mut n = o.clone();
-    n.frame_ids = vec!["0x1FFF000AC0_0".into(), "0x1FFF000A40_1".into()];
-    n.returns = vec![(1, "-16774512".into())]; // 0xFF000990
-    assert_eq!(
-        classes(&compare_steps(&[o.clone()], &[n.clone()])),
-        vec![Some(S10)]
-    );
-    // A small integer difference is a real DIFF.
-    n.returns = vec![(1, "3".into())];
-    assert_eq!(classes(&compare_steps(&[o], &[n])), vec![None]);
-}
-
-#[test]
 fn unexplained_rows_stay_unclassified() {
     let old = vec![
         r(4, "step_line", M),
@@ -533,7 +496,7 @@ fn a_filled_return_value_is_an_improvement() {
 mod mem_classes {
     use cpp_tutor_cli::gate::{classify_memory, is_ctor, MemClass, MemFacts, StepClass};
     use cpp_tutor_cli::jsonv::{parse, Json};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     /// A scalar stack cell of frame `fid`.
     fn cell(fid: &str, name: &str, addr: &str, dv: &str) -> String {
@@ -597,6 +560,17 @@ mod mem_classes {
         b: usize,
         cls: &[(usize, StepClass)],
     ) -> Option<Vec<MemClass>> {
+        classify_with(old, new, a, b, cls, &HashSet::new())
+    }
+
+    fn classify_with(
+        old: &[Json],
+        new: &[Json],
+        a: usize,
+        b: usize,
+        cls: &[(usize, StepClass)],
+        user: &HashSet<String>,
+    ) -> Option<Vec<MemClass>> {
         let old_class: HashMap<usize, StepClass> = cls.iter().copied().collect();
         classify_memory(
             a,
@@ -605,6 +579,7 @@ mod mem_classes {
                 old,
                 new,
                 old_class: &old_class,
+                user,
             },
         )
     }
@@ -931,6 +906,10 @@ mod mem_classes {
             &[],
         )];
         assert_eq!(classify(&old, &new, 0, 0, &[]), Some(vec![MemClass::S6]));
+        // Never a user function: a DWARF subprogram the engine failed to
+        // name is a real difference.
+        let user: HashSet<String> = ["qsort_r".to_string()].into();
+        assert_eq!(classify_with(&old, &new, 0, 0, &[], &user), None);
     }
 
     /// V3b: the engine's frame leads with a loop variable (uninitialised)
