@@ -650,3 +650,56 @@ fn first_error_ends_the_trace() {
          Please fix your code.)"
     );
 }
+
+/// A crash with no Memcheck error (an uncaught exception, `abort()`, a
+/// fatal signal) ends on Valgrind's "Process terminating" text as an
+/// `exception`, not a faux `return`; the text is ignored for a run that
+/// exited 0, as the old pipeline only read it from a failed Valgrind.
+#[test]
+fn process_terminating_ends_a_crashed_run() {
+    let src = "int main() {\n  int x = 1;\n  throw 1;\n}\n";
+    let bytes = |code: i32| {
+        let mut w = LogWriter::new(Vec::new(), Arch::Arm64, 0, "/tmp/a.out").unwrap();
+        for (i, line) in [2, 3].into_iter().enumerate() {
+            w.step(&StepRec {
+                ip: 0x40_0000 + i as u64 * 4,
+                sp: 0x7000,
+                fp: 0x7100,
+                line,
+                ret_reg: 0,
+                flags: 0,
+                lines: vec![],
+            })
+            .unwrap();
+        }
+        w.end(code).unwrap();
+        w.into_inner()
+    };
+    let msg = "Process terminating with default action of signal 6 (SIGABRT)\n   at 0x1: f";
+    let run = |code: i32, end_error: Option<&str>| {
+        let b = bytes(code);
+        let t = Trace::index(&b).unwrap();
+        let s = build_steps_with(
+            &t,
+            |_| -> Frames { smallvec![frame("main", 0x7100, 0, 0)] },
+            |r| fingerprint(r, 0),
+            src,
+            end_error,
+        );
+        let n = s.rows.len();
+        (
+            lines(&s.rows),
+            s.event_name(n - 1),
+            s.exception_msg(n - 1),
+            s.label,
+        )
+    };
+    assert_eq!(
+        run(134, Some(msg)),
+        (vec![2, 3], "exception", Some(msg.to_string()), None)
+    );
+    // without the text, the old pipeline's faux return
+    assert_eq!(run(134, None), (vec![2, 3], "return", None, None));
+    // a clean exit never takes the text
+    assert_eq!(run(0, Some(msg)), (vec![2, 3], "return", None, None));
+}

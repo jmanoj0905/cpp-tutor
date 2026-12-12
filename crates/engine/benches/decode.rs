@@ -56,7 +56,7 @@ fn bench_10k(c: &mut Criterion) {
         syms: &prog.syms,
         sites: &sites,
     };
-    let seq = build_model_steps(inp, &src);
+    let seq = build_model_steps(inp, &src, None);
     let mut dec = StepDecoder::default();
     let mut arena = CellArena::default();
     // The row with the most cells; among those, the furthest from a
@@ -132,7 +132,7 @@ fn bench_dag(c: &mut Criterion) {
         syms: &prog.syms,
         sites: &sites,
     };
-    let seq = build_model_steps(inp, &src);
+    let seq = build_model_steps(inp, &src, None);
     eprintln!("shortestPathDAG: {} raw steps, {} rows", trace.len(), seq.rows.len());
     let mut dec = StepDecoder::default();
     let mut arena = CellArena::default();

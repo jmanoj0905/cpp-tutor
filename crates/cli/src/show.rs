@@ -13,7 +13,15 @@ use std::path::Path;
 /// Writes step `step` of `exe` + `log` as
 /// `{"step", "steps", "line", "event", "memory"}`. An out-of-range step is
 /// an error naming the step count.
-pub fn step_json(exe: &[u8], log: &[u8], source: &str, step: usize) -> Result<String, String> {
+/// `end_error` is the run's "Process terminating" text
+/// ([`crate::record::Recording::end_error`]).
+pub fn step_json(
+    exe: &[u8],
+    log: &[u8],
+    source: &str,
+    end_error: Option<&str>,
+    step: usize,
+) -> Result<String, String> {
     let prog = Program::load(exe, log).map_err(|e| e.to_string())?;
     let trace = prog.trace(log).map_err(|e| e.to_string())?;
     let sites = CallSites::build(&trace, &prog.syms);
@@ -23,7 +31,7 @@ pub fn step_json(exe: &[u8], log: &[u8], source: &str, step: usize) -> Result<St
         syms: &prog.syms,
         sites: &sites,
     };
-    let seq = build_model_steps(inp, source);
+    let seq = build_model_steps(inp, source, end_error);
     if step >= seq.rows.len() {
         return Err(format!(
             "step {step} out of range: the program has {} visible steps",
@@ -61,5 +69,5 @@ pub fn show(file: &Path, step: usize, stdin: &str) -> Result<String, String> {
     }
     let exe = std::fs::read(&rec.exe).map_err(|e| format!("{}: {e}", rec.exe.display()))?;
     let log = std::fs::read(&rec.log).map_err(|e| format!("{}: {e}", rec.log.display()))?;
-    step_json(&exe, &log, &src, step)
+    step_json(&exe, &log, &src, rec.end_error.as_deref(), step)
 }

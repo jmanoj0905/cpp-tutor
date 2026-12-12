@@ -63,7 +63,7 @@ fn check(name: &str, src: &str) -> (usize, bool) {
         syms: &prog.syms,
         sites: &sites,
     };
-    let a = build_model_steps(inp, &src);
+    let a = build_model_steps(inp, &src, None);
     let b = json_steps(inp, &src);
     let key = |s: &StepSequence| {
         let rows: Vec<(u32, i32)> = s.rows.iter().map(|r| (r.raw, r.line)).collect();

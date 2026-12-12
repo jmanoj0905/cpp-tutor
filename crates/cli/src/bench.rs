@@ -95,7 +95,13 @@ fn old_run(src: &str, lang: Lang) -> Option<Duration> {
 }
 
 /// Times the engine's phases on one recording (see the module docs).
-fn engine_times(exe: &[u8], log: &[u8], src: &str, row: &mut Row) -> Result<(), String> {
+fn engine_times(
+    exe: &[u8],
+    log: &[u8],
+    src: &str,
+    end_error: Option<&str>,
+    row: &mut Row,
+) -> Result<(), String> {
     let (mut load, mut index, mut steps, mut sd, mut json) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for _ in 0..5 {
@@ -113,7 +119,7 @@ fn engine_times(exe: &[u8], log: &[u8], src: &str, row: &mut Row) -> Result<(), 
             syms: &prog.syms,
             sites: &sites,
         };
-        let seq = build_model_steps(inp, src);
+        let seq = build_model_steps(inp, src, end_error);
         steps.push(t0.elapsed());
         row.rows = seq.rows.len();
         row.raw_steps = trace.len();
@@ -186,7 +192,7 @@ pub fn bench_one(file: &Path, runs: usize) -> Result<Row, String> {
     }
     let exe = std::fs::read(&rec.exe).map_err(|e| format!("{}: {e}", rec.exe.display()))?;
     let log = std::fs::read(&rec.log).map_err(|e| format!("{}: {e}", rec.log.display()))?;
-    engine_times(&exe, &log, &src, &mut row)?;
+    engine_times(&exe, &log, &src, rec.end_error.as_deref(), &mut row)?;
     Ok(row)
 }
 

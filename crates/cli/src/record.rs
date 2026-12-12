@@ -73,6 +73,10 @@ pub struct Recording {
     pub exe: PathBuf,
     pub log: PathBuf,
     pub compile_error: Option<CompileError>,
+    /// Valgrind's "Process terminating" text from `valgrind.log`, for a run
+    /// that died of a fatal signal (uncaught exception, `abort()`, failed
+    /// `assert`, segfault): see [`end_of_trace_error`].
+    pub end_error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -170,11 +174,19 @@ fn recording_at(dir: PathBuf, lang: Lang) -> Result<Recording, RecordError> {
     } else {
         None
     };
+    let end_error = if compile_error.is_none() {
+        fs::read(dir.join("valgrind.log"))
+            .ok()
+            .and_then(|b| end_of_trace_error(&String::from_utf8_lossy(&b)))
+    } else {
+        None
+    };
     Ok(Recording {
         exe: dir.join("usercode.exe"),
         log: dir.join("run.tlog"),
         dir,
         compile_error,
+        end_error,
     })
 }
 
@@ -332,6 +344,43 @@ fn status_word(code: Option<Option<i32>>) -> Option<&'static str> {
     }
 }
 
+/// The old pipeline's `--end-of-trace-error-msg`, read from Valgrind's
+/// messages exactly as `run_cpp_backend.py` read its stderr: every line
+/// matching `==\d+== (.*)$` gives a message (right-stripped); from the
+/// first message containing `Process terminating` up to the next empty
+/// one, the messages are joined with `\n`. `None` when there is no such
+/// block (a normal exit). The old pipeline only looked when Valgrind
+/// exited non-zero; the engine applies that half (it ignores the text for
+/// a run whose `END` is 0).
+pub fn end_of_trace_error(valgrind_log: &str) -> Option<String> {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut in_block = false;
+    for line in valgrind_log.lines() {
+        let Some(msg) = valgrind_msg(line) else { continue };
+        let msg = msg.trim_end();
+        if msg.contains("Process terminating") {
+            in_block = true;
+        }
+        if in_block && msg.is_empty() {
+            in_block = false;
+        }
+        if in_block {
+            lines.push(msg);
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// `re.match(r'==\d+== (.*)$', line)`: the text after `==<pid>== `.
+fn valgrind_msg(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("==")?;
+    let (pid, rest) = split_digits(rest);
+    if pid.is_empty() {
+        return None;
+    }
+    rest.strip_prefix("== ")
+}
+
 /// Parses GCC's stderr the way `run_cpp_backend.py` does: the first line
 /// matching `usercode.<ext>:(\d+):(\d+):.+?(error:.*$)` wins; failing that,
 /// the first line containing `undefined ` (a linker error) gives its last
@@ -434,6 +483,37 @@ mod tests {
         assert_eq!(status_word(Some(Some(64))), None);
         assert_eq!(status_word(Some(Some(125))), None); // docker run error
         assert_eq!(status_word(Some(None)), None); // docker client killed
+    }
+
+    #[test]
+    fn end_of_trace_error_is_the_process_terminating_block() {
+        let log = "==12== Memcheck, a memory error detector\n\
+                   ==12== Command: ./usercode.exe\n\
+                   ==12== \n\
+                   ==12== Process terminating with default action of signal 6 (SIGABRT)\n\
+                   ==12==    at 0x4C67468: __pthread_kill_implementation (pthread_kill.c:44)\n\
+                   ==12==    by 0x4000B7B: main (usercode.cpp:22)\n\
+                   ==12== \n\
+                   ==12== HEAP SUMMARY:\n\
+                   ==12==     in use at exit: 0 bytes in 0 blocks\n";
+        assert_eq!(
+            end_of_trace_error(log).as_deref(),
+            Some(
+                "Process terminating with default action of signal 6 (SIGABRT)\n   \
+                 at 0x4C67468: __pthread_kill_implementation (pthread_kill.c:44)\n   \
+                 by 0x4000B7B: main (usercode.cpp:22)"
+            )
+        );
+        // A normal exit has no block; non-Valgrind lines are ignored.
+        assert_eq!(
+            end_of_trace_error("==3== HEAP SUMMARY:\nProcess terminating\n==3== \n"),
+            None
+        );
+        // The block runs to the end of the log when no empty message ends it.
+        assert_eq!(
+            end_of_trace_error("==7== Process terminating x  \n==7==    at f\n").as_deref(),
+            Some("Process terminating x\n   at f")
+        );
     }
 
     #[test]

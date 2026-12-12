@@ -237,8 +237,10 @@ pub fn build_steps<'a>(
 /// and is called once per raw step, in order. `fingerprint` hashes a row's
 /// observable state (see [`fingerprint`]). `source` is the user's file.
 /// `end_error` is `--end-of-trace-error-msg` (Valgrind's "Process
-/// terminating" text), shown on the last step when no Memcheck error ended
-/// the run first.
+/// terminating" text, see `cpp_tutor_cli::record::end_of_trace_error`),
+/// shown on the last step as an `exception` when no Memcheck error ended
+/// the run first. It is ignored when the run exited with status 0 (the old
+/// pipeline read it only from a Valgrind that exited non-zero).
 pub fn build_steps_with<'a>(
     trace: &Trace,
     mut frames: impl FnMut(usize) -> SmallVec<[Frame<'a>; 16]>,
@@ -250,6 +252,7 @@ pub fn build_steps_with<'a>(
     // A cut log's last record was partial: the Python failed to parse it and
     // skipped the faux return.
     let mut success = !trace.truncated();
+    let end_error = end_error.filter(|_| trace.exit_code() != Some(0));
 
     let mut raw: Vec<StepRow<'a>> = Vec::new();
     if first_error(trace.events(0)).is_some() {
@@ -312,10 +315,17 @@ pub fn build_steps_with<'a>(
 }
 
 /// The visible steps of a recording with the visual model as each row's
-/// state: [`build_steps`] fingerprinting a row by [`hash_memory`] of its
-/// decoded model (equal exactly when the models' JSON is equal). Rows are
-/// fingerprinted only where the step limits need them (at `MAX_STEPS`).
-pub fn build_model_steps<'a>(inp: Inputs<'a, '_>, source: &str) -> StepSequence<'a> {
+/// state: [`build_steps_with`] fingerprinting a row by [`hash_memory`] of
+/// its decoded model (equal exactly when the models' JSON is equal). Rows
+/// are fingerprinted only where the step limits need them (at `MAX_STEPS`).
+/// `end_error` is the run's "Process terminating" text, if Valgrind printed
+/// one (see [`build_steps_with`]); a crash with no Memcheck error ends on
+/// it, as an `exception`, instead of a faux `return`.
+pub fn build_model_steps<'a>(
+    inp: Inputs<'a, '_>,
+    source: &str,
+    end_error: Option<&str>,
+) -> StepSequence<'a> {
     let mut dec = StepDecoder::default();
     let mut arena = CellArena::default();
     let fp = |row: &StepRow| -> u64 {
@@ -325,11 +335,12 @@ pub fn build_model_steps<'a>(inp: Inputs<'a, '_>, source: &str) -> StepSequence<
         fingerprint(row, h)
     };
     let (trace, model, syms, sites) = (inp.trace, inp.model, inp.syms, inp.sites);
-    build_steps(
+    build_steps_with(
         trace,
         |i| frames_at(trace, model, syms, sites, i, &trace.seek(i)),
         fp,
         source,
+        end_error,
     )
 }
 

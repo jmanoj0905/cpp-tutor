@@ -2385,7 +2385,14 @@ pub struct EngineRun {
 }
 
 /// Writes the engine's steps for `exe` + `log` in the golden format.
-pub fn run_engine(exe: &[u8], log: &[u8], source: &str) -> Result<EngineRun, String> {
+/// `end_error` is the run's "Process terminating" text
+/// ([`crate::record::Recording::end_error`]).
+pub fn run_engine(
+    exe: &[u8],
+    log: &[u8],
+    source: &str,
+    end_error: Option<&str>,
+) -> Result<EngineRun, String> {
     let prog = Program::load(exe, log).map_err(|e| e.to_string())?;
     let trace = prog.trace(log).map_err(|e| e.to_string())?;
     let (model, syms) = (&prog.model, &prog.syms);
@@ -2398,7 +2405,7 @@ pub fn run_engine(exe: &[u8], log: &[u8], source: &str) -> Result<EngineRun, Str
         sites: &sites,
     };
     let t0 = Instant::now();
-    let seq = build_model_steps(inp, source);
+    let seq = build_model_steps(inp, source, end_error);
     let steps_time = t0.elapsed();
 
     let mut dec = StepDecoder::default();
@@ -2694,7 +2701,7 @@ fn run_case(case: &Case, cache: &Path, opts: &Options) -> Outcome {
                 return out;
             }
         };
-        match run_engine(&exe, &log, &case.source) {
+        match run_engine(&exe, &log, &case.source, rec.end_error.as_deref()) {
             Ok(r) => {
                 out.interior_unknown = Some(r.interior_unknown);
                 out.steps_time = Some(r.steps_time);
