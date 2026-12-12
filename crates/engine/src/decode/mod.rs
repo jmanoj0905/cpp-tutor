@@ -131,8 +131,10 @@ pub struct Scratch {
     pub(crate) raw_stl: bool,
     /// Heap blocks consumed by a container decoder (hidden from the heap).
     pub consumed: FxHashSet<u64>,
-    /// Blocks past [`MAX_HEAP_DEPTH`], decoded after the current root.
-    deferred: Vec<(crate::memory::Allocation, TypeId)>,
+    /// Blocks past [`MAX_HEAP_DEPTH`], decoded after the current root
+    /// (or when a node walk reaches one), with the node override they
+    /// were claimed under.
+    deferred: Vec<(crate::memory::Allocation, TypeId, Option<stl::node::NodeOv>)>,
     heap_depth: u32,
     /// Per type: 0 unknown, `i + 1` the registry index, `u16::MAX` none.
     dispatch: Vec<u16>,
@@ -149,6 +151,16 @@ pub struct Scratch {
     pub(crate) stl_ids: Vec<CellId>,
     pub(crate) stl_flags: Vec<bool>,
     pub(crate) stl_slots: Vec<(u64, CellId)>,
+    /// Per struct type: the node override it pushes (see [`stl::node`]),
+    /// `Some(None)` for none.
+    pub(crate) node_fam: Vec<Option<Option<stl::node::NodeOv>>>,
+    /// The active node overrides, innermost last.
+    pub(crate) node_ovs: Vec<stl::node::NodeOv>,
+    /// Reused by the node walks: visited `(address, root)`, the tree
+    /// walk's seen set and stack.
+    pub(crate) node_walk: Vec<(u64, CellId)>,
+    pub(crate) node_seen: FxHashSet<u64>,
+    pub(crate) node_dfs: Vec<(u64, CellId, u8)>,
     /// Per type: its shown name and that name as a JSON string, interned in
     /// the arena of generation `names_gen`.
     type_names: Vec<Option<(Str, Str)>>,
@@ -193,6 +205,7 @@ impl<'a, 't> DecodeCx<'a, 't> {
         if self.st.dispatch_key != key {
             self.st.dispatch.clear();
             self.st.stl.clear();
+            self.st.node_fam.clear();
             self.st.type_names.clear();
             self.st.dispatch_key = key;
         }
@@ -315,8 +328,14 @@ impl<'a, 't> DecodeCx<'a, 't> {
     }
 
     /// A pointer's target lies in heap block `a`: claim it (first claim
-    /// wins) and, when live, decode it as an array of `target`.
-    pub fn claim_heap(&mut self, a: crate::memory::Allocation, target: TypeId) {
+    /// wins) and, when live, decode it as an array of `target`. `ov` is
+    /// the node override that chose `target`, kept for a deferred block.
+    pub fn claim_heap(
+        &mut self,
+        a: crate::memory::Allocation,
+        target: TypeId,
+        ov: Option<stl::node::NodeOv>,
+    ) {
         if !self.collect_heap || !self.st.claimed.insert(a.base) {
             return;
         }
@@ -327,7 +346,7 @@ impl<'a, 't> DecodeCx<'a, 't> {
             return;
         }
         if self.st.heap_depth >= MAX_HEAP_DEPTH {
-            self.st.deferred.push((a, target));
+            self.st.deferred.push((a, target, ov));
             return;
         }
         self.st.heap_depth += 1;
@@ -363,9 +382,33 @@ impl<'a, 't> DecodeCx<'a, 't> {
 
     /// Runs the deferred heap blocks (see [`MAX_HEAP_DEPTH`]).
     fn drain_deferred(&mut self) {
-        while let Some((a, t)) = self.st.deferred.pop() {
-            pointer::decode_block(self, a, t);
+        while let Some((a, t, ov)) = self.st.deferred.pop() {
+            self.decode_deferred(a, t, ov);
         }
+    }
+
+    fn decode_deferred(
+        &mut self,
+        a: crate::memory::Allocation,
+        t: TypeId,
+        ov: Option<stl::node::NodeOv>,
+    ) {
+        if let Some(o) = ov {
+            self.st.node_ovs.push(o);
+        }
+        pointer::decode_block(self, a, t);
+        if ov.is_some() {
+            self.st.node_ovs.pop();
+        }
+    }
+
+    /// Decodes the deferred block based at `addr` now (a node walk reached
+    /// it); its heap root.
+    pub(crate) fn take_deferred(&mut self, addr: u64) -> Option<CellId> {
+        let i = self.st.deferred.iter().position(|d| d.0.base == addr)?;
+        let (a, t, ov) = self.st.deferred.remove(i);
+        self.decode_deferred(a, t, ov);
+        self.st.heap_ix.get(&addr).map(|h| h.0)
     }
 
     /// Swaps in a fresh prefix (from the pool) set to `p`; returns the old.
@@ -721,6 +764,7 @@ impl StepDecoder {
         st.raw_stl = false;
         st.consumed.clear();
         st.deferred.clear();
+        st.node_ovs.clear();
         st.heap_depth = 0;
         st.names.clear();
 

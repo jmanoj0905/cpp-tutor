@@ -41,11 +41,15 @@
 //! pointers) and a member that is the container cell itself are deep
 //! copies, as the TS objects are.
 //!
-//! Tasks 10 and 11 add their kinds to [`StlKind`] and [`ORDER`].
+//! Task 11 adds its kinds to [`StlKind`] and [`ORDER`].
 
 pub mod adaptor;
 pub mod contiguous;
+pub mod hash;
+pub mod list;
+pub mod node;
 pub mod structlike;
+pub mod tree;
 
 use super::aggregate::decode_struct;
 use super::{CellId, DecodeCx, Decoder, Registry};
@@ -58,6 +62,10 @@ pub enum StlKind {
     PriorityQueue,
     Stack,
     Queue,
+    Hash,
+    Tree,
+    ForwardList,
+    List,
     Deque,
     Array,
     VectorBool,
@@ -68,13 +76,16 @@ pub enum StlKind {
     Bitset,
 }
 
-/// `viz/stl/registry.ts`'s order. Task 10 slots hash, tree, forward_list
-/// and list in after `Queue`; Task 11 the iterator and smart pointers
-/// after `String`.
-pub const ORDER: [StlKind; 11] = [
+/// `viz/stl/registry.ts`'s order. Task 11 slots the iterator and smart
+/// pointers in after `String`.
+pub const ORDER: [StlKind; 15] = [
     StlKind::PriorityQueue,
     StlKind::Stack,
     StlKind::Queue,
+    StlKind::Hash,
+    StlKind::Tree,
+    StlKind::ForwardList,
+    StlKind::List,
     StlKind::Deque,
     StlKind::Array,
     StlKind::VectorBool,
@@ -85,8 +96,8 @@ pub const ORDER: [StlKind; 11] = [
     StlKind::Bitset,
 ];
 
-fn bit(k: StlKind) -> u16 {
-    1 << (k as u16)
+fn bit(k: StlKind) -> u32 {
+    1 << (k as u32)
 }
 
 /// Registers the STL decoders (ahead of the generic struct decoder).
@@ -95,7 +106,7 @@ pub fn register(r: &mut Registry) {
 }
 
 /// The kinds whose `match` accepts the type string `t`.
-pub fn kinds_of(t: &str) -> u16 {
+pub fn kinds_of(t: &str) -> u32 {
     let mut m = 0;
     if word_angle(t, "priority_queue", false) {
         m |= bit(StlKind::PriorityQueue);
@@ -105,6 +116,20 @@ pub fn kinds_of(t: &str) -> u16 {
     }
     if word_angle(t, "queue", true) && !t.contains("priority_queue") {
         m |= bit(StlKind::Queue);
+    }
+    // `/unordered_(multimap|multiset|map|set)\s*</`
+    if NODE_HASH.iter().any(|w| word_angle(t, w, false)) {
+        m |= bit(StlKind::Hash);
+    }
+    // `/\b(multimap|multiset|map|set)\s*</`
+    if NODE_TREE.iter().any(|w| word_angle(t, w, true)) {
+        m |= bit(StlKind::Tree);
+    }
+    if word_angle(t, "forward_list", false) {
+        m |= bit(StlKind::ForwardList);
+    }
+    if word_angle(t, "list", true) && !t.contains("forward_list") {
+        m |= bit(StlKind::List);
     }
     if word_angle(t, "deque", true) {
         m |= bit(StlKind::Deque);
@@ -134,10 +159,57 @@ pub fn kinds_of(t: &str) -> u16 {
     m
 }
 
+const NODE_HASH: [&str; 4] = [
+    "unordered_multimap",
+    "unordered_multiset",
+    "unordered_map",
+    "unordered_set",
+];
+const NODE_TREE: [&str; 4] = ["multimap", "multiset", "map", "set"];
+
+/// `nodeKind`: the leftmost of these words (`\b…\b`), first alternative
+/// first; `container` when none.
+const NODE_KINDS: [&str; 10] = [
+    "unordered_multimap",
+    "unordered_multiset",
+    "unordered_map",
+    "unordered_set",
+    "multimap",
+    "multiset",
+    "forward_list",
+    "list",
+    "map",
+    "set",
+];
+
+pub fn node_kind(t: &str) -> &'static str {
+    let b = t.as_bytes();
+    for i in 0..b.len() {
+        if i > 0 && is_word(b[i - 1]) {
+            continue;
+        }
+        for w in NODE_KINDS {
+            let e = i + w.len();
+            if t[i..].starts_with(w) && (e == b.len() || !is_word(b[e])) {
+                return w;
+            }
+        }
+    }
+    "container"
+}
+
+/// `PAIR_KINDS`.
+fn pair_kind(k: &str) -> bool {
+    matches!(
+        k,
+        "map" | "multimap" | "unordered_map" | "unordered_multimap"
+    )
+}
+
 /// A type's parse, kept per type id for the model (see
 /// [`Scratch::stl`](super::Scratch)).
 pub struct TypeInfo {
-    pub mask: u16,
+    pub mask: u32,
     /// `prettyType(templateArg(type))`.
     elem: Box<str>,
     /// `templateArg(type)` (the adaptors show it unprettified).
@@ -147,19 +219,29 @@ pub struct TypeInfo {
     bits: u32,
     /// `topLevelTemplateArgs(type).length`: a tuple's declared arity.
     arity: u32,
-    /// `elem` and `raw_elem` interned in the arena of that generation.
-    interned: Option<(u64, Str, Str)>,
+    /// `nodeKind(type)`, and whether it is one of `PAIR_KINDS`.
+    node_kind: &'static str,
+    node_pair: bool,
+    /// `elemLabel(type, pairKind)`: `templateArg(type, 0)`, or the first
+    /// two joined by `,` for a map kind.
+    node_elem: Box<str>,
+    /// `elem`, `raw_elem` and `node_elem` interned in the arena of that
+    /// generation.
+    interned: Option<(u64, Str, Str, Str)>,
 }
 
 /// [`TypeInfo`] with its strings interned for the current arena.
 #[derive(Clone, Copy)]
 pub struct Info {
-    pub mask: u16,
+    pub mask: u32,
     pub elem: Str,
     pub raw_elem: Str,
     pub heap_kind: HeapKind,
     pub bits: u32,
     pub arity: u32,
+    pub node_kind: &'static str,
+    pub node_pair: bool,
+    pub node_elem: Str,
     /// The container's declared type.
     pub ty: TypeId,
 }
@@ -167,6 +249,13 @@ pub struct Info {
 fn type_info(t: &str) -> TypeInfo {
     let mask = kinds_of(t);
     let raw = template_arg(t, 0);
+    let node_kind = node_kind(t);
+    let node_pair = pair_kind(node_kind);
+    let node_elem: Box<str> = if node_pair {
+        format!("{raw},{}", template_arg(t, 1)).into()
+    } else {
+        raw.into()
+    };
     TypeInfo {
         mask,
         elem: pretty_type(raw).into(),
@@ -174,6 +263,9 @@ fn type_info(t: &str) -> TypeInfo {
         heap_kind: classify_heap(t),
         bits: type_bits(t),
         arity: top_level_template_args(t).len() as u32,
+        node_kind,
+        node_pair,
+        node_elem,
         interned: None,
     }
 }
@@ -191,13 +283,14 @@ pub fn info(cx: &mut DecodeCx, ty: TypeId) -> Info {
     }
     let g = cx.arena.generation();
     let ti = cx.st.stl[i].as_mut().unwrap();
-    let (elem, raw_elem) = match ti.interned {
-        Some((gen, e, r)) if gen == g => (e, r),
+    let (elem, raw_elem, node_elem) = match ti.interned {
+        Some((gen, e, r, n)) if gen == g => (e, r, n),
         _ => {
             let e = cx.arena.intern(&ti.elem);
             let r = cx.arena.intern(&ti.raw_elem);
-            ti.interned = Some((g, e, r));
-            (e, r)
+            let n = cx.arena.intern(&ti.node_elem);
+            ti.interned = Some((g, e, r, n));
+            (e, r, n)
         }
     };
     Info {
@@ -207,6 +300,9 @@ pub fn info(cx: &mut DecodeCx, ty: TypeId) -> Info {
         heap_kind: ti.heap_kind,
         bits: ti.bits,
         arity: ti.arity,
+        node_kind: ti.node_kind,
+        node_pair: ti.node_pair,
+        node_elem,
         ty,
     }
 }
@@ -265,6 +361,10 @@ impl Decoder for StlDecoder {
                 StlKind::PriorityQueue | StlKind::Stack | StlKind::Queue => {
                     adaptor::decode(cx, at, k, &inf)
                 }
+                StlKind::Hash => hash::hash(cx, at, &inf),
+                StlKind::Tree => tree::tree(cx, at, &inf),
+                StlKind::ForwardList => list::forward_list(cx, at, &inf),
+                StlKind::List => list::list(cx, at, &inf),
                 StlKind::Deque => contiguous::deque(cx, at, &inf),
                 StlKind::Array => contiguous::array(cx, at, &inf),
                 StlKind::VectorBool => contiguous::vector_bool(cx, at, &inf),

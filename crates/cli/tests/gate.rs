@@ -777,7 +777,11 @@ mod mem_classes {
             mk("step_line", vec![r("1")]),
             mk("return", vec![i(), r("1")]),
         ];
-        assert_eq!(classify(&lone, &new, 1, 1, &[]), None);
+        // (The engine's previous row has none either; had it shown `i`,
+        // the old row would be V3d's chained stale PC.)
+        let new_lone = [mk("step_line", vec![r("1")]), mk("return", vec![r("1")])];
+        assert_eq!(classify(&lone, &new_lone, 1, 1, &[]), None);
+        assert_eq!(classify(&lone, &new, 1, 1, &[]), Some(vec![MemClass::V3d]));
         // The engine shows a block local the old row left out, which the
         // next old row shows.
         let old = [
@@ -1018,5 +1022,294 @@ mod mem_classes {
         // The undefined bytes are defined on one side: a difference.
         let d = sso("3774697797727578472", "1");
         assert!(matches!(compare_memory_v6(&a, &d).0, MemVerdict::Diff(_)));
+    }
+
+    /// A `set<int>` cell: real children (`ph` false) or `?` placeholders.
+    fn set_cell(fid: &str, name: &str, addr: &str, len: usize, ph: bool) -> String {
+        let kids: Vec<String> = (0..len)
+            .map(|i| {
+                if ph {
+                    format!(r#"{{"id":"stack-{fid}-{name}/{i}","name":"[{i}]","source":"stack","kind":"scalar","address":null,"type":null,"displayValue":"?","rawValue":null}}"#)
+                } else {
+                    format!(r#"{{"id":"stack-{fid}-{name}-{i}","name":"[{i}]","source":"heap","kind":"scalar","address":"0x4E5300{i}","type":"int","displayValue":"{i}","rawValue":["C_DATA","0x4E5300{i}","int",{i}]}}"#)
+                }
+            })
+            .collect();
+        let extra = if ph {
+            r#","placeholders":true"#
+        } else {
+            r#","elementType":"int""#
+        };
+        format!(
+            r#"{{"id":"stack-{fid}-{name}","name":"{name}","source":"stack","kind":"container","address":"{addr}","type":"set<int>","displayValue":"set<int> · {len}","children":[{}],"length":{len},"containerKind":"set"{extra}}}"#,
+            kids.join(",")
+        )
+    }
+
+    /// Stale-FP garbage: a set with an unknown count.
+    fn set_unknown(fid: &str, name: &str, addr: &str) -> String {
+        format!(
+            r#"{{"id":"stack-{fid}-{name}","name":"{name}","source":"stack","kind":"container","address":"{addr}","type":"set<int>","displayValue":"set<int> · ?","containerKind":"set","placeholders":true}}"#
+        )
+    }
+
+    fn with_return(j: Json, v: i64) -> Json {
+        parse(&j.to_text().replace(
+            r#""returns":[]"#,
+            &format!(r#""returns":[{{"depth":0,"value":{v}}}]"#),
+        ))
+        .unwrap()
+    }
+
+    /// V2d: main's `return` row read at a stale frame pointer (old frame id
+    /// differs from the row before) after the destructors freed the set's
+    /// nodes: the engine shows the real slots, the set as placeholders.
+    #[test]
+    fn v2d_stale_fp_return_after_destructors() {
+        const S: &str = "main_0x1FFF000BE0_0";
+        let before = step(
+            9,
+            "step_line",
+            &[(
+                "main",
+                M,
+                vec![
+                    set_cell(M, "s", "0x1FFF0009E0", 2, false),
+                    cell(M, "n", "0x1FFF0009F0", "3"),
+                ],
+            )],
+            &[],
+            &[],
+        );
+        let ret_old = |n_addr: &str| {
+            step(
+                9,
+                "return",
+                &[(
+                    "main",
+                    S,
+                    vec![
+                        set_unknown(S, "s", "0x1FFF000B40"),
+                        cell(S, "n", n_addr, "7"),
+                    ],
+                )],
+                &[],
+                &[],
+            )
+        };
+        let ret_new = |len: usize, n: &str| {
+            step(
+                9,
+                "return",
+                &[(
+                    "main",
+                    M,
+                    vec![
+                        set_cell(M, "s", "0x1FFF0009E0", len, true),
+                        cell(M, "n", "0x1FFF0009F0", n),
+                    ],
+                )],
+                &[],
+                &[],
+            )
+        };
+        let old = [before.clone(), ret_old("0x1FFF000B50")];
+        let new = [before.clone(), ret_new(2, "3")];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), Some(vec![MemClass::V2d]));
+        // With the return value the old step lacked: still V2d.
+        let mut with_ret = ret_new(2, "3").to_text();
+        with_ret = with_ret.replace(
+            r#""address":"0x1FFF0009F0","type":"int","displayValue":"3","rawValue":["C_DATA","0x1FFF0009F0","int","3"]}"#,
+            &format!(
+                r#""address":"0x1FFF0009F0","type":"int","displayValue":"3","rawValue":["C_DATA","0x1FFF0009F0","int","3"]}},{}"#,
+                cell(M, "__return__", "<register>", "12")
+            ),
+        );
+        let new_ret = [before.clone(), with_return(parse(&with_ret).unwrap(), 12)];
+        assert_eq!(
+            classify(&old, &new_ret, 1, 1, &[]),
+            Some(vec![MemClass::V2d])
+        );
+        // The old frame id did not change: a difference.
+        let same_id = [
+            before.clone(),
+            step(
+                9,
+                "return",
+                &[(
+                    "main",
+                    M,
+                    vec![
+                        set_unknown(M, "s", "0x1FFF000B40"),
+                        cell(M, "n", "0x1FFF000B50", "7"),
+                    ],
+                )],
+                &[],
+                &[],
+            ),
+        ];
+        assert_eq!(classify(&same_id, &new, 1, 1, &[]), None);
+        // A count other than the row before's: a difference.
+        assert_eq!(
+            classify(&old, &[before.clone(), ret_new(3, "3")], 1, 1, &[]),
+            None
+        );
+        // A scalar that changed since the row before: a difference.
+        assert_eq!(
+            classify(&old, &[before.clone(), ret_new(2, "4")], 1, 1, &[]),
+            None
+        );
+        // Cells shifted by different amounts: a difference.
+        assert_eq!(
+            classify(&[before.clone(), ret_old("0x1FFF000B58")], &new, 1, 1, &[]),
+            None
+        );
+    }
+
+    /// V3c: a range-for whose block lies within its own line: the engine's
+    /// row there leads with the block's unset locals, which no row before
+    /// or after shows on either side.
+    #[test]
+    fn v3c_block_confined_to_one_line() {
+        let m = |line, cells: Vec<String>| step(line, "step_line", &[("main", M, cells)], &[], &[]);
+        let a = || cell(M, "a", "0x1FFF000A98", "5");
+        let x = |dv: &str| cell(M, "x", "0x1FFF000A60", dv);
+        let old = [m(7, vec![a()]), m(8, vec![a()]), m(9, vec![a()])];
+        let new = [
+            m(7, vec![a()]),
+            m(8, vec![x("<UNINITIALIZED>"), a()]),
+            m(9, vec![a()]),
+        ];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), Some(vec![MemClass::V3c]));
+        // The next old row reaches the block: V3's evidence, not V3c.
+        let reached = [m(7, vec![a()]), m(8, vec![a()]), m(9, vec![x("1"), a()])];
+        assert_eq!(
+            classify(&reached, &new, 1, 1, &[]),
+            Some(vec![MemClass::V3])
+        );
+        // The engine's next row still shows it: a difference.
+        let longer = [
+            m(7, vec![a()]),
+            m(8, vec![x("<UNINITIALIZED>"), a()]),
+            m(9, vec![x("1"), a()]),
+        ];
+        assert_eq!(classify(&old, &longer, 1, 1, &[]), None);
+        // Already set: a difference.
+        let set = [m(7, vec![a()]), m(8, vec![x("1"), a()]), m(9, vec![a()])];
+        assert_eq!(classify(&old, &set, 1, 1, &[]), None);
+    }
+
+    /// V3d: the old row shows the engine's previous row's variable set
+    /// (stale PC), while the old row before is stale as well.
+    #[test]
+    fn v3d_chained_stale_pc() {
+        let m = |line, cells: Vec<String>| step(line, "step_line", &[("main", M, cells)], &[], &[]);
+        let w = || cell(M, "w", "0x1FFF0007B0", "2");
+        let e = || cell(M, "e", "0x1FFF0007D0", "1");
+        let c = || cell(M, "c", "0x1FFF0007C0", "0");
+        let n = |dv: &str| cell(M, "N", "0x1FFF0007AC", dv);
+        let old = [
+            m(55, vec![w(), e(), c(), n("6")]),
+            m(46, vec![e(), c(), n("6")]),
+        ];
+        let new = [m(55, vec![e(), c(), n("6")]), m(46, vec![n("6")])];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), Some(vec![MemClass::V3d]));
+        // The engine's previous row has another set: a difference.
+        let other = [m(55, vec![c(), n("6")]), m(46, vec![n("6")])];
+        assert_eq!(classify(&old, &other, 1, 1, &[]), None);
+        // A shared cell differs: a difference.
+        let changed = [m(55, vec![e(), c(), n("6")]), m(46, vec![n("7")])];
+        assert_eq!(classify(&old, &changed, 1, 1, &[]), None);
+    }
+
+    /// V8: `st` shares its (not yet constructed) slot with the block-scoped
+    /// `edge`; the old printer found `edge` first at that address.
+    #[test]
+    fn v8_same_slot_alias() {
+        let one = |cells: Vec<String>| [step(25, "step_line", &[("main", M, cells)], &[], &[])];
+        let edge = |dv: &str| cell(M, "edge", "0x1FFF000858", dv);
+        let st_raw = format!(
+            r#"{{"id":"stack-{M}-st","name":"st","source":"stack","kind":"struct","address":"0x1FFF000858","type":"stack<int>","displayValue":"stack<int>","rawValue":["C_STRUCT","0x1FFF000858","stack<int>"],"children":[]}}"#
+        );
+        let old = one(vec![edge("3"), cell(M, "st", "0x1FFF000858", "3")]);
+        let new = one(vec![edge("3"), st_raw.clone()]);
+        assert_eq!(classify(&old, &new, 0, 0, &[]), Some(vec![MemClass::V8]));
+        // The old cell is not a copy of the earlier one: a difference.
+        let not_copy = one(vec![edge("3"), cell(M, "st", "0x1FFF000858", "4")]);
+        assert_eq!(classify(&not_copy, &new, 0, 0, &[]), None);
+        // The earlier cell itself differs: a difference.
+        assert_eq!(
+            classify(&old, &one(vec![edge("4"), st_raw]), 0, 0, &[]),
+            None
+        );
+        // No earlier cell at that address: a difference.
+        let apart = one(vec![
+            cell(M, "edge", "0x1FFF000850", "3"),
+            cell(M, "st", "0x1FFF000858", "3"),
+        ]);
+        let new_apart = one(vec![
+            cell(M, "edge", "0x1FFF000850", "3"),
+            cell(M, "st", "0x1FFF000858", "<UNINITIALIZED>"),
+        ]);
+        assert_eq!(classify(&apart, &new_apart, 0, 0, &[]), None);
+    }
+
+    /// V9: a stale iterator one past the end of `v`'s buffer claimed it
+    /// first with its own element type in the old printer.
+    #[test]
+    fn v9_one_past_the_end_claim() {
+        const F: &str = "f_0x1FFF000800_1";
+        let it = |t: &str| {
+            format!(
+                r#"{{"id":"stack-{F}-it","name":"it","source":"stack","kind":"reference","address":"0x1FFF0007D8","type":"pointer","displayValue":"-> {t}","rawValue":["C_DATA","0x1FFF0007D8","pointer","{t}"],"targetAddress":"{t}","unresolved":true}}"#
+            )
+        };
+        let row = |v: String, t: &str| {
+            step(
+                55,
+                "step_line",
+                &[("main", M, vec![v]), ("f", F, vec![it(t)])],
+                &[],
+                &[],
+            )
+        };
+        // Old: three 8-byte elements from 0x4E53000; engine: the vector.
+        let vec_cell = |n: usize, stride: u64| {
+            let kids: Vec<String> = (0..n)
+                .map(|i| {
+                    let a = format!("0x{:X}", 0x4E53000 + i as u64 * stride);
+                    format!(r#"{{"id":"stack-{M}-v-{i}","name":"[{i}]","source":"heap","kind":"scalar","address":"{a}","type":"int","displayValue":"{i}","rawValue":["C_DATA","{a}","int",{i}]}}"#)
+                })
+                .collect();
+            format!(
+                r#"{{"id":"stack-{M}-v","name":"v","source":"stack","kind":"container","address":"0x1FFF000930","type":"vector<int>","displayValue":"vector<int> · {n}","children":[{}],"length":{n},"containerKind":"vector","elementType":"int"}}"#,
+                kids.join(",")
+            )
+        };
+        let old = [
+            row(vec_cell(2, 12), "0x4E53000"),
+            row(vec_cell(3, 8), "0x4E53018"),
+        ];
+        let new = [
+            row(vec_cell(2, 12), "0x4E53000"),
+            row(vec_cell(2, 12), "0x4E53018"),
+        ];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), Some(vec![MemClass::V9]));
+        // No pointer at the block's end: a difference.
+        let old2 = [
+            row(vec_cell(2, 12), "0x4E53000"),
+            row(vec_cell(3, 8), "0x4E53020"),
+        ];
+        let new2 = [
+            row(vec_cell(2, 12), "0x4E53000"),
+            row(vec_cell(2, 12), "0x4E53020"),
+        ];
+        assert_eq!(classify(&old2, &new2, 1, 1, &[]), None);
+        // The engine's cell is not the row before's: a difference.
+        let new3 = [
+            row(vec_cell(2, 12), "0x4E53000"),
+            row(vec_cell(1, 12), "0x4E53018"),
+        ];
+        assert_eq!(classify(&old, &new3, 1, 1, &[]), None);
     }
 }

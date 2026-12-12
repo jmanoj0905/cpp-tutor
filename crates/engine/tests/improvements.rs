@@ -4,7 +4,7 @@
 //! placeholder, `?` or missing value and changes nothing else on its step),
 //! so each one is listed in [`PINNED`] by `(case, old row)`: a new one, or
 //! one that goes away, fails this test until the list is updated on
-//! purpose. Tasks 9–11 each run their gate scope here.
+//! purpose. Tasks 9–11 each run their gate scope here, with its own list.
 //!
 //! Needs the recorder image and the goldens in `$HOME/.cache/cpp-tutor`
 //! (see `cpp-tutor gate`), so it runs only with `CPP_TUTOR_GATE=1`:
@@ -14,10 +14,17 @@
 use cpp_tutor_cli::gate::{run_outcomes, Options};
 use std::path::PathBuf;
 
-/// Every IMPROVEMENT row in the scopes below: `<case> memory <old row>`
+/// Every IMPROVEMENT row in each scope below: `<case> memory <old row>`
 /// for a memory improvement, `<case> step <what>` for a step one (a
 /// `__return__` the old trace lacked). Task 9's scope has none.
 const PINNED: &[&str] = &[];
+
+/// Task 10's scope (node containers, graph, the two `unordered_map` dp
+/// cases). `stl__tree`'s last row is main's `return`, read by the old
+/// printer at a stale frame pointer (its memory is class V2d): the old
+/// step has no return value and the engine's has main's, 12.
+const PINNED_T10: &[&str] =
+    &[r#"stl__tree step old 8 new 7: 9 return [main] | returns [] -> [(0, "12")]"#];
 
 fn enabled() -> bool {
     std::env::var("CPP_TUTOR_GATE").as_deref() == Ok("1")
@@ -70,4 +77,23 @@ fn task_9_scope_improvements_are_pinned() {
         ],
     );
     assert_eq!(got, PINNED, "IMPROVEMENT rows changed: pin or explain them");
+}
+
+#[test]
+fn task_10_scope_improvements_are_pinned() {
+    if !enabled() {
+        eprintln!("skipped: set CPP_TUTOR_GATE=1");
+        return;
+    }
+    let mut got = improvements(
+        &["stl", "graph"],
+        &["list", "node-containers", "tree", "hash"],
+    );
+    // `--only` filters the stl group; graph runs whole (as `cpp-tutor gate`).
+    got.extend(improvements(&["dp"], &["map-counter", "map-memo"]));
+    got.sort();
+    assert_eq!(
+        got, PINNED_T10,
+        "IMPROVEMENT rows changed: pin or explain them"
+    );
 }

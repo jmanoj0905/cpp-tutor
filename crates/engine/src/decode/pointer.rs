@@ -75,7 +75,10 @@ impl Decoder for PointerDecoder {
         }
         if v != 0 {
             if let Some(a) = cx.mem.allocation_at(v) {
-                cx.claim_heap(a, target);
+                // A node container's erased node pointer reads its block as
+                // the derived node (see `stl::node`).
+                let (target, ov) = super::stl::node::redirect(cx, target);
+                cx.claim_heap(a, target, ov);
             }
         }
     }

@@ -81,18 +81,40 @@ pub fn decode_struct(cx: &mut DecodeCx, at: u32, addr: u64, ty: TypeId, name: &s
         c.children = Some(kids);
     }
     let p = cx.push_prefix(name);
-    let mut nb = String::new();
+    // A node container keeps its node override active over its members
+    // (tracer patch 0003; see `stl::node`).
+    let ov = super::stl::node::override_for(cx, core);
+    if let Some(o) = ov {
+        cx.st.node_ovs.push(o);
+    }
+    // `<anon_field>#k` labels, built without a heap buffer (a node struct
+    // with two bases has one per node).
+    let mut nb: super::StackBuf<128>;
+    let mut long = String::new();
     for (j, mb) in members.iter().enumerate() {
         let f = &fields[mb.field];
         let fname = m.name(f.name);
+        let fty = if fname == "_M_storage" && !cx.st.node_ovs.is_empty() {
+            super::stl::node::storage_type(cx, core).unwrap_or(f.ty)
+        } else {
+            f.ty
+        };
         let label: &str = if mb.dup > 0 {
-            nb.clear();
-            let _ = write!(nb, "{fname}#{}", mb.dup);
-            &nb
+            nb = super::StackBuf::new();
+            if write!(nb, "{fname}#{}", mb.dup).is_ok() {
+                nb.as_str()
+            } else {
+                long.clear();
+                let _ = write!(long, "{fname}#{}", mb.dup);
+                &long
+            }
         } else {
             fname
         };
-        cx.decode(kids.start + j as u32, mb.addr, f.ty, label);
+        cx.decode(kids.start + j as u32, mb.addr, fty, label);
+    }
+    if ov.is_some() {
+        cx.st.node_ovs.pop();
     }
     cx.pop_prefix(p);
 

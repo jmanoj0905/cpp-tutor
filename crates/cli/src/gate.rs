@@ -1274,10 +1274,39 @@ pub enum MemClass {
     /// rule because stale frame ids split the line's run), the engine's row
     /// the state right after the return.
     V5,
+    /// Stale-FP return row after destructors: on a function's `return`
+    /// row the old printer read the frame at a stale frame pointer (its
+    /// frame id differs from the row before), so every local is garbage
+    /// at one shifted address; the engine reads the real slots, which hold
+    /// the previous row's values, except node containers whose nodes the
+    /// destructors freed in between (placeholders, same count). See
+    /// [`classify_memory`].
+    V2d,
+    /// Stale-PC scope of a block confined to one line's row: as V3b, but
+    /// no neighbouring row on either side shows the block's locals (a
+    /// range-for whose whole body is on its own line). See
+    /// [`classify_memory`].
+    V3c,
+    /// Same-slot alias: the old printer found a local by its address, the
+    /// first in-scope variable at that address winning (innermost block
+    /// first), so a variable sharing a reused stack slot with a
+    /// block-scoped one printed as that one (`st` shown as `edge`). See
+    /// [`v8`].
+    V8,
+    /// Stale-PC scope, chained: the old row shows the engine's previous
+    /// row's variable set (its PC was the previous step's), where the old
+    /// previous row is stale too, so V3's evidence cannot hold. See [`v3d`].
+    V3d,
+    /// One-past-the-end claim: a pointer just past a heap block's end (a
+    /// stale range-for `__for_begin`/`__for_end`) lay in Memcheck's
+    /// redzone, which `describe_addr` attributes to the block, so the old
+    /// printer claimed it with that pointer's type before its owner did;
+    /// the engine claims only addresses inside a block. See [`v9`].
+    V9,
 }
 
 impl MemClass {
-    pub const ALL: [MemClass; 9] = [
+    pub const ALL: [MemClass; 14] = [
         MemClass::S5,
         MemClass::S6,
         MemClass::V1,
@@ -1287,6 +1316,11 @@ impl MemClass {
         MemClass::V4,
         MemClass::V5,
         MemClass::V6,
+        MemClass::V2d,
+        MemClass::V3c,
+        MemClass::V8,
+        MemClass::V3d,
+        MemClass::V9,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1300,6 +1334,11 @@ impl MemClass {
             MemClass::V5 => "V5",
             MemClass::V3b => "V3b",
             MemClass::V6 => "V6",
+            MemClass::V2d => "V2d",
+            MemClass::V3c => "V3c",
+            MemClass::V8 => "V8",
+            MemClass::V3d => "V3d",
+            MemClass::V9 => "V9",
         }
     }
 }
@@ -1449,6 +1488,281 @@ pub struct MemFacts<'a> {
     pub old_class: &'a HashMap<usize, StepClass>,
 }
 
+fn parse_hex(s: &str) -> Option<i128> {
+    i128::from_str_radix(s.strip_prefix("0x")?, 16).ok()
+}
+
+/// The innermost `frame_id` and function of a step.
+fn inner_frame(step: &Json) -> (String, String) {
+    arr(step, "frames")
+        .last()
+        .map(|f| {
+            (
+                str_of(f, "frame_id").to_string(),
+                str_of(f, "func").to_string(),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// **V2d** (see [`classify_memory`]) on memories `o` / `n` of pair `(a, b)`.
+fn v2d(a: usize, b: usize, o: &Json, n: &Json, f: &MemFacts) -> bool {
+    if a == 0 {
+        return false;
+    }
+    let (so, sp, sn) = (&f.old[a], &f.old[a - 1], &f.new[b]);
+    if str_of(so, "event") != "return" || str_of(sn, "event") != "return" {
+        return false;
+    }
+    let ((ido, fno), (idp, fnp), (idn, _)) = (inner_frame(so), inner_frame(sp), inner_frame(sn));
+    if ido == idp || fno != fnp || idn != idp {
+        return false;
+    }
+    let p = mem(sp);
+    let fi = arr(o, "frames").len().saturating_sub(1);
+    if arr(n, "frames").len() != fi + 1 || arr(&p, "frames").len() != fi + 1 {
+        return false;
+    }
+    let cells = |m: &Json| {
+        arr(m, "frames")
+            .get(fi)
+            .map(|x| arr(x, "cells").to_vec())
+            .unwrap_or_default()
+    };
+    let (co, cp) = (cells(o), cells(&p));
+    let mut cn = cells(n);
+    // A return value the old step lacks (the step gate's filled return).
+    if cn.last().is_some_and(|c| str_of(c, "name") == "__return__")
+        && arr(so, "returns").is_empty()
+        && !arr(sn, "returns").is_empty()
+    {
+        cn.pop();
+    }
+    let names = |c: &[Json]| {
+        c.iter()
+            .map(|x| str_of(x, "name").to_string())
+            .collect::<Vec<_>>()
+    };
+    if co.is_empty() || names(&co) != names(&cn) || names(&co) != names(&cp) {
+        return false;
+    }
+    let mut shift: Option<i128> = None;
+    for ((x, y), z) in co.iter().zip(&cn).zip(&cp) {
+        let (Some(ax), Some(ay), Some(az)) = (
+            parse_hex(str_of(x, "address")),
+            parse_hex(str_of(y, "address")),
+            parse_hex(str_of(z, "address")),
+        ) else {
+            return false;
+        };
+        let d = ax - ay;
+        if d == 0 || shift.is_some_and(|s| s != d) || az != ay {
+            return false;
+        }
+        shift = Some(d);
+        let freed = y.get("placeholders") == Some(&Json::Bool(true))
+            && z.get("placeholders").is_none()
+            && !str_of(y, "containerKind").is_empty()
+            && str_of(y, "containerKind") == str_of(z, "containerKind")
+            && y.get("length").is_some()
+            && y.get("length") == z.get("length");
+        if !freed && !same(z, y) {
+            return false;
+        }
+    }
+    let (mut o2, mut n2) = (o.clone(), n.clone());
+    strip_cells(&mut o2, |k, _| k == fi);
+    strip_cells(&mut n2, |k, _| k == fi);
+    same(&o2, &n2)
+}
+
+/// `j` without its `id`/`targetId` keys (recursively) and top-level `name`.
+fn anonymous(j: &Json) -> Json {
+    fn go(j: &Json, top: bool) -> Json {
+        match j {
+            Json::Obj(kv) => Json::Obj(
+                kv.iter()
+                    .filter(|(k, _)| k != "id" && k != "targetId" && !(top && k == "name"))
+                    .map(|(k, v)| (k.clone(), go(v, false)))
+                    .collect(),
+            ),
+            Json::Arr(v) => Json::Arr(v.iter().map(|x| go(x, false)).collect()),
+            other => other.clone(),
+        }
+    }
+    go(j, true)
+}
+
+/// **V8** (see [`classify_memory`]): the old printer looked a local up by
+/// its address (`pg_traverse_local_var`: the first in-scope variable whose
+/// location holds the address, innermost scope first), so a variable in a
+/// slot GCC reuses for a block-scoped one printed as that one.
+fn v8(o: &Json, n: &Json) -> bool {
+    let mut alias: HashSet<(usize, String)> = HashSet::new();
+    for (fi, (fo, fnw)) in arr(o, "frames").iter().zip(arr(n, "frames")).enumerate() {
+        let (co, cn) = (arr(fo, "cells"), arr(fnw, "cells"));
+        if co.len() != cn.len()
+            || co
+                .iter()
+                .zip(cn)
+                .any(|(x, y)| str_of(x, "name") != str_of(y, "name"))
+        {
+            continue;
+        }
+        for (k, (x, y)) in co.iter().zip(cn).enumerate() {
+            let ax = str_of(x, "address");
+            if same(x, y) || ax.is_empty() || ax != str_of(y, "address") {
+                continue;
+            }
+            let ox = anonymous(x);
+            let found = co[..k]
+                .iter()
+                .zip(cn)
+                .any(|(e, en)| str_of(e, "address") == ax && anonymous(e) == ox && same(e, en));
+            if found {
+                alias.insert((fi, str_of(x, "name").to_string()));
+            }
+        }
+    }
+    if alias.is_empty() {
+        return false;
+    }
+    let (mut o2, mut n2) = (o.clone(), n.clone());
+    let pick = |fi: usize, c: &Json| alias.contains(&(fi, str_of(c, "name").to_string()));
+    strip_cells(&mut o2, pick);
+    strip_cells(&mut n2, pick);
+    same(&o2, &n2)
+}
+
+/// Names of the innermost frame's cells.
+fn inner_names(m: &Json) -> Vec<String> {
+    arr(m, "frames")
+        .last()
+        .map(|f| {
+            arr(f, "cells")
+                .iter()
+                .map(|c| str_of(c, "name").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// **V3d** (see [`classify_memory`]).
+fn v3d(a: usize, b: usize, o: &Json, n: &Json, f: &MemFacts) -> bool {
+    let _ = a;
+    let Some(prev) = b.checked_sub(1).and_then(|i| f.new.get(i)) else {
+        return false;
+    };
+    let (lo, ln) = (inner_names(o), inner_names(n));
+    if lo.len() <= ln.len() || lo[lo.len() - ln.len()..] != ln[..] {
+        return false;
+    }
+    let k = arr(o, "frames").len().saturating_sub(1);
+    let pm = mem(prev);
+    let fname = |m: &Json| {
+        arr(m, "frames")
+            .last()
+            .map(|x| str_of(x, "name").to_string())
+    };
+    if arr(n, "frames").len() != k + 1
+        || arr(&pm, "frames").len() != k + 1
+        || fname(&pm) != fname(n)
+        || inner_names(&pm) != lo
+    {
+        return false;
+    }
+    let e: Vec<String> = lo[..lo.len() - ln.len()].to_vec();
+    let (mut o2, mut n2) = (o.clone(), n.clone());
+    let drop = |fi: usize, c: &Json| fi == k && e.iter().any(|v| v == str_of(c, "name"));
+    strip_cells(&mut o2, drop);
+    strip_cells(&mut n2, drop);
+    same(&o2, &n2)
+}
+
+/// Every `targetAddress` under `j`.
+fn target_addrs(j: &Json, out: &mut HashSet<i128>) {
+    match j {
+        Json::Obj(kv) => {
+            for (k, v) in kv {
+                if k == "targetAddress" {
+                    if let Some(x) = v.as_str().and_then(parse_hex) {
+                        out.insert(x);
+                    }
+                } else {
+                    target_addrs(v, out);
+                }
+            }
+        }
+        Json::Arr(v) => v.iter().for_each(|x| target_addrs(x, out)),
+        _ => {}
+    }
+}
+
+/// **V9** (see [`classify_memory`]).
+fn v9(a: usize, o: &Json, n: &Json, f: &MemFacts) -> bool {
+    let Some(prev) = a.checked_sub(1).and_then(|i| f.old.get(i)).map(mem) else {
+        return false;
+    };
+    let mut targets = HashSet::new();
+    target_addrs(o, &mut targets);
+    let roots = |m: &Json| -> Vec<(usize, Vec<Json>)> {
+        let mut v = vec![(usize::MAX, arr(m, "globals").to_vec())];
+        v.extend(
+            arr(m, "frames")
+                .iter()
+                .enumerate()
+                .map(|(i, fr)| (i, arr(fr, "cells").to_vec())),
+        );
+        v
+    };
+    let (ro, rn, rp) = (roots(o), roots(n), roots(&prev));
+    let mut picked: HashSet<(usize, String)> = HashSet::new();
+    for ((fi, co), (_, cn)) in ro.iter().zip(&rn) {
+        for x in co {
+            let name = str_of(x, "name");
+            let Some(y) = cn.iter().find(|c| str_of(c, "name") == name) else {
+                continue;
+            };
+            if same(x, y) {
+                continue;
+            }
+            if str_of(x, "address") != str_of(y, "address") || str_of(x, "kind") != "container" {
+                return false;
+            }
+            let addrs: Vec<i128> = arr(x, "children")
+                .iter()
+                .filter_map(|c| parse_hex(str_of(c, "address")))
+                .collect();
+            if addrs.len() < 2 || addrs.len() != arr(x, "children").len() {
+                return false;
+            }
+            let stride = addrs[1] - addrs[0];
+            if stride <= 0 || addrs.windows(2).any(|w| w[1] - w[0] != stride) {
+                return false;
+            }
+            if !targets.contains(&(addrs[addrs.len() - 1] + stride)) {
+                return false;
+            }
+            let before = rp
+                .iter()
+                .find(|(k, _)| k == fi)
+                .and_then(|(_, c)| c.iter().find(|c| str_of(c, "name") == name));
+            if !before.is_some_and(|p| same(p, y)) {
+                return false;
+            }
+            picked.insert((*fi, name.to_string()));
+        }
+    }
+    if picked.is_empty() || picked.iter().any(|(fi, _)| *fi == usize::MAX) {
+        return false;
+    }
+    let (mut o2, mut n2) = (o.clone(), n.clone());
+    let pick = |fi: usize, c: &Json| picked.contains(&(fi, str_of(c, "name").to_string()));
+    strip_cells(&mut o2, pick);
+    strip_cells(&mut n2, pick);
+    same(&o2, &n2)
+}
+
 fn mem(step: &Json) -> Json {
     step.get("memory").cloned().unwrap_or(Json::Null)
 }
@@ -1496,6 +1810,36 @@ fn same(o: &Json, n: &Json) -> bool {
 ///   without the cells named `X` in the innermost frame the memories are
 ///   equal. This is V3's mechanism where the next line enters a nested
 ///   block too, so V3's whole-set evidence cannot hold.
+/// - **V2d**: old row `a` and new row `b` are `return`s; old row `a`'s
+///   innermost frame id differs from old row `a - 1`'s (same function),
+///   whose id the engine's row has; the old innermost cells are old
+///   `a - 1`'s names (the engine may add `__return__` only when the old
+///   step has no return value), each at the engine's address plus one
+///   nonzero shift; old `a - 1` shows each at the engine's address, and the
+///   engine's cell equals old `a - 1`'s, or is a node container with
+///   `placeholders` and the length old `a - 1`'s real container had (its
+///   nodes freed by the destructors since); and without the innermost
+///   cells the memories are equal. See [`v2d`].
+/// - **V3c**: V3b's conditions on the engine's leading `<UNINITIALIZED>`
+///   names `X`, but in place of old `a + 1` listing them: none of old rows
+///   `a - 1`, `a + 1` and new rows `b - 1`, `b + 1` lists any name of `X`
+///   in its innermost frame (the block is confined to this line's row; its
+///   first instruction is the line's, the old stale PC the line before).
+/// - **V8**: in frames with the same cell names, every differing top-level
+///   cell `Y` has the same address on both sides, an earlier old cell `E`
+///   of that frame at that address equals old `Y` up to names and ids, and
+///   the engine's `E` equals old `E`; without the `Y`s the memories are
+///   equal. See [`v8`].
+/// - **V3d**: the old innermost names are names `E` followed by the
+///   engine's, `E` not empty; new row `b - 1` is the same function at the
+///   same depth and its innermost names equal old row `a`'s (the old PC was
+///   the previous step's); without `E` the memories are equal.
+/// - **V9**: every differing top-level cell has the same name and address
+///   on both sides; old shows it as a container whose children sit at one
+///   stride from its first child, and some old reference cell targets the
+///   address one stride past its last child (the block's end); the
+///   engine's cell equals the same frame's cell of that name on old row
+///   `a - 1`; without those cells the memories are equal.
 /// - **V5**: rows `a`/`b` are `step_line`s right after a `return` and right
 ///   before a `call`, on both sides; old row `a`'s memory
 ///   equals old row `a + 1`'s without its callee frame (the next call's
@@ -1627,6 +1971,16 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
             }
         }
     }
+    // V2d
+    if v2d(a, b, &o, &n, f) {
+        cls.push(MemClass::V2d);
+        return Some(cls);
+    }
+    // V8
+    if v8(&o, &n) {
+        cls.push(MemClass::V8);
+        return Some(cls);
+    }
     // V3
     {
         let last = |m: &Json| -> Vec<String> {
@@ -1697,6 +2051,16 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
             }
         }
     }
+    // V3d
+    if v3d(a, b, &o, &n, f) {
+        cls.push(MemClass::V3d);
+        return Some(cls);
+    }
+    // V9
+    if v9(a, &o, &n, f) {
+        cls.push(MemClass::V9);
+        return Some(cls);
+    }
     // V3b
     {
         let k = arr(&o, "frames").len().saturating_sub(1);
@@ -1735,6 +2099,18 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
                 && fname(m) == fname(&o)
                 && x.iter().all(|v| ln2[..lim].contains(v))
         });
+        // V3c: no neighbouring row on either side shows any of `X` (the
+        // block lies within this one line's row).
+        let absent = |rows: &[Json], i: Option<usize>| {
+            i.and_then(|i| rows.get(i)).is_some_and(|r| {
+                let l = names(&cells(&mem(r)));
+                x.iter().all(|v| !l.contains(v))
+            })
+        };
+        let confined = absent(f.old, a.checked_sub(1))
+            && absent(f.old, Some(a + 1))
+            && absent(f.new, b.checked_sub(1))
+            && absent(f.new, Some(b + 1));
         if !x.is_empty()
             && arr(&n, "frames").len() == k + 1
             && fname(&n) == fname(&o)
@@ -1743,14 +2119,18 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
                 .all(|c| str_of(c, "displayValue") == "<UNINITIALIZED>")
             && rest(&lo) == rest(&ln)
             && !rest(&ln).is_empty()
-            && evidence
+            && (evidence || confined)
         {
             let (mut o2, mut n2) = (o.clone(), n.clone());
             let drop = |fi: usize, c: &Json| fi == k && x.iter().any(|v| *v == str_of(c, "name"));
             strip_cells(&mut o2, drop);
             strip_cells(&mut n2, drop);
             if same(&o2, &n2) {
-                cls.push(MemClass::V3b);
+                cls.push(if evidence {
+                    MemClass::V3b
+                } else {
+                    MemClass::V3c
+                });
                 return Some(cls);
             }
         }
