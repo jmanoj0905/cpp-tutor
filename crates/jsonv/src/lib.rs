@@ -1,7 +1,29 @@
 //! A small JSON reader for the gate's inputs (fixtures, goldens). The
-//! engine never builds JSON trees; this is only for comparing them.
+//! engine never builds JSON trees; this is only for comparing them. Its own
+//! crate so the engine's tests can read JSON without depending on the CLI.
 
 use std::fmt::Write as _;
+
+/// Appends `v` as a quoted JSON string, escaped as `engine::json` does.
+fn escape_into(out: &mut String, v: &str) {
+    out.push('"');
+    for c in v.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
@@ -75,7 +97,7 @@ impl Json {
                     let _ = write!(s, "{n}");
                 }
             }
-            Json::Str(v) => engine::json::escape_into(s, v),
+            Json::Str(v) => escape_into(s, v),
             Json::Arr(a) => {
                 s.push('[');
                 for (i, v) in a.iter().enumerate() {
@@ -92,7 +114,7 @@ impl Json {
                     if i > 0 {
                         s.push(',');
                     }
-                    engine::json::escape_into(s, k);
+                    escape_into(s, k);
                     s.push(':');
                     v.write_text(s);
                 }

@@ -2,6 +2,6 @@
 //! runs the equivalence gates, shows a step and benchmarks the pipeline.
 pub mod bench;
 pub mod gate;
-pub mod jsonv;
+pub use jsonv;
 pub mod record;
 pub mod show;

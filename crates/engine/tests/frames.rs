@@ -1,6 +1,7 @@
 //! Frame unwinding tests against real recordings in `tests/data` (see
-//! `regen.sh`; GCC 13 arm64 PIEs mapped at 0x4000000), a synthetic corrupt FP
-//! chain, and (with `CPP_TUTOR_DOCKER=1`) live recordings of deep recursion.
+//! `regen.sh`; GCC 13 arm64 PIEs mapped at 0x4000000) and a synthetic
+//! corrupt FP chain. Live recordings of deep recursion are in
+//! `crates/cli/tests/live_engine.rs`.
 
 use engine::dwarf::{seed_segments, DwarfModel, SeedImage};
 use engine::frames::{frames_at, CallSites, Frame, Symbols};
@@ -9,10 +10,6 @@ use flate2::read::GzDecoder;
 use std::io::Read;
 use std::path::PathBuf;
 use tracelog::{Arch, LogWriter, StepRec};
-
-fn docker() -> bool {
-    std::env::var("CPP_TUTOR_DOCKER").as_deref() == Ok("1")
-}
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -95,16 +92,6 @@ fn read_i32(mem: &MemoryView, addr: u64) -> i32 {
     let mut b = [0u8; 4];
     mem.read(addr, &mut b);
     i32::from_le_bytes(b)
-}
-
-/// Max frame count over every step of a run.
-fn max_depth(r: &Run) -> usize {
-    let t = r.trace();
-    let sites = r.sites(&t);
-    (0..t.len())
-        .map(|i| r.frames(&t, &sites, i, &t.seek(i)).len())
-        .max()
-        .unwrap()
 }
 
 /// Max `stack_to_render` length of a fixture, without a JSON dependency:
@@ -363,32 +350,4 @@ fn corrupt_fp_stops() {
         assert!(!fs.is_empty() && fs.len() <= 2, "{name}: {:?}", names(&fs));
         assert_eq!(fs.last().unwrap().name, "fib(int)", "{name}");
     }
-}
-
-#[test]
-fn deep_recursion_unwinds_to_main() {
-    if !docker() {
-        return;
-    }
-    use cpp_tutor_cli::record::{record, Lang};
-    let live = |src: &str| {
-        let rec = record(src, Lang::Cpp, "").expect("record");
-        assert!(rec.compile_error.is_none(), "{:?}", rec.compile_error);
-        Run::new(
-            std::fs::read(&rec.exe).unwrap(),
-            std::fs::read(&rec.log).unwrap(),
-        )
-    };
-    let fib =
-        std::fs::read_to_string(repo().join("frontend/tests/fixtures/recursion/fib.cpp")).unwrap();
-    assert_eq!(
-        max_depth(&live(&fib)),
-        fixture_max_stack("frontend/tests/fixtures/recursion/fib.json")
-    );
-    // 150 nested calls: main plus down(150)..down(0).
-    let deep = "int down(int n) {\n  if (n == 0) return 0;\n  return down(n - 1) + 1;\n}\n\
-                int main() {\n  return down(150) == 150 ? 0 : 1;\n}\n";
-    let r = live(deep);
-    assert_eq!(max_depth(&r), 152);
-    assert_continuous(&r);
 }

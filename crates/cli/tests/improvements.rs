@@ -7,9 +7,10 @@
 //! purpose. Tasks 9–11 each run their gate scope here, with its own list.
 //!
 //! Needs the recorder image and the goldens in `$HOME/.cache/cpp-tutor`
-//! (see `cpp-tutor gate`), so it runs only with `CPP_TUTOR_GATE=1`:
+//! (see `cpp-tutor gate`), so every test is `#[ignore]`d and runs only as
+//! (see `crates/README.md`):
 //!
-//!   CPP_TUTOR_GATE=1 cargo test -p engine --test improvements
+//!   CPP_TUTOR_GATE=1 cargo test -p cpp-tutor-cli --test improvements -- --ignored
 
 use cpp_tutor_cli::gate::{run_outcomes, Options, Verdict};
 use std::path::PathBuf;
@@ -26,8 +27,12 @@ const PINNED: &[&str] = &[];
 const PINNED_T10: &[&str] =
     &[r#"stl__tree step old 8 new 7: 9 return [main] | returns [] -> [(0, "12")]"#];
 
-fn enabled() -> bool {
-    std::env::var("CPP_TUTOR_GATE").as_deref() == Ok("1")
+fn require_gate() {
+    assert_eq!(
+        std::env::var("CPP_TUTOR_GATE").as_deref(),
+        Ok("1"),
+        "set CPP_TUTOR_GATE=1 to run the gate tests"
+    );
 }
 
 fn improvements(groups: &[&str], only: &[&str]) -> Vec<String> {
@@ -62,11 +67,9 @@ fn improvements(groups: &[&str], only: &[&str]) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_GATE=1, the recorder images and the goldens"]
 fn task_9_scope_improvements_are_pinned() {
-    if !enabled() {
-        eprintln!("skipped: set CPP_TUTOR_GATE=1");
-        return;
-    }
+    require_gate();
     let got = improvements(
         &["stl", "dp", "cpp17", "recursion"],
         &[
@@ -88,11 +91,9 @@ fn task_9_scope_improvements_are_pinned() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_GATE=1, the recorder images and the goldens"]
 fn task_10_scope_improvements_are_pinned() {
-    if !enabled() {
-        eprintln!("skipped: set CPP_TUTOR_GATE=1");
-        return;
-    }
+    require_gate();
     let mut got = improvements(
         &["stl", "graph"],
         &["list", "node-containers", "tree", "hash"],
@@ -113,24 +114,21 @@ fn task_10_scope_improvements_are_pinned() {
 const PINNED_FULL: &[&str] = PINNED_T10;
 
 #[test]
+#[ignore = "needs CPP_TUTOR_GATE=1, the recorder images and the goldens"]
 fn task_11_scope_has_no_improvements() {
-    if !enabled() {
-        eprintln!("skipped: set CPP_TUTOR_GATE=1");
-        return;
-    }
+    require_gate();
     let got = improvements(&["stl"], &["iterator", "smartptr", "sharedptr"]);
     assert_eq!(got, PINNED, "IMPROVEMENT rows changed: pin or explain them");
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_GATE=1, the recorder images and the goldens"]
 fn full_gate_improvements_are_exactly_the_pinned_set() {
-    if !enabled() {
-        eprintln!("skipped: set CPP_TUTOR_GATE=1");
-        return;
-    }
+    require_gate();
     let got = improvements(&[], &[]);
     assert_eq!(
         got, PINNED_FULL,
         "IMPROVEMENT rows changed: pin or explain them"
     );
 }
+

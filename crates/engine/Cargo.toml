@@ -11,7 +11,7 @@ smallvec = "1"
 tracelog = { path = "../tracelog" }
 
 [dev-dependencies]
-cpp-tutor-cli = { path = "../cli" }
+jsonv = { path = "../jsonv" }
 criterion = "0.8"
 flate2 = "1"
 

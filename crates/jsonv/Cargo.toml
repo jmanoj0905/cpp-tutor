@@ -1,0 +1,8 @@
+[package]
+name = "jsonv"
+version = "0.1.0"
+edition = "2021"
+
+# A small JSON reader for tests and the gate (fixtures, goldens). Its own
+# crate so the engine's tests can use it without depending on the CLI.
+[dependencies]

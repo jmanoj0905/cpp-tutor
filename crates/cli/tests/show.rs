@@ -1,19 +1,22 @@
-//! `cpp-tutor show` end to end (records with the recorder image, so it runs
-//! only when `CPP_TUTOR_DOCKER=1`; otherwise it passes as a no-op).
+//! `cpp-tutor show` end to end (records with the recorder image, so it is
+//! `#[ignore]`d; run it with `CPP_TUTOR_DOCKER=1 ... -- --ignored`).
 
 use cpp_tutor_cli::jsonv::{self, Json};
 use cpp_tutor_cli::show::show;
 use std::path::PathBuf;
 
-fn docker() -> bool {
-    std::env::var("CPP_TUTOR_DOCKER").as_deref() == Ok("1")
+fn require_docker() {
+    assert_eq!(
+        std::env::var("CPP_TUTOR_DOCKER").as_deref(),
+        Ok("1"),
+        "set CPP_TUTOR_DOCKER=1 to run the Docker tests"
+    );
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn show_prints_one_steps_visual_json() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tracer/equivalence/loops_returns.cpp");
     let first = jsonv::parse(&show(&file, 0, "").expect("show")).expect("json");

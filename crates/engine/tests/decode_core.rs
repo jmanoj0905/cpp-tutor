@@ -1,7 +1,7 @@
 //! Core value decoders against real recordings in `tests/data` (see
 //! `regen.sh`): what today's `normalizeMemory` shows for C-level values.
 
-use cpp_tutor_cli::jsonv::{self, Json};
+use jsonv::Json;
 use engine::decode::{Inputs, StepDecoder};
 use engine::frames::CallSites;
 use engine::json::JsonWriter;
@@ -315,42 +315,4 @@ fn return_rows_show_the_frame_before_its_epilogue() {
     let i = d.rows.iter().position(|r| r.1 == "return").unwrap();
     let x = local(&d.mem[i], "x");
     assert_eq!(s(x, "displayValue"), "0");
-}
-
-fn docker() -> bool {
-    std::env::var("CPP_TUTOR_DOCKER").as_deref() == Ok("1")
-}
-
-/// An uninitialised local in a cache line that the leaf `f` stores to in
-/// the same step window as its `ret`: the recorder re-emits that line after
-/// the epilogue made the frame unaddressable, and must keep the popped
-/// bytes' validity, so on f's return row `u` is still `<UNINITIALIZED>`
-/// (as today) while `a`, `b`, `c` are 3. (`u` is `volatile` so GCC gives
-/// it a slot without it being read.)
-#[test]
-fn return_row_keeps_uninitialised_locals() {
-    if !docker() {
-        eprintln!("skipped: set CPP_TUTOR_DOCKER=1");
-        return;
-    }
-    use cpp_tutor_cli::record::{record, Lang};
-    let src =
-        "int f(int x) { int a = x; int b = x; int c = x; volatile int u; return a + b + c; }\n\
-               int main() {\n  return f(3);\n}\n";
-    let rec = record(src, Lang::Cpp, "").expect("record");
-    let d = decode_bytes(
-        &std::fs::read(&rec.exe).unwrap(),
-        &std::fs::read(&rec.log).unwrap(),
-        src,
-    );
-    let i = d
-        .rows
-        .iter()
-        .position(|r| r.1 == "return")
-        .unwrap_or_else(|| panic!("no return row: {:?}", d.rows));
-    let m = &d.mem[i];
-    assert_eq!(s(local(m, "u"), "displayValue"), "<UNINITIALIZED>");
-    for v in ["a", "b", "c"] {
-        assert_eq!(s(local(m, v), "displayValue"), "3", "{v}");
-    }
 }

@@ -129,6 +129,7 @@ name = "cpp-tutor-cli"
 version = "0.1.0"
 dependencies = [
  "engine",
+ "jsonv",
  "tracelog",
 ]
 
@@ -226,11 +227,11 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 name = "engine"
 version = "0.1.0"
 dependencies = [
- "cpp-tutor-cli",
  "cpp_demangle",
  "criterion",
  "flate2",
  "gimli",
+ "jsonv",
  "object",
  "smallvec",
  "tracelog",
@@ -329,6 +330,10 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "jsonv"
+version = "0.1.0"
 
 [[package]]
 name = "libc"

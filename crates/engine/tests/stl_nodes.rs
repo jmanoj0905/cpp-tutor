@@ -7,7 +7,7 @@
 //! every expectation here is what today's pipeline shows, except where a
 //! test says otherwise.
 
-use cpp_tutor_cli::jsonv::{self, Json};
+use jsonv::Json;
 use engine::decode::{Inputs, StepDecoder};
 use engine::frames::CallSites;
 use engine::json::JsonWriter;

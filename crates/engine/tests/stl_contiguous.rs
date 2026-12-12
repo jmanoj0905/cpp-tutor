@@ -5,7 +5,7 @@
 //! tracer image, then `normalizeMemory` via `exportVisual.test.ts`), which
 //! the engine matches row for row up to the gate's step classes.
 
-use cpp_tutor_cli::jsonv::{self, Json};
+use jsonv::Json;
 use engine::decode::{stl, Inputs, Registry, StepDecoder};
 use engine::frames::CallSites;
 use engine::json::JsonWriter;

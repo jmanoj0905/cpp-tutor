@@ -1,15 +1,18 @@
 //! Recorder end-to-end tests. They run the `cpp-tutor-recorder:dev` image, so
-//! they only run when `CPP_TUTOR_DOCKER=1`; otherwise each one passes as a
-//! no-op.
+//! each is `#[ignore]`d and runs only as (see `crates/README.md`):
 //!
-//!   CPP_TUTOR_DOCKER=1 cargo test -p cpp-tutor-cli --test record
+//!   CPP_TUTOR_DOCKER=1 cargo test -p cpp-tutor-cli --test record -- --ignored
 
 use cpp_tutor_cli::record::{record, Lang, Recording};
 use std::path::PathBuf;
 use tracelog::{LogReader, Record};
 
-fn docker() -> bool {
-    std::env::var("CPP_TUTOR_DOCKER").as_deref() == Ok("1")
+fn require_docker() {
+    assert_eq!(
+        std::env::var("CPP_TUTOR_DOCKER").as_deref(),
+        Ok("1"),
+        "set CPP_TUTOR_DOCKER=1 to run the Docker tests"
+    );
 }
 
 fn repo() -> PathBuf {
@@ -76,10 +79,9 @@ fn program_stdout(rec: &Recording) -> String {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn loops_returns_records_ret_steps() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     let src = read("tracer/equivalence/loops_returns.cpp");
     let rec = record(&src, Lang::Cpp, "").expect("record");
     let log = load(&rec);
@@ -95,10 +97,9 @@ fn loops_returns_records_ret_steps() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn header_carries_the_pie_load_base() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     let src = read("tracer/equivalence/loops_returns.cpp");
     let rec = record(&src, Lang::Cpp, "").expect("record");
     let bytes = std::fs::read(&rec.log).unwrap();
@@ -122,10 +123,9 @@ fn header_carries_the_pie_load_base() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn heap_interior_records_alloc_and_free() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     let src = read("tracer/equivalence/heap_interior.cpp");
     let log = load(&record(&src, Lang::Cpp, "").expect("record"));
     // new int[6] -> 24 bytes, kind 2 (new[]), later freed by delete[].
@@ -142,10 +142,9 @@ fn heap_interior_records_alloc_and_free() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn ub_invalid_write_records_error_with_address() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     let src = read("frontend/tests/fixtures/ub/invalid-write.cpp");
     let log = load(&record(&src, Lang::Cpp, "").expect("record"));
     let err = log
@@ -162,10 +161,9 @@ fn ub_invalid_write_records_error_with_address() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn crash_keeps_log_readable() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     let src = "int main(){ int* p = nullptr; *p = 1; }\n";
     let log = load(&record(src, Lang::Cpp, "").expect("record"));
     assert!(log.evs.iter().any(|e| matches!(e, Ev::Step { .. })), "no steps before the crash");
@@ -184,10 +182,9 @@ fn crash_keeps_log_readable() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn stdin_is_fed() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     // dp/input-fill: the fixture stores no stdin (the program reads none),
     // so it records with empty input and its output must match.
     let src = read("frontend/tests/fixtures/dp/input-fill.cpp");
@@ -205,10 +202,9 @@ fn stdin_is_fed() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn spin_hits_max_steps() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     let src = read("tracer/equivalence/spin.cpp");
     let log = load(&record(&src, Lang::Cpp, "").expect("record"));
     assert!(!log.truncated);
@@ -216,10 +212,9 @@ fn spin_hits_max_steps() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn compile_error_is_reported() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     let src = read("frontend/tests/fixtures/dp/compile-error.cpp");
     let fixture = read("frontend/tests/fixtures/dp/compile-error.json");
     // The fixture is {"status": "compile_error", "message": ..., "line": N}.
@@ -240,10 +235,9 @@ fn compile_error_is_reported() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn c_programs_record_too() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     let src = "#include <stdio.h>\nint main(void) { printf(\"hi %d\\n\", 7); return 3; }\n";
     let log = load(&record(src, Lang::C, "").expect("record"));
     assert_eq!(stdout_of(&log), "hi 7\n");
@@ -251,10 +245,9 @@ fn c_programs_record_too() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn watchdog_kills_and_keeps_partial_log() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     use cpp_tutor_cli::record::{record_with, Limits};
     use std::time::{Duration, Instant};
     // Wall time spent outside the user's code: few steps, no MAX_STEPS.
@@ -272,10 +265,9 @@ fn watchdog_kills_and_keeps_partial_log() {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn concurrent_records_of_the_same_input_both_succeed() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     // Unique source so neither call is a cache hit.
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -336,10 +328,9 @@ fn record_sh(files: &[(&str, &str)], valgrind: &str) -> Option<i32> {
 }
 
 #[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn record_sh_reports_valgrind_failures_as_status_3() {
-    if !docker() {
-        return;
-    }
+    require_docker();
     let prog = ("usercode.cpp", "int main() { return 0; }\n");
     // Valgrind that writes no log at all.
     assert_eq!(record_sh(&[prog], "/bin/true"), Some(3));
