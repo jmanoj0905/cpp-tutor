@@ -1597,7 +1597,14 @@ fn anonymous(j: &Json) -> Json {
 /// its address (`pg_traverse_local_var`: the first in-scope variable whose
 /// location holds the address, innermost scope first), so a variable in a
 /// slot GCC reuses for a block-scoped one printed as that one.
-fn v8(o: &Json, n: &Json) -> bool {
+///
+/// The engine's cell `Y` is checked too: on the nearest engine row (by
+/// distance from `b`, same frame id) where the variable is not aliased (no
+/// other cell of its frame at its address), its cell must have `Y`'s type
+/// (the declared type) and kind, and that type must differ from old `Y`'s
+/// (the alias's). Its value is not compared: the slot is the alias's, so the
+/// bytes change with it.
+fn v8(b: usize, o: &Json, n: &Json, f: &MemFacts) -> bool {
     let mut alias: HashSet<(usize, String)> = HashSet::new();
     for (fi, (fo, fnw)) in arr(o, "frames").iter().zip(arr(n, "frames")).enumerate() {
         let (co, cn) = (arr(fo, "cells"), arr(fnw, "cells"));
@@ -1619,9 +1626,17 @@ fn v8(o: &Json, n: &Json) -> bool {
                 .iter()
                 .zip(cn)
                 .any(|(e, en)| str_of(e, "address") == ax && anonymous(e) == ox && same(e, en));
-            if found {
-                alias.insert((fi, str_of(x, "name").to_string()));
+            let fid = str_of(fnw, "id");
+            let checked = found
+                && unaliased_cell(f.new, b, fi, fid, str_of(y, "name"), ax).is_some_and(|r| {
+                    str_of(&r, "type") == str_of(y, "type")
+                        && str_of(&r, "kind") == str_of(y, "kind")
+                        && str_of(y, "type") != str_of(x, "type")
+                });
+            if !checked {
+                return false;
             }
+            alias.insert((fi, str_of(x, "name").to_string()));
         }
     }
     if alias.is_empty() {
@@ -1632,6 +1647,42 @@ fn v8(o: &Json, n: &Json) -> bool {
     strip_cells(&mut o2, pick);
     strip_cells(&mut n2, pick);
     same(&o2, &n2)
+}
+
+/// The cell `name` at `addr` in frame `fi` (id `fid`) of the engine row
+/// nearest `b` (excluding `b`) where no other cell of that frame shares
+/// the address.
+fn unaliased_cell(
+    rows: &[Json],
+    b: usize,
+    fi: usize,
+    fid: &str,
+    name: &str,
+    addr: &str,
+) -> Option<Json> {
+    for d in 1..rows.len() {
+        for k in [b.checked_sub(d), b.checked_add(d)].into_iter().flatten() {
+            let Some(r) = rows.get(k) else { continue };
+            let m = mem(r);
+            let Some(fr) = arr(&m, "frames").get(fi) else {
+                continue;
+            };
+            if str_of(fr, "id") != fid {
+                continue;
+            }
+            let cells = arr(fr, "cells");
+            let at: Vec<&Json> = cells
+                .iter()
+                .filter(|c| str_of(c, "address") == addr)
+                .collect();
+            if let [c] = at[..] {
+                if str_of(c, "name") == name {
+                    return Some(c.clone());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Names of the innermost frame's cells.
@@ -1648,8 +1699,7 @@ fn inner_names(m: &Json) -> Vec<String> {
 }
 
 /// **V3d** (see [`classify_memory`]).
-fn v3d(a: usize, b: usize, o: &Json, n: &Json, f: &MemFacts) -> bool {
-    let _ = a;
+fn v3d(b: usize, o: &Json, n: &Json, f: &MemFacts) -> bool {
     let Some(prev) = b.checked_sub(1).and_then(|i| f.new.get(i)) else {
         return false;
     };
@@ -1828,7 +1878,9 @@ fn same(o: &Json, n: &Json) -> bool {
 /// - **V8**: in frames with the same cell names, every differing top-level
 ///   cell `Y` has the same address on both sides, an earlier old cell `E`
 ///   of that frame at that address equals old `Y` up to names and ids, and
-///   the engine's `E` equals old `E`; without the `Y`s the memories are
+///   the engine's `E` equals old `E`; the engine's `Y` has the type and
+///   kind of its cell on the nearest engine row where it is not aliased,
+///   a type other than old `Y`'s; without the `Y`s the memories are
 ///   equal. See [`v8`].
 /// - **V3d**: the old innermost names are names `E` followed by the
 ///   engine's, `E` not empty; new row `b - 1` is the same function at the
@@ -1977,7 +2029,7 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
         return Some(cls);
     }
     // V8
-    if v8(&o, &n) {
+    if v8(b, &o, &n, f) {
         cls.push(MemClass::V8);
         return Some(cls);
     }
@@ -2052,7 +2104,7 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
         }
     }
     // V3d
-    if v3d(a, b, &o, &n, f) {
+    if v3d(b, &o, &n, f) {
         cls.push(MemClass::V3d);
         return Some(cls);
     }

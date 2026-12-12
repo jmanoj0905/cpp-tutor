@@ -1223,35 +1223,77 @@ mod mem_classes {
     }
 
     /// V8: `st` shares its (not yet constructed) slot with the block-scoped
-    /// `edge`; the old printer found `edge` first at that address.
+    /// `edge`; the old printer found `edge` first at that address. The
+    /// engine's `st` keeps its declared type, as on its row before the
+    /// block (where it is not aliased).
     #[test]
     fn v8_same_slot_alias() {
-        let one = |cells: Vec<String>| [step(25, "step_line", &[("main", M, cells)], &[], &[])];
+        let row =
+            |line, cells: Vec<String>| step(line, "step_line", &[("main", M, cells)], &[], &[]);
         let edge = |dv: &str| cell(M, "edge", "0x1FFF000858", dv);
-        let st_raw = format!(
-            r#"{{"id":"stack-{M}-st","name":"st","source":"stack","kind":"struct","address":"0x1FFF000858","type":"stack<int>","displayValue":"stack<int>","rawValue":["C_STRUCT","0x1FFF000858","stack<int>"],"children":[]}}"#
-        );
-        let old = one(vec![edge("3"), cell(M, "st", "0x1FFF000858", "3")]);
-        let new = one(vec![edge("3"), st_raw.clone()]);
-        assert_eq!(classify(&old, &new, 0, 0, &[]), Some(vec![MemClass::V8]));
+        let st_raw = |ty: &str| {
+            format!(
+                r#"{{"id":"stack-{M}-st","name":"st","source":"stack","kind":"struct","address":"0x1FFF000858","type":"{ty}","displayValue":"{ty}","rawValue":["C_STRUCT","0x1FFF000858","{ty}"],"children":[]}}"#
+            )
+        };
+        let before = row(23, vec![st_raw("stack<int>")]);
+        let old = [
+            before.clone(),
+            row(25, vec![edge("3"), cell(M, "st", "0x1FFF000858", "3")]),
+        ];
+        let new = [
+            before.clone(),
+            row(25, vec![edge("3"), st_raw("stack<int>")]),
+        ];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), Some(vec![MemClass::V8]));
         // The old cell is not a copy of the earlier one: a difference.
-        let not_copy = one(vec![edge("3"), cell(M, "st", "0x1FFF000858", "4")]);
-        assert_eq!(classify(&not_copy, &new, 0, 0, &[]), None);
+        let not_copy = [
+            before.clone(),
+            row(25, vec![edge("3"), cell(M, "st", "0x1FFF000858", "4")]),
+        ];
+        assert_eq!(classify(&not_copy, &new, 1, 1, &[]), None);
         // The earlier cell itself differs: a difference.
-        assert_eq!(
-            classify(&old, &one(vec![edge("4"), st_raw]), 0, 0, &[]),
-            None
-        );
+        let e4 = [
+            before.clone(),
+            row(25, vec![edge("4"), st_raw("stack<int>")]),
+        ];
+        assert_eq!(classify(&old, &e4, 1, 1, &[]), None);
+        // The engine's `st` is not its declared type (as its unaliased row
+        // shows): a difference.
+        let wrong = [
+            before.clone(),
+            row(25, vec![edge("3"), st_raw("deque<int>")]),
+        ];
+        assert_eq!(classify(&old, &wrong, 1, 1, &[]), None);
+        // The engine's `st` reads as the alias too: a difference.
+        let as_alias = [
+            before.clone(),
+            row(25, vec![edge("3"), cell(M, "st", "0x1FFF000858", "5")]),
+        ];
+        assert_eq!(classify(&old, &as_alias, 1, 1, &[]), None);
+        // No unaliased engine row to check against: a difference.
+        let lone_old = [row(25, vec![edge("3"), cell(M, "st", "0x1FFF000858", "3")])];
+        let lone_new = [row(25, vec![edge("3"), st_raw("stack<int>")])];
+        assert_eq!(classify(&lone_old, &lone_new, 0, 0, &[]), None);
         // No earlier cell at that address: a difference.
-        let apart = one(vec![
-            cell(M, "edge", "0x1FFF000850", "3"),
-            cell(M, "st", "0x1FFF000858", "3"),
-        ]);
-        let new_apart = one(vec![
-            cell(M, "edge", "0x1FFF000850", "3"),
-            cell(M, "st", "0x1FFF000858", "<UNINITIALIZED>"),
-        ]);
-        assert_eq!(classify(&apart, &new_apart, 0, 0, &[]), None);
+        let apart = [
+            before.clone(),
+            row(
+                25,
+                vec![
+                    cell(M, "edge", "0x1FFF000850", "3"),
+                    cell(M, "st", "0x1FFF000858", "3"),
+                ],
+            ),
+        ];
+        let new_apart = [
+            before,
+            row(
+                25,
+                vec![cell(M, "edge", "0x1FFF000850", "3"), st_raw("stack<int>")],
+            ),
+        ];
+        assert_eq!(classify(&apart, &new_apart, 1, 1, &[]), None);
     }
 
     /// V9: a stale iterator one past the end of `v`'s buffer claimed it

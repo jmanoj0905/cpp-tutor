@@ -190,7 +190,7 @@ pub fn node_kind(t: &str) -> &'static str {
         }
         for w in NODE_KINDS {
             let e = i + w.len();
-            if t[i..].starts_with(w) && (e == b.len() || !is_word(b[e])) {
+            if b[i..].starts_with(w.as_bytes()) && (e == b.len() || !is_word(b[e])) {
                 return w;
             }
         }
@@ -705,8 +705,9 @@ pub fn template_arg(t: &str, n: usize) -> &str {
     let open = t.find('<').map_or(0, |i| i + 1);
     let close = match t.rfind('>') {
         Some(c) => c,
-        // `slice(open, -1)`
-        None => t.len().saturating_sub(1),
+        // `slice(open, -1)`: drops the last character (whole, not a byte
+        // of a UTF-8 one).
+        None => t.char_indices().next_back().map_or(0, |(i, _)| i),
     };
     if close < open {
         return "";
@@ -883,6 +884,30 @@ mod tests {
         assert_eq!(k("pair<int, int>"), bit(StlKind::Pair));
         assert_eq!(k("_Deque_iterator<int, int&, int*>"), 0);
         assert_eq!(k("bitset<8>"), bit(StlKind::Bitset));
+    }
+
+    /// Non-ASCII type names (a UTF-8 struct name) never slice inside a
+    /// character: every type-string helper the decoders run per type.
+    #[test]
+    fn utf8_type_names_do_not_panic() {
+        for t in [
+            "vector<Café, std::allocator<Café> >",
+            "map<Ünï, Café, std::less<Ünï>, std::allocator<std::pair<Ünï const, Café> > >",
+            "éset<int>",
+            "Café",
+        ] {
+            let _ = type_info(t);
+            let _ = node_kind(t);
+            let _ = pretty_type(t);
+        }
+        assert_eq!(node_kind("vector<Café>"), "container");
+        assert_eq!(node_kind("vector<std::set<Café> >"), "set");
+        // A non-ASCII letter is not a word character for JS's `\b`.
+        assert_eq!(node_kind("émap<int, int>"), "map");
+        let m = "map<Ünï, Café, std::less<Ünï>, std::allocator<std::pair<Ünï const, Café> > >";
+        assert_eq!(node_kind(m), "map");
+        assert_eq!(template_arg(m, 1), "Café");
+        assert_eq!(kinds_of(m), bit(StlKind::Tree));
     }
 
     #[test]
