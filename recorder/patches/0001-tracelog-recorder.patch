@@ -386,10 +386,10 @@ index 737837d..3217d4b 100644
           Re-insert the old_mc (with the old ptr) in the HT, as old_mc was
 diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
 new file mode 100644
-index 0000000..794cafa
+index 0000000..418ea2e
 --- /dev/null
 +++ b/memcheck/mc_recorder.c
-@@ -0,0 +1,530 @@
+@@ -0,0 +1,578 @@
 +/* cpp-tutor recorder: writes the tracelog binary format (version 1).
 +
 +   The normative layout is crates/tracelog/FORMAT.md in the cpp-tutor repo.
@@ -630,12 +630,39 @@ index 0000000..794cafa
 +static RecSaved* rec_sv     = NULL;
 +static UInt      rec_sv_n   = 0;
 +static UInt      rec_sv_cap = 0;
++/* Open-addressed index over rec_sv by line: slot = entry + 1, 0 empty.
++   Kept under half full; a big frame pop saves thousands of lines in one
++   step window, so a linear search would be quadratic. */
++static UInt*     rec_sv_ix     = NULL;
++static UInt      rec_sv_ix_cap = 0;     /* a power of two */
++
++static UInt rec_sv_slot ( Addr line )
++{
++   ULong h = (ULong)(line >> 6) * 0x9E3779B97F4A7C15ULL;
++   UInt  m = rec_sv_ix_cap - 1;
++   UInt  s = (UInt)(h >> 32) & m;
++   while (rec_sv_ix[s] != 0 && rec_sv[rec_sv_ix[s] - 1].line != line)
++      s = (s + 1) & m;
++   return s;
++}
++
++static void rec_sv_grow ( void )
++{
++   UInt i;
++   rec_sv_ix_cap = rec_sv_ix_cap ? 2 * rec_sv_ix_cap : 256;
++   if (rec_sv_ix) VG_(free)(rec_sv_ix);
++   rec_sv_ix = VG_(calloc)("mc.rec.svix", rec_sv_ix_cap, sizeof(UInt));
++   for (i = 0; i < rec_sv_n; i++)
++      rec_sv_ix[rec_sv_slot(rec_sv[i].line)] = i + 1;
++}
 +
 +static RecSaved* rec_sv_find ( Addr line, Bool add )
 +{
-+   UInt i;
-+   for (i = 0; i < rec_sv_n; i++)
-+      if (rec_sv[i].line == line) return &rec_sv[i];
++   UInt s;
++   if (rec_sv_n == 0 && !add) return NULL;
++   if (rec_sv_ix_cap == 0) rec_sv_grow();
++   s = rec_sv_slot(line);
++   if (rec_sv_ix[s] != 0) return &rec_sv[rec_sv_ix[s] - 1];
 +   if (!add) return NULL;
 +   if (rec_sv_n == rec_sv_cap) {
 +      rec_sv_cap = rec_sv_cap ? 2 * rec_sv_cap : 64;
@@ -643,7 +670,28 @@ index 0000000..794cafa
 +   }
 +   rec_sv[rec_sv_n].line = line;
 +   rec_sv[rec_sv_n].mask = 0;
-+   return &rec_sv[rec_sv_n++];
++   rec_sv_n++;
++   if (2 * rec_sv_n > rec_sv_ix_cap) {
++      rec_sv_grow();             /* re-indexes the new entry too */
++   } else {
++      rec_sv_ix[s] = rec_sv_n;
++   }
++   return &rec_sv[rec_sv_n - 1];
++}
++
++/* Forget every saved line (at each step record). With no deletions, an
++   entry's probe path holds only earlier entries, so emptying the slots
++   latest first always finds each one. */
++static void rec_sv_clear ( void )
++{
++   UInt i;
++   if (8 * rec_sv_n >= rec_sv_ix_cap) {
++      if (rec_sv_ix) VG_(memset)(rec_sv_ix, 0, rec_sv_ix_cap * sizeof(UInt));
++   } else {
++      for (i = rec_sv_n; i > 0; i--)
++         rec_sv_ix[rec_sv_slot(rec_sv[i - 1].line)] = 0;
++   }
++   rec_sv_n = 0;
 +}
 +
 +void MC_(rec_stack_dying) ( Addr a, SizeT len )
@@ -705,7 +753,7 @@ index 0000000..794cafa
 +   }
 +   rec_n_dirty   = 0;
 +   rec_last_mark = REC_EMPTY;
-+   rec_sv_n      = 0;
++   rec_sv_clear();
 +}
 +
 +static void rec_close ( void )
