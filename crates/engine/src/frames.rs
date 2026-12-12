@@ -3,7 +3,7 @@
 //!
 //! # Usage
 //!
-//! ```ignore
+//! ```text
 //! let syms = Symbols::load(&elf, bias)?;          // once per executable
 //! let sites = CallSites::build(&trace, &syms);    // once per trace: O(steps)
 //! let frames = frames_at(&trace, &model, &syms, &sites, step, &trace.seek(step));

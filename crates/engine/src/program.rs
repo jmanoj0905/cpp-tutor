@@ -1,7 +1,7 @@
 //! Loading a recording: the executable's DWARF model and symbols at the
 //! run's load bias, and the seed image the trace store starts from.
 //!
-//! ```ignore
+//! ```text
 //! let p = Program::load(&exe, &log)?;
 //! let trace = p.trace(&log)?;
 //! ```
