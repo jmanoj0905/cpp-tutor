@@ -23,7 +23,10 @@ fn show_prints_one_steps_visual_json() {
     let n = first.get("steps").and_then(Json::as_f64).expect("steps") as usize;
     assert!(n > 1);
     let last = jsonv::parse(&show(&file, n - 1, "").expect("show")).expect("json");
-    assert_eq!(last.get("step").and_then(Json::as_f64), Some((n - 1) as f64));
+    assert_eq!(
+        last.get("step").and_then(Json::as_f64),
+        Some((n - 1) as f64)
+    );
     let mem = last.get("memory").expect("memory");
     for k in ["globals", "frames", "heap", "links"] {
         assert!(mem.get(k).and_then(Json::as_arr).is_some(), "memory.{k}");

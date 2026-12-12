@@ -46,9 +46,8 @@
 //! 1. **Steps.** Exact first. Otherwise the two sequences are aligned with an
 //!    LCS over (line, event, function-name stack), and every row outside the
 //!    alignment is put into one of the classes in [`StepClass`] by
-//!    [`pre_classify`] and [`classify_gaps`], or left unclassified (`DIFF`;
-//!    [`propose`] tags candidate classes awaiting approval). An aligned pair must
-//!    agree on every other field (point `func_name`, stdout, `__return__`
+//!    [`pre_classify`] and [`classify_gaps`], or left unclassified
+//!    (`DIFF`). An aligned pair must agree on every other field (point `func_name`, stdout, `__return__`
 //!    values, error, label).
 //! 2. **Memory** (skipped by `--steps-only`). Each aligned pair's memory is
 //!    compared by [`compare_memory`]: addresses (and the ids that embed them)

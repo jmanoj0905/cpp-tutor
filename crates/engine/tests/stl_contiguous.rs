@@ -5,7 +5,6 @@
 //! tracer image, then `normalizeMemory` via `exportVisual.test.ts`), which
 //! the engine matches row for row up to the gate's step classes.
 
-use jsonv::Json;
 use engine::decode::{stl, Inputs, Registry, StepDecoder};
 use engine::frames::CallSites;
 use engine::json::JsonWriter;
@@ -13,6 +12,7 @@ use engine::model::{write_memory_json, CellArena};
 use engine::program::Program;
 use engine::steps::{build_steps_for_trace, StepSequence};
 use flate2::read::GzDecoder;
+use jsonv::Json;
 use std::io::Read;
 use std::path::PathBuf;
 

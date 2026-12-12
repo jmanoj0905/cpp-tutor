@@ -1,7 +1,6 @@
 //! Core value decoders against real recordings in `tests/data` (see
 //! `regen.sh`): what today's `normalizeMemory` shows for C-level values.
 
-use jsonv::Json;
 use engine::decode::{Inputs, StepDecoder};
 use engine::frames::CallSites;
 use engine::json::JsonWriter;
@@ -9,6 +8,7 @@ use engine::model::{write_memory_json, CellArena};
 use engine::program::Program;
 use engine::steps::{build_steps_for_trace, StepSequence};
 use flate2::read::GzDecoder;
+use jsonv::Json;
 use std::io::Read;
 use std::path::PathBuf;
 

@@ -9,8 +9,16 @@ fn step_rec(n: u64) -> StepRec {
         ret_reg: 0xdead_beef_0000 + n,
         flags: 3,
         lines: vec![
-            DirtyLine { line_addr: 0x1ffe000, data: [0xab; 64], vbits: [0xff; 64] },
-            DirtyLine { line_addr: 0xffff_ffff_ffff_ffc0, data: [n as u8; 64], vbits: [0; 64] },
+            DirtyLine {
+                line_addr: 0x1ffe000,
+                data: [0xab; 64],
+                vbits: [0xff; 64],
+            },
+            DirtyLine {
+                line_addr: 0xffff_ffff_ffff_ffc0,
+                data: [n as u8; 64],
+                vbits: [0; 64],
+            },
         ],
     }
 }
@@ -41,7 +49,16 @@ fn writes_and_reads_every_record_kind() {
     assert!(!it.truncated());
     assert_eq!(recs.len(), 8);
     match &recs[0] {
-        Record::Step { ip, sp, fp, line, ret_reg, flags, n_lines, lines } => {
+        Record::Step {
+            ip,
+            sp,
+            fp,
+            line,
+            ret_reg,
+            flags,
+            n_lines,
+            lines,
+        } => {
             let s = step_rec(1);
             assert_eq!(
                 (*ip, *sp, *fp, *line, *ret_reg, *flags),
@@ -62,13 +79,37 @@ fn writes_and_reads_every_record_kind() {
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(recs[1], Record::Alloc { addr: 0x5000, size: 40, kind: 0 });
-    assert_eq!(recs[2], Record::Free { addr: 0x5000, kind: 0 });
+    assert_eq!(
+        recs[1],
+        Record::Alloc {
+            addr: 0x5000,
+            size: 40,
+            kind: 0
+        }
+    );
+    assert_eq!(
+        recs[2],
+        Record::Free {
+            addr: 0x5000,
+            kind: 0
+        }
+    );
     assert_eq!(
         recs[3],
-        Record::Error { kind: 2, size: 4, addr: 0x1234, message: b"Invalid write of size 4" }
+        Record::Error {
+            kind: 2,
+            size: 4,
+            addr: 0x1234,
+            message: b"Invalid write of size 4"
+        }
     );
-    assert_eq!(recs[4], Record::Stdout { fd: 1, bytes: b"hi\n\xff" });
+    assert_eq!(
+        recs[4],
+        Record::Stdout {
+            fd: 1,
+            bytes: b"hi\n\xff"
+        }
+    );
     assert_eq!(recs[5], Record::MaxSteps);
     assert_eq!(recs[7], Record::End { exit_code: -11 });
     let again: Vec<_> = r.records().collect();
@@ -118,7 +159,10 @@ fn every_prefix_is_a_prefix_of_the_full_read() {
         match LogReader::new(&buf[..n]) {
             Err(e) => {
                 assert_eq!(header_ok, 0, "header error after header parsed");
-                assert!(matches!(e, LogError::TruncatedHeader | LogError::BadMagic) || n < 4, "{e:?}");
+                assert!(
+                    matches!(e, LogError::TruncatedHeader | LogError::BadMagic) || n < 4,
+                    "{e:?}"
+                );
                 if n >= 4 {
                     assert_eq!(e, LogError::TruncatedHeader);
                 }
@@ -192,13 +236,31 @@ fn zero_line_step_and_extreme_values() {
     assert_eq!(
         recs[0],
         Record::Step {
-            ip: u64::MAX, sp: u64::MAX, fp: 0, line: i32::MIN,
-            ret_reg: u64::MAX, flags: 0, n_lines: 0, lines: &[]
+            ip: u64::MAX,
+            sp: u64::MAX,
+            fp: 0,
+            line: i32::MIN,
+            ret_reg: u64::MAX,
+            flags: 0,
+            n_lines: 0,
+            lines: &[]
         }
     );
     assert_eq!(recs[0].step_lines().unwrap().count(), 0);
-    assert_eq!(recs[1], Record::End { exit_code: i32::MIN });
-    assert_eq!(recs[2], Record::Alloc { addr: u64::MAX, size: u64::MAX, kind: 0 });
+    assert_eq!(
+        recs[1],
+        Record::End {
+            exit_code: i32::MIN
+        }
+    );
+    assert_eq!(
+        recs[2],
+        Record::Alloc {
+            addr: u64::MAX,
+            size: u64::MAX,
+            kind: 0
+        }
+    );
 }
 
 fn body(bytes: &[u8]) -> Vec<u8> {
@@ -219,7 +281,15 @@ fn non_utf8_error_message_is_kept() {
     let buf = body(&[4, 1, 4, 0, 2, 0xff, 0xfe]);
     let r = LogReader::new(&buf).unwrap();
     let recs: Vec<_> = r.records().collect();
-    assert_eq!(recs, vec![Record::Error { kind: 1, size: 4, addr: 0, message: &[0xff, 0xfe] }]);
+    assert_eq!(
+        recs,
+        vec![Record::Error {
+            kind: 1,
+            size: 4,
+            addr: 0,
+            message: &[0xff, 0xfe]
+        }]
+    );
 }
 
 #[test]
@@ -227,9 +297,15 @@ fn corruption_is_truncation_not_masking() {
     assert_eq!(read_all(&body(&[2, 1, 1, 0x80, 0x02])), (0, true)); // alloc kind 256
     assert_eq!(read_all(&body(&[5, 0x80, 0x02, 0])), (0, true)); // fd 256
     assert_eq!(read_all(&body(&[1, 0, 0, 0, 0, 0, 4, 0])), (0, true)); // flags 4 reserved
-    assert_eq!(read_all(&body(&[1, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff, 0x1f, 0, 0, 0])), (0, true)); // line > i32
-    assert_eq!(read_all(&body(&[7, 0xfe, 0xff, 0xff, 0xff, 0x1f])), (0, true)); // exit code > i32
-    // 10-byte varint overflowing u64, and an 11-byte one
+    assert_eq!(
+        read_all(&body(&[1, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff, 0x1f, 0, 0, 0])),
+        (0, true)
+    ); // line > i32
+    assert_eq!(
+        read_all(&body(&[7, 0xfe, 0xff, 0xff, 0xff, 0x1f])),
+        (0, true)
+    ); // exit code > i32
+       // 10-byte varint overflowing u64, and an 11-byte one
     let mut ov = vec![3];
     ov.extend([0xff; 9]);
     ov.push(0x02);

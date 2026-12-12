@@ -8,8 +8,8 @@
 //!   cpp-tutor bench [--runs n] [file...]    time the old and new pipelines
 //!                                           (default: the six timing fixtures)
 
-use cpp_tutor_cli::{bench, gate, show};
 use cpp_tutor_cli::record::{record, Lang};
+use cpp_tutor_cli::{bench, gate, show};
 use std::path::PathBuf;
 use std::process::ExitCode;
 

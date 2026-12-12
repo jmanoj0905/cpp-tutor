@@ -12,8 +12,8 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// Per-call suffix for temp dirs and container names: the pid alone would
@@ -21,7 +21,11 @@ use std::time::{Duration, Instant};
 static CALL_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn call_suffix() -> String {
-    format!("{}-{}", std::process::id(), CALL_SEQ.fetch_add(1, Ordering::Relaxed))
+    format!(
+        "{}-{}",
+        std::process::id(),
+        CALL_SEQ.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 pub const IMAGE: &str = "cpp-tutor-recorder:dev";
@@ -87,7 +91,10 @@ pub enum RecordError {
     ImageMissing(String),
     Io(std::io::Error),
     /// `record.sh` exited with an unexpected status.
-    Recorder { status: Option<i32>, stderr: String },
+    Recorder {
+        status: Option<i32>,
+        stderr: String,
+    },
 }
 
 impl fmt::Display for RecordError {
@@ -123,7 +130,10 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { wall: WALL_TIMEOUT, log_bytes: LOG_BUDGET }
+        Limits {
+            wall: WALL_TIMEOUT,
+            log_bytes: LOG_BUDGET,
+        }
     }
 }
 
@@ -265,7 +275,13 @@ pub fn record_uncached(src: &str, lang: Lang, stdin: &str) -> Result<Recording, 
     }
     fs::create_dir_all(&dir)?;
     fs::write(dir.join(lang.file_name()), src)?;
-    match run_container(&dir, &format!("uncached-{suffix}"), lang, stdin, &Limits::default()) {
+    match run_container(
+        &dir,
+        &format!("uncached-{suffix}"),
+        lang,
+        stdin,
+        &Limits::default(),
+    ) {
         Ok(status) => {
             fs::write(dir.join(STATUS_FILE), status)?;
             recording_at(dir, lang)
@@ -317,7 +333,9 @@ fn run_container(
         if let Some(s) = child.try_wait()? {
             break Some(s);
         }
-        let too_big = fs::metadata(&log).map(|m| m.len() > limits.log_bytes).unwrap_or(false);
+        let too_big = fs::metadata(&log)
+            .map(|m| m.len() > limits.log_bytes)
+            .unwrap_or(false);
         if too_big || Instant::now() > deadline {
             wall_timeout = !too_big;
             // Killing the docker client does not stop the container.
@@ -330,7 +348,11 @@ fn run_container(
             let _ = child.wait();
             let _ = fs::write(
                 dir.join("watchdog"),
-                if too_big { "log budget\n" } else { "wall timeout\n" },
+                if too_big {
+                    "log budget\n"
+                } else {
+                    "wall timeout\n"
+                },
             );
             break None;
         }
@@ -372,7 +394,9 @@ pub fn end_of_trace_error(valgrind_log: &str) -> Option<String> {
     let mut lines: Vec<&str> = Vec::new();
     let mut in_block = false;
     for line in valgrind_log.lines() {
-        let Some(msg) = valgrind_msg(line) else { continue };
+        let Some(msg) = valgrind_msg(line) else {
+            continue;
+        };
         let msg = msg.trim_end();
         if msg.contains("Process terminating") {
             in_block = true;
@@ -406,7 +430,10 @@ pub fn parse_compile_error(stderr: &str, lang: Lang) -> CompileError {
     let fname = lang.file_name();
     for line in stderr.lines() {
         if let Some((lineno, msg)) = match_error_line(line, fname) {
-            return CompileError { message: msg, line: Some(lineno) };
+            return CompileError {
+                message: msg,
+                line: Some(lineno),
+            };
         }
         if line.contains("undefined ") {
             let parts: Vec<&str> = line.split(':').collect();
@@ -415,10 +442,16 @@ pub fn parse_compile_error(stderr: &str, lang: Lang) -> CompileError {
             if parts[0].contains(fname) && parts.len() > 1 {
                 lineno = parts[1].trim().parse::<u32>().ok();
             }
-            return CompileError { message, line: lineno };
+            return CompileError {
+                message,
+                line: lineno,
+            };
         }
     }
-    CompileError { message: "unknown compiler error".to_string(), line: None }
+    CompileError {
+        message: "unknown compiler error".to_string(),
+        line: None,
+    }
 }
 
 /// `fname:(\d+):(\d+):.+?(error:.*$)`, searched anywhere in `line`.
@@ -428,19 +461,31 @@ fn match_error_line(line: &str, fname: &str) -> Option<(u32, String)> {
         let start = from + off;
         from = start + 1;
         let rest = &line[start + fname.len()..];
-        let Some(rest) = rest.strip_prefix(':') else { continue };
+        let Some(rest) = rest.strip_prefix(':') else {
+            continue;
+        };
         let (lineno, rest) = split_digits(rest);
-        let Some(rest) = rest.strip_prefix(':') else { continue };
+        let Some(rest) = rest.strip_prefix(':') else {
+            continue;
+        };
         let (col, rest) = split_digits(rest);
-        let Some(rest) = rest.strip_prefix(':') else { continue };
+        let Some(rest) = rest.strip_prefix(':') else {
+            continue;
+        };
         if lineno.is_empty() || col.is_empty() {
             continue;
         }
         // `.+?` needs at least one character before `error:`.
-        let Some(first) = rest.chars().next() else { continue };
+        let Some(first) = rest.chars().next() else {
+            continue;
+        };
         let skip = first.len_utf8();
-        let Some(at) = rest[skip..].find("error:") else { continue };
-        let Ok(n) = lineno.parse::<u32>() else { continue };
+        let Some(at) = rest[skip..].find("error:") else {
+            continue;
+        };
+        let Ok(n) = lineno.parse::<u32>() else {
+            continue;
+        };
         return Some((n, rest[skip + at..].trim().to_string()));
     }
     None
@@ -462,7 +507,10 @@ mod tests {
                  usercode.cpp:12:3: error: later\n";
         let ce = parse_compile_error(s, Lang::Cpp);
         assert_eq!(ce.line, Some(10));
-        assert_eq!(ce.message, "error: 'INT_MAX' was not declared in this scope");
+        assert_eq!(
+            ce.message,
+            "error: 'INT_MAX' was not declared in this scope"
+        );
     }
 
     #[test]
@@ -487,13 +535,19 @@ mod tests {
     #[test]
     fn unknown_error() {
         let ce = parse_compile_error("collect2: something odd\n", Lang::Cpp);
-        assert_eq!(ce, CompileError { message: "unknown compiler error".into(), line: None });
+        assert_eq!(
+            ce,
+            CompileError {
+                message: "unknown compiler error".into(),
+                line: None
+            }
+        );
     }
 
     #[test]
     fn only_recorded_runs_are_cached() {
         assert_eq!(status_word(None, false), Some("ok")); // log-budget kill
-        // a wall-timeout kill is recorded but never a cache hit
+                                                          // a wall-timeout kill is recorded but never a cache hit
         assert_eq!(status_word(None, true), Some(WALL_TIMEOUT_STATUS));
         assert_eq!(status_word(Some(Some(0)), false), Some("ok"));
         assert_eq!(status_word(Some(Some(2)), false), Some("compile_error"));
@@ -548,7 +602,10 @@ mod tests {
         assert_ne!(k, run_key("a", Lang::C, "", "img", &d));
         assert_ne!(k, run_key("a", Lang::Cpp, "x", "img", &d));
         assert_ne!(k, run_key("a", Lang::Cpp, "", "img2", &d));
-        let tight = Limits { wall: Duration::from_secs(1), ..d };
+        let tight = Limits {
+            wall: Duration::from_secs(1),
+            ..d
+        };
         assert_ne!(k, run_key("a", Lang::Cpp, "", "img", &tight));
     }
 }

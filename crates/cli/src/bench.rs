@@ -84,7 +84,13 @@ fn old_run(src: &str, lang: Lang) -> Option<Duration> {
         .arg("run")
         .args(OLD_FLAGS)
         .arg(OLD_IMAGE)
-        .args(["python", "/opt/tracer/run_cpp_backend.py", src, lang.arg(), "--jsondump"])
+        .args([
+            "python",
+            "/opt/tracer/run_cpp_backend.py",
+            src,
+            lang.arg(),
+            "--jsondump",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -213,7 +219,8 @@ pub fn table(rows: &[Row]) -> String {
             r.name,
             r.raw_steps,
             r.rows,
-            r.old.map_or("-".to_string(), |d| format!("{:.2}", d.as_secs_f64())),
+            r.old
+                .map_or("-".to_string(), |d| format!("{:.2}", d.as_secs_f64())),
             r.record.as_secs_f64(),
             ms(r.load),
             ms(r.index),

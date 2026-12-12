@@ -17,7 +17,9 @@ use std::io::Read;
 use std::path::PathBuf;
 
 fn data(file: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(file);
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(file);
     let gz = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
     let mut out = Vec::new();
     GzDecoder::new(&gz[..]).read_to_end(&mut out).unwrap();
@@ -25,13 +27,19 @@ fn data(file: &str) -> Vec<u8> {
 }
 
 fn source(rel: &str) -> String {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel);
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(rel);
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 /// The previous builder: rows fingerprinted by their JSON's hash.
 fn json_steps<'a>(inp: Inputs<'a, '_>, src: &str) -> StepSequence<'a> {
-    let dec = RefCell::new((StepDecoder::default(), CellArena::default(), JsonWriter::new()));
+    let dec = RefCell::new((
+        StepDecoder::default(),
+        CellArena::default(),
+        JsonWriter::new(),
+    ));
     let fp = |row: &StepRow| -> u64 {
         let mut g = dec.borrow_mut();
         let (d, arena, w) = &mut *g;
@@ -52,7 +60,10 @@ fn json_steps<'a>(inp: Inputs<'a, '_>, src: &str) -> StepSequence<'a> {
 
 /// Checks recording `name` (source at `src`); returns (rows, capped).
 fn check(name: &str, src: &str) -> (usize, bool) {
-    let (exe, log) = (data(&format!("{name}.exe.gz")), data(&format!("{name}.tlog.gz")));
+    let (exe, log) = (
+        data(&format!("{name}.exe.gz")),
+        data(&format!("{name}.tlog.gz")),
+    );
     let src = source(src);
     let prog = Program::load(&exe, &log).unwrap();
     let trace = prog.trace(&log).unwrap();
@@ -67,7 +78,11 @@ fn check(name: &str, src: &str) -> (usize, bool) {
     let b = json_steps(inp, &src);
     let key = |s: &StepSequence| {
         let rows: Vec<(u32, i32)> = s.rows.iter().map(|r| (r.raw, r.line)).collect();
-        (rows, s.label.map(|l| l.event_name()), s.label.map(|l| l.message()))
+        (
+            rows,
+            s.label.map(|l| l.event_name()),
+            s.label.map(|l| l.message()),
+        )
     };
     assert_eq!(key(&a), key(&b), "{name}: step sequences differ");
 
@@ -83,8 +98,16 @@ fn check(name: &str, src: &str) -> (usize, bool) {
         write_memory_json(&m, &mut w);
         let jh = hash_json(w.as_str());
         arena = m.into_arena();
-        assert_eq!(*j2c.entry(jh).or_insert(ch), ch, "{name} row {i}: equal JSON, unequal cell hash");
-        assert_eq!(*c2j.entry(ch).or_insert(jh), jh, "{name} row {i}: equal cell hash, unequal JSON");
+        assert_eq!(
+            *j2c.entry(jh).or_insert(ch),
+            ch,
+            "{name} row {i}: equal JSON, unequal cell hash"
+        );
+        assert_eq!(
+            *c2j.entry(ch).or_insert(jh),
+            jh,
+            "{name} row {i}: equal cell hash, unequal JSON"
+        );
     }
     assert!(j2c.len() > 1, "{name}: rows should differ");
     (a.rows.len(), trace.max_steps_exceeded())
@@ -95,17 +118,26 @@ fn model_hash_partitions_rows_like_their_json() {
     let cases = [
         ("fib", "frontend/tests/fixtures/recursion/fib.cpp"),
         ("decode_core", "crates/engine/tests/data/decode_core.cpp"),
-        ("stl_contiguous", "crates/engine/tests/data/stl_contiguous.cpp"),
+        (
+            "stl_contiguous",
+            "crates/engine/tests/data/stl_contiguous.cpp",
+        ),
         ("stl_nodes", "crates/engine/tests/data/stl_nodes.cpp"),
         ("pointerlike", "crates/engine/tests/data/pointerlike.cpp"),
-        ("shortestPathDAG", "frontend/tests/fixtures/graph/shortestPathDAG.cpp"),
+        (
+            "shortestPathDAG",
+            "frontend/tests/fixtures/graph/shortestPathDAG.cpp",
+        ),
     ];
     for (name, src) in cases {
         check(name, src);
     }
     // Capped at MAX_STEPS with no spin: the loop check fingerprints rows.
     let (rows, capped) = check("long_run", "tracer/equivalence/long_run.cpp");
-    assert!(capped && rows > 100, "long_run: {rows} rows, capped {capped}");
+    assert!(
+        capped && rows > 100,
+        "long_run: {rows} rows, capped {capped}"
+    );
 }
 
 /// The capped 10k-value recording: 1,879 rows of 11,514 cells (minutes

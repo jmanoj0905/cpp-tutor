@@ -78,7 +78,11 @@ fn a_cut_log_is_labelled_too_long() {
         assert!(!rows.is_empty(), "{what}");
         assert!(rows.len() <= full_rows.len(), "{what}");
         // The last row is labelled; it is never the faux `return`.
-        assert_eq!(rows.last().unwrap().2, "instruction_limit_reached", "{what}");
+        assert_eq!(
+            rows.last().unwrap().2,
+            "instruction_limit_reached",
+            "{what}"
+        );
     }
     // A cut exactly before END (every step delivered) is still a cut.
     let no_end = &log[..log.len() - 2];

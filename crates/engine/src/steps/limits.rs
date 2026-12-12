@@ -111,7 +111,10 @@ pub fn fix_precall_lines(rows: &mut [StepRow]) {
 /// final state, if there was a distinct state between the two sightings.
 /// Fingerprints lazily: the last row, then rows from the start until the
 /// second sighting (the same answer as over every row's fingerprint).
-fn loop_cut_index(rows: &[StepRow], fingerprint: &mut impl FnMut(&StepRow) -> u64) -> Option<usize> {
+fn loop_cut_index(
+    rows: &[StepRow],
+    fingerprint: &mut impl FnMut(&StepRow) -> u64,
+) -> Option<usize> {
     let n = rows.len();
     if n < 2 {
         return None;
@@ -149,7 +152,10 @@ fn same_shape(a: &StepRow, b: &StepRow) -> bool {
     a.line == b.line
         && a.ret_value == b.ret_value
         && a.frames.len() == b.frames.len()
-        && a.frames.iter().zip(&b.frames).all(|(x, y)| x.frame_id == y.frame_id)
+        && a.frames
+            .iter()
+            .zip(&b.frames)
+            .all(|(x, y)| x.frame_id == y.frame_id)
 }
 
 /// `step_limits.apply_step_limits`. The label replaces the last row's event

@@ -147,7 +147,10 @@ pub enum Raw {
     /// (a heap buffer's raw value is rarely shown: a container that inlines
     /// the buffer hides it). A kid's raw value other than [`Raw::Json`] or
     /// [`Raw::Array`] reads `null`, as the old printer's arrays did.
-    Array { addr: u64, kids: CellRange },
+    Array {
+        addr: u64,
+        kids: CellRange,
+    },
 }
 
 /// Cells `start..start + len` of the arena.

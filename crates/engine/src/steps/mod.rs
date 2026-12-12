@@ -42,8 +42,8 @@ pub use limits::{
 
 use crate::decode::{Inputs, StepDecoder};
 use crate::dwarf::{DwarfModel, FuncId};
-use crate::model::{hash_memory, CellArena};
 use crate::frames::{frames_at, CallSites, Frame, FrameId, Symbols};
+use crate::model::{hash_memory, CellArena};
 use crate::store::{self, Trace};
 use filter::Work;
 use smallvec::SmallVec;

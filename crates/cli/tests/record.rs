@@ -26,13 +26,31 @@ fn read(rel: &str) -> String {
 /// Owned copy of the records we assert on (the reader borrows the file).
 #[derive(Debug, Clone, PartialEq)]
 enum Ev {
-    Step { line: i32, flags: u8 },
-    Alloc { addr: u64, size: u64, kind: u8 },
-    Free { addr: u64 },
-    Error { kind: u8, addr: u64, message: String },
-    Stdout { fd: u8, bytes: Vec<u8> },
+    Step {
+        line: i32,
+        flags: u8,
+    },
+    Alloc {
+        addr: u64,
+        size: u64,
+        kind: u8,
+    },
+    Free {
+        addr: u64,
+    },
+    Error {
+        kind: u8,
+        addr: u64,
+        message: String,
+    },
+    Stdout {
+        fd: u8,
+        bytes: Vec<u8>,
+    },
     MaxSteps,
-    End { exit_code: i32 },
+    End {
+        exit_code: i32,
+    },
 }
 
 struct Log {
@@ -41,7 +59,11 @@ struct Log {
 }
 
 fn load(rec: &Recording) -> Log {
-    assert!(rec.compile_error.is_none(), "unexpected compile error: {:?}", rec.compile_error);
+    assert!(
+        rec.compile_error.is_none(),
+        "unexpected compile error: {:?}",
+        rec.compile_error
+    );
     let bytes = std::fs::read(&rec.log).unwrap_or_else(|e| panic!("{}: {e}", rec.log.display()));
     let reader = LogReader::new(&bytes).expect("log header");
     let mut it = reader.records();
@@ -51,17 +73,28 @@ fn load(rec: &Recording) -> Log {
             Record::Step { line, flags, .. } => Ev::Step { line, flags },
             Record::Alloc { addr, size, kind } => Ev::Alloc { addr, size, kind },
             Record::Free { addr, .. } => Ev::Free { addr },
-            Record::Error { kind, addr, message, .. } => Ev::Error {
+            Record::Error {
+                kind,
+                addr,
+                message,
+                ..
+            } => Ev::Error {
                 kind,
                 addr,
                 message: String::from_utf8_lossy(message).into_owned(),
             },
-            Record::Stdout { fd, bytes } => Ev::Stdout { fd, bytes: bytes.to_vec() },
+            Record::Stdout { fd, bytes } => Ev::Stdout {
+                fd,
+                bytes: bytes.to_vec(),
+            },
             Record::MaxSteps => Ev::MaxSteps,
             Record::End { exit_code } => Ev::End { exit_code },
         });
     }
-    Log { evs, truncated: it.truncated() }
+    Log {
+        evs,
+        truncated: it.truncated(),
+    }
 }
 
 fn stdout_of(log: &Log) -> String {
@@ -93,7 +126,11 @@ fn loops_returns_records_ret_steps() {
         .count();
     assert!(rets >= 3, "only {rets} return steps on sq's line");
     assert_eq!(stdout_of(&log), program_stdout(&rec));
-    assert!(matches!(log.evs.last(), Some(Ev::End { exit_code: 0 })), "{:?}", log.evs.last());
+    assert!(
+        matches!(log.evs.last(), Some(Ev::End { exit_code: 0 })),
+        "{:?}",
+        log.evs.last()
+    );
 }
 
 #[test]
@@ -119,7 +156,10 @@ fn header_carries_the_pie_load_base() {
             _ => None,
         })
         .expect("a step");
-    assert!(ip > base && ip - base < 0x1_0000, "ip {ip:#x}, base {base:#x}");
+    assert!(
+        ip > base && ip - base < 0x1_0000,
+        "ip {ip:#x}, base {base:#x}"
+    );
 }
 
 #[test]
@@ -132,9 +172,20 @@ fn heap_interior_records_alloc_and_free() {
     let i = log
         .evs
         .iter()
-        .position(|e| matches!(e, Ev::Alloc { size: 24, kind: 2, .. }))
+        .position(|e| {
+            matches!(
+                e,
+                Ev::Alloc {
+                    size: 24,
+                    kind: 2,
+                    ..
+                }
+            )
+        })
         .expect("ALLOC of 24 bytes, kind new[]");
-    let Ev::Alloc { addr, .. } = log.evs[i] else { unreachable!() };
+    let Ev::Alloc { addr, .. } = log.evs[i] else {
+        unreachable!()
+    };
     assert!(
         log.evs[i + 1..].contains(&Ev::Free { addr }),
         "no FREE of {addr:#x} after its ALLOC"
@@ -151,7 +202,11 @@ fn ub_invalid_write_records_error_with_address() {
         .evs
         .iter()
         .find_map(|e| match e {
-            Ev::Error { kind, addr, message } => Some((*kind, *addr, message.clone())),
+            Ev::Error {
+                kind,
+                addr,
+                message,
+            } => Some((*kind, *addr, message.clone())),
             _ => None,
         })
         .expect("an ERROR record");
@@ -166,7 +221,10 @@ fn crash_keeps_log_readable() {
     require_docker();
     let src = "int main(){ int* p = nullptr; *p = 1; }\n";
     let log = load(&record(src, Lang::Cpp, "").expect("record"));
-    assert!(log.evs.iter().any(|e| matches!(e, Ev::Step { .. })), "no steps before the crash");
+    assert!(
+        log.evs.iter().any(|e| matches!(e, Ev::Step { .. })),
+        "no steps before the crash"
+    );
     if log.truncated {
         return; // a clean truncation is acceptable
     }
@@ -260,10 +318,17 @@ fn watchdog_kills_and_keeps_partial_log() {
         "// {nonce}\n#include <cstdio>\n#include <unistd.h>\nint main() {{\n  \
          printf(\"start\\n\");\n  sleep(120);\n  printf(\"never\\n\");\n}}\n"
     );
-    let limits = Limits { wall: Duration::from_secs(4), ..Limits::default() };
+    let limits = Limits {
+        wall: Duration::from_secs(4),
+        ..Limits::default()
+    };
     let t = Instant::now();
     let rec = record_with(&src, Lang::Cpp, "", &limits).expect("record");
-    assert!(t.elapsed() < Duration::from_secs(30), "watchdog took {:?}", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_secs(30),
+        "watchdog took {:?}",
+        t.elapsed()
+    );
     assert!(rec.dir.join("watchdog").is_file());
     let log = load(&rec);
     // The header is written at startup, so even an unflushed tail leaves a
@@ -275,7 +340,11 @@ fn watchdog_kills_and_keeps_partial_log() {
     assert_eq!(status.trim(), "wall_timeout");
     let t = Instant::now();
     let again = record_with(&src, Lang::Cpp, "", &limits).expect("record");
-    assert!(t.elapsed() >= Duration::from_secs(3), "served from cache: {:?}", t.elapsed());
+    assert!(
+        t.elapsed() >= Duration::from_secs(3),
+        "served from cache: {:?}",
+        t.elapsed()
+    );
     assert!(again.dir.join("watchdog").is_file());
 }
 
@@ -350,10 +419,17 @@ fn record_sh_reports_valgrind_failures_as_status_3() {
     // Valgrind that writes no log at all.
     assert_eq!(record_sh(&[prog], "/bin/true"), Some(3));
     // Valgrind that writes a header, then dies with an internal error.
-    let fake = "#!/bin/sh\nprintf 'CPTL\\001\\000\\002\\100\\000\\016./usercode.exe' > /work/run.tlog\n\
+    let fake =
+        "#!/bin/sh\nprintf 'CPTL\\001\\000\\002\\100\\000\\016./usercode.exe' > /work/run.tlog\n\
                 echo \"==1== valgrind: the 'impossible' happened:\" > /work/valgrind.log\nexit 1\n";
-    assert_eq!(record_sh(&[prog, ("fakevg.sh", fake)], "/work/fakevg.sh"), Some(3));
+    assert_eq!(
+        record_sh(&[prog, ("fakevg.sh", fake)], "/work/fakevg.sh"),
+        Some(3)
+    );
     // The real recorder on a program that segfaults is a good recording.
     let crash = ("usercode.cpp", "int main() { int* p = nullptr; *p = 1; }\n");
-    assert_eq!(record_sh(&[crash], "/opt/valgrind/inst/bin/valgrind"), Some(0));
+    assert_eq!(
+        record_sh(&[crash], "/opt/valgrind/inst/bin/valgrind"),
+        Some(0)
+    );
 }

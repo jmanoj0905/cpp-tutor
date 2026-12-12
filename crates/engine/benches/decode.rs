@@ -26,7 +26,9 @@ use std::io::Read;
 use std::path::PathBuf;
 
 fn data(file: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(file);
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(file);
     if file.ends_with(".gz") {
         let gz = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         let mut out = Vec::new();
@@ -38,7 +40,9 @@ fn data(file: &str) -> Vec<u8> {
 }
 
 fn source(rel: &str) -> String {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel);
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(rel);
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
@@ -47,7 +51,9 @@ fn bench_10k(c: &mut Criterion) {
     let src = data("bench_10k.cpp");
     let src = String::from_utf8(src).unwrap();
     let prog = Program::load(&exe, &log).unwrap();
-    c.bench_function("index_bench_10k", |b| b.iter(|| prog.trace(black_box(&log)).unwrap()));
+    c.bench_function("index_bench_10k", |b| {
+        b.iter(|| prog.trace(black_box(&log)).unwrap())
+    });
     let trace = prog.trace(&log).unwrap();
     let sites = CallSites::build(&trace, &prog.syms);
     let inp = Inputs {
@@ -118,7 +124,10 @@ fn bench_10k(c: &mut Criterion) {
 }
 
 fn bench_dag(c: &mut Criterion) {
-    let (exe, log) = (data("shortestPathDAG.exe.gz"), data("shortestPathDAG.tlog.gz"));
+    let (exe, log) = (
+        data("shortestPathDAG.exe.gz"),
+        data("shortestPathDAG.tlog.gz"),
+    );
     let src = source("frontend/tests/fixtures/graph/shortestPathDAG.cpp");
     let prog = Program::load(&exe, &log).unwrap();
     c.bench_function("index_shortest_path_dag", |b| {
@@ -133,7 +142,11 @@ fn bench_dag(c: &mut Criterion) {
         sites: &sites,
     };
     let seq = build_model_steps(inp, &src, None);
-    eprintln!("shortestPathDAG: {} raw steps, {} rows", trace.len(), seq.rows.len());
+    eprintln!(
+        "shortestPathDAG: {} raw steps, {} rows",
+        trace.len(),
+        seq.rows.len()
+    );
     let mut dec = StepDecoder::default();
     let mut arena = CellArena::default();
     let mut w = JsonWriter::new();

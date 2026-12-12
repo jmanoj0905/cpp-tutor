@@ -32,12 +32,29 @@ pub enum Record<'a> {
         /// `n_lines` * 136 raw bytes; iterate with [`LineIter`].
         lines: &'a [u8],
     },
-    Alloc { addr: u64, size: u64, kind: u8 },
-    Free { addr: u64, kind: u8 },
-    Error { kind: u8, size: u64, addr: u64, message: &'a [u8] },
-    Stdout { fd: u8, bytes: &'a [u8] },
+    Alloc {
+        addr: u64,
+        size: u64,
+        kind: u8,
+    },
+    Free {
+        addr: u64,
+        kind: u8,
+    },
+    Error {
+        kind: u8,
+        size: u64,
+        addr: u64,
+        message: &'a [u8],
+    },
+    Stdout {
+        fd: u8,
+        bytes: &'a [u8],
+    },
     MaxSteps,
-    End { exit_code: i32 },
+    End {
+        exit_code: i32,
+    },
 }
 
 /// Iterates (line_addr, data, vbits) over a STEP's line payload without allocating.
@@ -151,7 +168,13 @@ impl<'a> LogReader<'a> {
         let p = c.bytes(n).ok_or(LogError::TruncatedHeader)?;
         let exe_path = std::str::from_utf8(p).map_err(|_| LogError::BadUtf8)?;
         Ok(LogReader {
-            header: Header { version, arch, line_size, load_base, exe_path },
+            header: Header {
+                version,
+                arch,
+                line_size,
+                load_base,
+                exe_path,
+            },
             body: &bytes[c.pos..],
         })
     }
@@ -161,7 +184,14 @@ impl<'a> LogReader<'a> {
     }
 
     pub fn records(&self) -> RecordIter<'a> {
-        RecordIter { c: Cur { b: self.body, pos: 0 }, truncated: false, done: false }
+        RecordIter {
+            c: Cur {
+                b: self.body,
+                pos: 0,
+            },
+            truncated: false,
+            done: false,
+        }
     }
 }
 
@@ -198,25 +228,51 @@ impl<'a> RecordIter<'a> {
                 let n = c.varint()?;
                 let n_lines = u32::try_from(n).ok()?;
                 let lines = c.bytes(usize::try_from(n).ok()?.checked_mul(LINE_REC_SIZE)?)?;
-                Record::Step { ip, sp, fp, line, ret_reg, flags, n_lines, lines }
+                Record::Step {
+                    ip,
+                    sp,
+                    fp,
+                    line,
+                    ret_reg,
+                    flags,
+                    n_lines,
+                    lines,
+                }
             }
-            TAG_ALLOC => Record::Alloc { addr: c.varint()?, size: c.varint()?, kind: c.small()? },
-            TAG_FREE => Record::Free { addr: c.varint()?, kind: c.small()? },
+            TAG_ALLOC => Record::Alloc {
+                addr: c.varint()?,
+                size: c.varint()?,
+                kind: c.small()?,
+            },
+            TAG_FREE => Record::Free {
+                addr: c.varint()?,
+                kind: c.small()?,
+            },
             TAG_ERROR => {
                 let kind = c.small()?;
                 let size = c.varint()?;
                 let addr = c.varint()?;
                 let n = c.varint()? as usize;
                 let message = c.bytes(n)?;
-                Record::Error { kind, size, addr, message }
+                Record::Error {
+                    kind,
+                    size,
+                    addr,
+                    message,
+                }
             }
             TAG_STDOUT => {
                 let fd = c.small()?;
                 let n = c.varint()? as usize;
-                Record::Stdout { fd, bytes: c.bytes(n)? }
+                Record::Stdout {
+                    fd,
+                    bytes: c.bytes(n)?,
+                }
             }
             TAG_MAX_STEPS => Record::MaxSteps,
-            TAG_END => Record::End { exit_code: i32::try_from(unzigzag(c.varint()?)).ok()? },
+            TAG_END => Record::End {
+                exit_code: i32::try_from(unzigzag(c.varint()?)).ok()?,
+            },
             _ => return None, // unknown tag: nothing after it can be trusted
         };
         Some(Some(rec))
