@@ -3,20 +3,28 @@
 //!   cpp-tutor record <file> [--stdin <s>]   record a program, print its run dir
 //!   cpp-tutor gate [--group g]... [--only a,b] [--steps-only] [--dump] [--jobs n]
 //!                                           run the equivalence gates
+//!   cpp-tutor show <file> [--step n] [--stdin <s>]
+//!                                           print one visible step's visual JSON
+//!   cpp-tutor bench [--runs n] [file...]    time the old and new pipelines
+//!                                           (default: the six timing fixtures)
 
-use cpp_tutor_cli::gate;
+use cpp_tutor_cli::{bench, gate, show};
 use cpp_tutor_cli::record::{record, Lang};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>]\n       \
-                     cpp-tutor gate [--group g]... [--only a,b] [--steps-only] [--dump] [--jobs n]";
+                     cpp-tutor gate [--group g]... [--only a,b] [--steps-only] [--dump] [--jobs n]\n       \
+                     cpp-tutor show <file> [--step n] [--stdin <s>]\n       \
+                     cpp-tutor bench [--runs n] [file...]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("record") => cmd_record(&args[1..]),
         Some("gate") => cmd_gate(&args[1..]),
+        Some("show") => cmd_show(&args[1..]),
+        Some("bench") => cmd_bench(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(64)
@@ -123,6 +131,92 @@ fn cmd_gate(args: &[String]) -> ExitCode {
         Ok(false) => ExitCode::from(1),
         Err(e) => {
             eprintln!("cpp-tutor gate: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_show(args: &[String]) -> ExitCode {
+    let mut file: Option<PathBuf> = None;
+    let (mut step, mut stdin) = (0usize, String::new());
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--step" | "--stdin" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("{} needs a value\n{USAGE}", args[i]);
+                    return ExitCode::from(64);
+                };
+                if args[i] == "--stdin" {
+                    stdin = v.clone();
+                } else {
+                    match v.parse() {
+                        Ok(n) => step = n,
+                        Err(_) => {
+                            eprintln!("--step needs a number\n{USAGE}");
+                            return ExitCode::from(64);
+                        }
+                    }
+                }
+                i += 2;
+            }
+            a if file.is_none() && !a.starts_with("--") => {
+                file = Some(PathBuf::from(a));
+                i += 1;
+            }
+            a => {
+                eprintln!("unexpected argument {a:?}\n{USAGE}");
+                return ExitCode::from(64);
+            }
+        }
+    }
+    let Some(file) = file else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(64);
+    };
+    match show::show(&file, step, &stdin) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("cpp-tutor show: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_bench(args: &[String]) -> ExitCode {
+    let (mut files, mut runs) = (Vec::new(), 3usize);
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--runs" => {
+                let Some(n) = args.get(i + 1).and_then(|v| v.parse().ok()) else {
+                    eprintln!("--runs needs a number\n{USAGE}");
+                    return ExitCode::from(64);
+                };
+                runs = n;
+                i += 2;
+            }
+            a if !a.starts_with("--") => {
+                files.push(PathBuf::from(a));
+                i += 1;
+            }
+            a => {
+                eprintln!("unexpected argument {a:?}\n{USAGE}");
+                return ExitCode::from(64);
+            }
+        }
+    }
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    match bench::run(&repo, &files, runs) {
+        Ok(t) => {
+            print!("{t}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("cpp-tutor bench: {e}");
             ExitCode::from(1)
         }
     }

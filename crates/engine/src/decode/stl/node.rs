@@ -454,18 +454,23 @@ pub fn collect_payloads(
     ov: Option<NodeOv>,
 ) -> Option<CellRange> {
     // All found first: a node without one leaves nothing allocated.
+    let mut found = std::mem::take(&mut cx.st.stl_ids);
+    found.clear();
     for &(_, root) in nodes {
-        names.iter().find_map(|n| find_member(cx.arena, root, n))?;
+        match names.iter().find_map(|n| find_member(cx.arena, root, n)) {
+            Some(p) => found.push(p),
+            None => {
+                cx.st.stl_ids = found;
+                return None;
+            }
+        }
     }
     let r = cx.arena.alloc(nodes.len() as u32);
     let pid = cx.arena.cell(at).id;
     let heap = cx.source == Source::Heap;
     let mut ib = [0u8; 24];
-    for (j, &(a, root)) in nodes.iter().enumerate() {
-        let p = names
-            .iter()
-            .find_map(|n| find_member(cx.arena, root, n))
-            .unwrap_or(root);
+    for (j, &(a, _)) in nodes.iter().enumerate() {
+        let p = found[j];
         let dst = r.start + j as u32;
         // Inside a heap value today's walk saw the raw node (see
         // `elements_for`): re-decode a payload holding a decoded STL value.
@@ -497,6 +502,7 @@ pub fn collect_payloads(
             }
         }
     }
+    cx.st.stl_ids = found;
     Some(r)
 }
 

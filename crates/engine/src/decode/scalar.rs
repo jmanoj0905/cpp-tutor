@@ -47,7 +47,30 @@ impl Decoder for ScalarDecoder {
     }
 
     fn decode(&self, cx: &mut DecodeCx, at: u32, addr: u64, ty: TypeId, name: &str) {
-        let m = cx.model;
+        let l = Leaf::of(cx.model, ty);
+        cx.begin(at, name);
+        let (ty_s, ty_q) = cx.type_strs(ty, l.shown);
+        {
+            let c = cx.arena.cell_mut(at);
+            c.kind = Kind::Scalar;
+            c.address = Some(Addr::Num(addr));
+            c.ty = Some(ty_s);
+        }
+        l.value(cx, at, addr, ty_q);
+    }
+}
+
+/// What a scalar's type decides about its value, once per type.
+#[derive(Clone, Copy)]
+struct Leaf<'m> {
+    shown: &'m str,
+    size: u64,
+    enc: u8,
+    is_enum: bool,
+}
+
+impl<'m> Leaf<'m> {
+    fn of(m: &'m DwarfModel, ty: TypeId) -> Leaf<'m> {
         let core = m.strip_typedefs(ty);
         let mut shown = m.type_name(ty);
         let (size, enc, is_enum) = match m.ty(core) {
@@ -64,14 +87,22 @@ impl Decoder for ScalarDecoder {
                 (1, 0, false)
             }
         };
-        cx.begin(at, name);
-        let (ty_s, ty_q) = cx.type_strs(ty, shown);
-        {
-            let c = cx.arena.cell_mut(at);
-            c.kind = Kind::Scalar;
-            c.address = Some(Addr::Num(addr));
-            c.ty = Some(ty_s);
+        Leaf {
+            shown,
+            size,
+            enc,
+            is_enum,
         }
+    }
+
+    /// The value part of cell `at` (begun, with kind, address and type).
+    fn value(self, cx: &mut DecodeCx, at: u32, addr: u64, ty_q: Str) {
+        let Leaf {
+            shown,
+            size,
+            enc,
+            is_enum,
+        } = self;
         let mut buf = [0u8; 16];
         let n = (size as usize).min(16);
         let val = match cx.check(addr, &mut buf[..n]) {
@@ -93,6 +124,37 @@ impl Decoder for ScalarDecoder {
             }
         };
         finish(cx, at, addr, shown, ty_q, val);
+    }
+}
+
+/// [`ScalarDecoder`] over the `n` elements of a heap block at `base`
+/// (stride `es`) into the cells from `first`, as `[i]` with their ids left
+/// for `pointer::fill_heap_ids` (see `pointer::decode_block`): the type's
+/// decision and strings are taken once for the run.
+pub(crate) fn decode_heap_run(
+    cx: &mut DecodeCx,
+    first: u32,
+    base: u64,
+    es: u64,
+    n: u64,
+    ty: TypeId,
+) {
+    let l = Leaf::of(cx.model, ty);
+    let (ty_s, ty_q) = cx.type_strs(ty, l.shown);
+    let source = cx.source;
+    for i in 0..n {
+        let at = first + i as u32;
+        let addr = base + i * es;
+        let name = cx.index_str(i);
+        *cx.arena.cell_mut(at) = crate::model::Cell {
+            name,
+            source,
+            kind: Kind::Scalar,
+            address: Some(Addr::Num(addr)),
+            ty: Some(ty_s),
+            ..crate::model::Cell::default()
+        };
+        l.value(cx, at, addr, ty_q);
     }
 }
 

@@ -144,32 +144,17 @@ pub fn decode_struct(cx: &mut DecodeCx, at: u32, addr: u64, ty: TypeId, name: &s
     cx.arena.cell_mut(at).raw = Raw::Json(raw);
 }
 
-/// Appends a child's raw JSON (a copy of its span).
+/// Appends a child's raw JSON (see [`crate::model::CellArena::push_raw`]).
 fn push_raw(cx: &mut DecodeCx, r: Raw) {
-    match r {
-        Raw::Json(s) => cx.arena.push_copy(s),
-        _ => cx.arena.push("null"),
-    }
+    cx.arena.push_raw(r);
 }
 
 /// Finishes a one-dimensional array cell over `kids` (already decoded):
 /// `["C_ARRAY", addr, …]`, `type` `array`, shown as `<first child's
 /// type>[n]`. `name` is set when the cell is not begun yet.
 pub fn finish_array(cx: &mut DecodeCx, at: u32, addr: u64, kids: CellRange, _name: Option<&str>) {
-    let mk = cx.arena.mark();
-    {
-        let t = cx.arena.text_mut();
-        t.push_str("[\"C_ARRAY\",\"");
-        push_addr(t, addr);
-        t.push('"');
-    }
-    for j in 0..kids.len {
-        let r = cx.arena.cell(kids.start + j).raw;
-        cx.arena.push(",");
-        push_raw(cx, r);
-    }
-    cx.arena.push("]");
-    let raw = cx.arena.since(mk);
+    // `["C_ARRAY", addr, …]`, spelled out only if shown or embedded.
+    let raw = Raw::Array { addr, kids };
     let first_ty = (kids.len > 0)
         .then(|| cx.arena.cell(kids.start).ty)
         .flatten();
@@ -187,7 +172,7 @@ pub fn finish_array(cx: &mut DecodeCx, at: u32, addr: u64, kids: CellRange, _nam
     c.length = Some(kids.len);
     c.children = Some(kids);
     c.display_value = dv;
-    c.raw = Raw::Json(raw);
+    c.raw = raw;
 }
 
 impl Decoder for ArrayDecoder {

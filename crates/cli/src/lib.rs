@@ -1,5 +1,7 @@
-//! The `cpp-tutor` command line: records programs in the recorder image and
-//! runs the equivalence gates.
+//! The `cpp-tutor` command line: records programs in the recorder image,
+//! runs the equivalence gates, shows a step and benchmarks the pipeline.
+pub mod bench;
 pub mod gate;
 pub mod jsonv;
 pub mod record;
+pub mod show;

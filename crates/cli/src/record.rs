@@ -228,6 +228,31 @@ pub fn record_with(
     recording_at(dir, lang)
 }
 
+/// Records `src` without the cache, into a fresh run dir the caller owns
+/// and removes (for timing a cold recording: `cpp-tutor bench`).
+pub fn record_uncached(src: &str, lang: Lang, stdin: &str) -> Result<Recording, RecordError> {
+    image_id()?;
+    let runs = runs_dir()?;
+    fs::create_dir_all(&runs)?;
+    let suffix = call_suffix();
+    let dir = runs.join(format!("uncached-{suffix}"));
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(lang.file_name()), src)?;
+    match run_container(&dir, &format!("uncached-{suffix}"), lang, stdin, &Limits::default()) {
+        Ok(status) => {
+            fs::write(dir.join(STATUS_FILE), status)?;
+            recording_at(dir, lang)
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&dir);
+            Err(e)
+        }
+    }
+}
+
 /// Runs `record.sh` in a fresh container on `dir`. Returns the status-file
 /// word (`ok` or `compile_error`).
 fn run_container(

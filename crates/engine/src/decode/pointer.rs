@@ -14,7 +14,8 @@
 use super::{index_name, push_addr, scalar, DecodeCx, Decoder, Defined};
 use crate::dwarf::{DwarfModel, Type, TypeId};
 use crate::memory::Allocation;
-use crate::model::{Addr, Kind, Raw, Source};
+use crate::model::ids::push_sanitised_part;
+use crate::model::{Addr, CellArena, Kind, Raw, Source};
 
 pub struct PointerDecoder;
 
@@ -108,9 +109,30 @@ pub(crate) fn decode_block(cx: &mut DecodeCx, a: Allocation, target: TypeId) {
     let p = cx.push_prefix(base_name);
     let kids = cx.arena.alloc(n as u32);
     let mut ib = [0u8; 24];
-    for i in 0..n {
-        let nm = index_name(i, &mut ib);
-        cx.decode(kids.start + i as u32, a.base + i * es, target, nm);
+    // A scalar element's id is usually rewritten at once by the container
+    // that inlines the block (`[i]` under the container's id), so it is
+    // left empty here and written only if still empty at the end of the
+    // step (`fill_heap_ids`). Only leaves: a nested value's ids derive
+    // from its own.
+    let leaf = matches!(
+        cx.model.ty(cx.model.strip_typedefs(target)),
+        Type::Base { .. } | Type::Enum { .. } | Type::Void
+    );
+    // The built-in scalar decoder (always the registry's last) for every
+    // element: one run, the type's strings taken once.
+    let scalar = cx.registry.len().checked_sub(1);
+    if leaf && n > 0 && cx.decoder_for(target) == scalar {
+        super::scalar::decode_heap_run(cx, kids.start, a.base, es, n, target);
+    } else {
+        for i in 0..n {
+            let nm = index_name(i, &mut ib);
+            let k = kids.start + i as u32;
+            if leaf {
+                cx.st.defer_id = k;
+            }
+            cx.decode(k, a.base + i * es, target, nm);
+            cx.st.defer_id = super::NO_CELL;
+        }
     }
     cx.pop_prefix(p);
     cx.leave_prefix(saved_prefix);
@@ -118,4 +140,34 @@ pub(crate) fn decode_block(cx: &mut DecodeCx, a: Allocation, target: TypeId) {
     super::aggregate::finish_array(cx, at, a.base, kids, None);
     cx.st.heap.push((a.base, at));
     cx.st.heap_ix.insert(a.base, (at, target));
+}
+
+/// Writes the ids [`decode_block`] left empty and no container adopted:
+/// `toCellId("heap", "heap-0x…", "[i]")`, which is the root's id, `-`,
+/// then the element's name sanitised.
+pub(crate) fn fill_heap_ids(a: &mut CellArena, st: &super::Scratch) {
+    for &(_, root) in &st.heap {
+        let r = *a.cell(root);
+        let Some(kids) = r.children else { continue };
+        for k in kids.indices() {
+            let c = *a.cell(k as u32);
+            if !c.id.is_empty() {
+                continue;
+            }
+            let mk = a.mark();
+            a.push_copy(r.id);
+            a.push("-");
+            let name = c.name;
+            // The name is `[i]`: copy it out of the arena's text first.
+            let mut nb = super::StackBuf::<64>::new();
+            if std::fmt::Write::write_str(&mut nb, a.get(name)).is_ok() {
+                push_sanitised_part(a.text_mut(), nb.as_str());
+            } else {
+                let owned = a.get(name).to_string();
+                push_sanitised_part(a.text_mut(), &owned);
+            }
+            let id = a.since(mk);
+            a.cell_mut(k as u32).id = id;
+        }
+    }
 }

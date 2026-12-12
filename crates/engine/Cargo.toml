@@ -18,3 +18,7 @@ flate2 = "1"
 [[bench]]
 name = "store"
 harness = false
+
+[[bench]]
+name = "decode"
+harness = false

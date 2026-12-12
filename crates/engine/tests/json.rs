@@ -128,3 +128,46 @@ fn memory_json_has_the_normalize_memory_shape() {
          \"targetAddress\":\"0x4011A0\"}]}"
     );
 }
+
+/// The word-at-a-time escape scan finds every escape at every offset,
+/// next to ASCII, multi-byte characters and bytes near the thresholds.
+#[test]
+fn escapes_match_a_byte_by_byte_writer() {
+    fn naive(s: &str) -> String {
+        let mut o = String::from("\"");
+        for c in s.chars() {
+            match c {
+                '"' => o.push_str("\\\""),
+                '\\' => o.push_str("\\\\"),
+                '\n' => o.push_str("\\n"),
+                '\r' => o.push_str("\\r"),
+                '\t' => o.push_str("\\t"),
+                '\u{8}' => o.push_str("\\b"),
+                '\u{c}' => o.push_str("\\f"),
+                c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+                c => o.push(c),
+            }
+        }
+        o.push('"');
+        o
+    }
+    let pieces = [
+        "a", "Z", " ", "!", "#", "[", "]", "\u{7f}", "é", "→", "\"", "\\", "\0", "\u{1f}", "\n",
+    ];
+    for len in 0..24 {
+        for (k, special) in pieces.iter().enumerate() {
+            for at in 0..=len {
+                let mut s = String::new();
+                for i in 0..len {
+                    if i == at {
+                        s.push_str(special);
+                    }
+                    s.push_str(pieces[(i + k) % 10]);
+                }
+                let mut w = JsonWriter::new();
+                w.string(&s);
+                assert_eq!(w.as_str(), naive(&s), "{s:?}");
+            }
+        }
+    }
+}

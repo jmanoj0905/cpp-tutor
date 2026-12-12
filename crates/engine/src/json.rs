@@ -80,7 +80,8 @@ impl JsonWriter {
     pub fn key(&mut self, k: &str) {
         self.sep();
         escape_into(&mut self.buf, k);
-        self.buf.push(':');
+        // SAFETY: an ASCII byte keeps the buffer valid UTF-8.
+        unsafe { self.buf.as_mut_vec() }.push(b':');
         self.after_key = true;
     }
 
@@ -143,6 +144,12 @@ impl JsonWriter {
         self.sep();
         self.buf.push_str(json);
     }
+
+    /// One already-serialised JSON value, appended by `f`.
+    pub fn raw_with(&mut self, f: impl FnOnce(&mut String)) {
+        self.sep();
+        f(&mut self.buf);
+    }
 }
 
 fn needs_escape(b: u8) -> bool {
@@ -165,14 +172,48 @@ fn escape_char(out: &mut String, c: char) {
     }
 }
 
+/// The index of the first byte of `b` that [`needs_escape`], eight bytes
+/// at a time.
+fn first_escape(b: &[u8]) -> Option<usize> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    // Exact per word: a byte below 0x20, or equal to `"` or `\`.
+    let hit = |x: u64| {
+        let below = x.wrapping_sub(ONES * 0x20) & !x;
+        let q = x ^ (ONES * b'"' as u64);
+        let bs = x ^ (ONES * b'\\' as u64);
+        (below | (q.wrapping_sub(ONES) & !q) | (bs.wrapping_sub(ONES) & !bs)) & HIGH != 0
+    };
+    let mut i = 0;
+    while i + 8 <= b.len() {
+        let x = u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+        if hit(x) {
+            break;
+        }
+        i += 8;
+    }
+    b[i..].iter().position(|&c| needs_escape(c)).map(|k| i + k)
+}
+
 /// Appends `s` as a quoted, escaped JSON string.
 pub fn escape_into(out: &mut String, s: &str) {
+    let bytes = s.as_bytes();
+    let Some(first) = first_escape(bytes) else {
+        // SAFETY: `"` and the bytes of a `str` keep the buffer valid UTF-8.
+        let v = unsafe { out.as_mut_vec() };
+        v.reserve(bytes.len() + 2);
+        v.push(b'"');
+        v.extend_from_slice(bytes);
+        v.push(b'"');
+        return;
+    };
     out.push('"');
-    let mut from = 0;
-    for (i, b) in s.bytes().enumerate() {
-        if needs_escape(b) {
+    out.push_str(&s[..first]);
+    let mut from = first;
+    for (i, b) in bytes.iter().enumerate().skip(first) {
+        if needs_escape(*b) {
             out.push_str(&s[from..i]);
-            escape_char(out, b as char);
+            escape_char(out, *b as char);
             from = i + 1;
         }
     }

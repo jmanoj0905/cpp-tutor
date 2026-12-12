@@ -27,4 +27,7 @@ record stl_contiguous "crates/engine/tests/data/stl_contiguous.cpp"
 record stl_allocs "crates/engine/tests/data/stl_allocs.cpp"
 record stl_nodes "crates/engine/tests/data/stl_nodes.cpp"
 record pointerlike "crates/engine/tests/data/pointerlike.cpp"
+# Budget benches (benches/decode.rs).
+record bench_10k "crates/engine/tests/data/bench_10k.cpp"
+record shortestPathDAG "frontend/tests/fixtures/graph/shortestPathDAG.cpp"
 ls -l "$here"

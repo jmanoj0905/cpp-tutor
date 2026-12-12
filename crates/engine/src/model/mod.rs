@@ -143,6 +143,11 @@ pub enum Raw {
     Str(Str),
     /// Already-serialised JSON (an OPT tagged array), copied verbatim.
     Json(Str),
+    /// `["C_ARRAY", "0x{addr}", …kids' raw values]`, spelled out on output
+    /// (a heap buffer's raw value is rarely shown: a container that inlines
+    /// the buffer hides it). A kid's raw value other than [`Raw::Json`] or
+    /// [`Raw::Array`] reads `null`, as the old printer's arrays did.
+    Array { addr: u64, kids: CellRange },
 }
 
 /// Cells `start..start + len` of the arena.
@@ -348,6 +353,45 @@ impl CellArena {
         }
     }
 
+    /// Appends `raw` as the JSON an enclosing raw value embeds: a
+    /// [`Raw::Json`] span verbatim, a [`Raw::Array`] spelled out, anything
+    /// else `null`.
+    pub fn push_raw(&mut self, raw: Raw) {
+        match raw {
+            Raw::Json(s) => self.push_copy(s),
+            Raw::Array { addr, kids } => {
+                self.text.push_str("[\"C_ARRAY\",\"");
+                crate::decode::push_addr(&mut self.text, addr);
+                self.text.push('"');
+                for k in kids.indices() {
+                    self.text.push(',');
+                    let r = self.cells[k].raw;
+                    self.push_raw(r);
+                }
+                self.text.push(']');
+            }
+            _ => self.text.push_str("null"),
+        }
+    }
+
+    /// [`Self::push_raw`] into another buffer.
+    fn raw_into(&self, raw: Raw, out: &mut String) {
+        match raw {
+            Raw::Json(s) => out.push_str(self.get(s)),
+            Raw::Array { addr, kids } => {
+                out.push_str("[\"C_ARRAY\",\"");
+                crate::decode::push_addr(out, addr);
+                out.push('"');
+                for k in kids.indices() {
+                    out.push(',');
+                    self.raw_into(self.cells[k].raw, out);
+                }
+                out.push(']');
+            }
+            _ => out.push_str("null"),
+        }
+    }
+
     /// This step's text buffer, for writers that append directly (see
     /// [`Self::mark`]).
     pub fn text_mut(&mut self) -> &mut String {
@@ -419,6 +463,7 @@ fn write_raw(a: &CellArena, raw: Raw, out: &mut JsonWriter) {
         Raw::Float(v) => out.f64(v),
         Raw::Str(s) => out.string(a.get(s)),
         Raw::Json(s) => out.raw(a.get(s)),
+        Raw::Array { .. } => out.raw_with(|buf| a.raw_into(raw, buf)),
     }
 }
 

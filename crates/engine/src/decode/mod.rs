@@ -110,6 +110,13 @@ const MAX_HEAP_DEPTH: u32 = 128;
 /// address (heap and globals sit far lower), so it is not "below SP".
 const STACK_SPAN: u64 = 1 << 30;
 
+/// Index names `[0]`… kept interned (see [`DecodeCx::index_str`]); larger
+/// indices are written into the step's text.
+const INDEX_NAMES: u64 = 1 << 16;
+
+/// No cell (see [`Scratch::defer_id`]).
+pub(crate) const NO_CELL: CellId = CellId::MAX;
+
 /// Buffers reused across steps.
 #[derive(Default)]
 pub struct Scratch {
@@ -133,8 +140,11 @@ pub struct Scratch {
     pub consumed: FxHashSet<u64>,
     /// Blocks past [`MAX_HEAP_DEPTH`], decoded after the current root
     /// (or when a node walk reaches one), with the node override they
-    /// were claimed under.
-    deferred: Vec<(crate::memory::Allocation, TypeId, Option<stl::node::NodeOv>)>,
+    /// were claimed under. A block a node walk took early leaves `None`.
+    deferred: Vec<Option<Deferred>>,
+    /// Base → index in `deferred`, for [`DecodeCx::take_deferred`] (a long
+    /// list's walk takes every node: a search would be quadratic).
+    deferred_ix: FxHashMap<u64, usize>,
     heap_depth: u32,
     /// Per type: 0 unknown, `i + 1` the registry index, `u16::MAX` none.
     dispatch: Vec<u16>,
@@ -165,13 +175,25 @@ pub struct Scratch {
     /// the arena of generation `names_gen`.
     type_names: Vec<Option<(Str, Str)>>,
     names_gen: u64,
-    /// Address → cell id, for link resolution.
+    /// Target address → cell id, for link resolution (see `links`).
     pub(crate) addr_map: FxHashMap<u64, CellId>,
+    /// The visible reference cells this step, pre-order (see `links`).
+    pub(crate) refs: Vec<CellId>,
+    /// `[i]` interned, by `i` (up to [`INDEX_NAMES`]), for the arena of
+    /// generation `index_gen`.
+    index_names: Vec<Str>,
+    index_gen: u64,
+    /// The heap element whose [`DecodeCx::begin`] leaves its id empty
+    /// (see [`pointer::decode_block`]), or [`NO_CELL`].
+    pub(crate) defer_id: CellId,
     /// Pre-order walk stack.
     pub(crate) walk: Vec<(u32, u32)>,
     /// Frame variable labels this step.
     names: String,
 }
+
+/// A heap block decoded later (see [`Scratch::deferred`]).
+type Deferred = (crate::memory::Allocation, TypeId, Option<stl::node::NodeOv>);
 
 /// What a decoder works with for one root value.
 pub struct DecodeCx<'a, 't> {
@@ -239,15 +261,23 @@ impl<'a, 't> DecodeCx<'a, 't> {
     /// Starts cell `at`: id (`toCellId(source, prefix, name)`), name and
     /// source. Everything else is the decoder's.
     pub fn begin(&mut self, at: CellId, name: &str) {
-        let (source, prefix) = (self.source, &self.st.prefix_id);
-        let id = self.arena.build(|s| {
-            s.push_str(source.as_str());
-            s.push('-');
-            s.push_str(prefix);
-            s.push('-');
-            push_sanitised_part(s, name);
-        });
+        let id = if self.st.defer_id == at {
+            // A leaf heap element: its id is written once, by the container
+            // that adopts it, or else by `pointer::fill_heap_ids`.
+            self.st.defer_id = NO_CELL;
+            Str::default()
+        } else {
+            let (source, prefix) = (self.source, &self.st.prefix_id);
+            self.arena.build(|s| {
+                s.push_str(source.as_str());
+                s.push('-');
+                s.push_str(prefix);
+                s.push('-');
+                push_sanitised_part(s, name);
+            })
+        };
         let name = self.arena.str(name);
+        let source = self.source;
         let c = self.arena.cell_mut(at);
         *c = Cell {
             id,
@@ -255,6 +285,26 @@ impl<'a, 't> DecodeCx<'a, 't> {
             source,
             ..Cell::default()
         };
+    }
+
+    /// `[i]` as a string of this arena: interned once per index for the
+    /// first [`INDEX_NAMES`] indices.
+    pub fn index_str(&mut self, i: u64) -> Str {
+        let mut b = [0u8; 24];
+        if i >= INDEX_NAMES {
+            return self.arena.str(index_name(i, &mut b));
+        }
+        let g = self.arena.generation();
+        if self.st.index_gen != g {
+            self.st.index_names.clear();
+            self.st.index_gen = g;
+        }
+        let names = &mut self.st.index_names;
+        while names.len() as u64 <= i {
+            let k = names.len() as u64;
+            names.push(self.arena.intern(index_name(k, &mut b)));
+        }
+        names[i as usize]
     }
 
     /// Enters `childPrefix(prefix, name)`; returns what [`Self::pop_prefix`]
@@ -346,7 +396,8 @@ impl<'a, 't> DecodeCx<'a, 't> {
             return;
         }
         if self.st.heap_depth >= MAX_HEAP_DEPTH {
-            self.st.deferred.push((a, target, ov));
+            self.st.deferred_ix.insert(a.base, self.st.deferred.len());
+            self.st.deferred.push(Some((a, target, ov)));
             return;
         }
         self.st.heap_depth += 1;
@@ -382,8 +433,11 @@ impl<'a, 't> DecodeCx<'a, 't> {
 
     /// Runs the deferred heap blocks (see [`MAX_HEAP_DEPTH`]).
     fn drain_deferred(&mut self) {
-        while let Some((a, t, ov)) = self.st.deferred.pop() {
-            self.decode_deferred(a, t, ov);
+        while let Some(d) = self.st.deferred.pop() {
+            if let Some((a, t, ov)) = d {
+                self.st.deferred_ix.remove(&a.base);
+                self.decode_deferred(a, t, ov);
+            }
         }
     }
 
@@ -405,8 +459,8 @@ impl<'a, 't> DecodeCx<'a, 't> {
     /// Decodes the deferred block based at `addr` now (a node walk reached
     /// it); its heap root.
     pub(crate) fn take_deferred(&mut self, addr: u64) -> Option<CellId> {
-        let i = self.st.deferred.iter().position(|d| d.0.base == addr)?;
-        let (a, t, ov) = self.st.deferred.remove(i);
+        let i = self.st.deferred_ix.remove(&addr)?;
+        let (a, t, ov) = self.st.deferred[i].take()?;
         self.decode_deferred(a, t, ov);
         self.st.heap_ix.get(&addr).map(|h| h.0)
     }
@@ -764,9 +818,11 @@ impl StepDecoder {
         st.raw_stl = false;
         st.consumed.clear();
         st.deferred.clear();
+        st.deferred_ix.clear();
         st.node_ovs.clear();
         st.heap_depth = 0;
         st.names.clear();
+        st.defer_id = NO_CELL;
 
         let Inputs {
             trace,
@@ -870,6 +926,7 @@ impl StepDecoder {
         }
         vframes.reverse();
 
+        pointer::fill_heap_ids(&mut a, st);
         let mut vm = VisualMemory {
             globals,
             frames: vframes.into_vec(),

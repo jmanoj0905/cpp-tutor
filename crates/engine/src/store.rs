@@ -10,9 +10,12 @@
 //! `len()`: `events(len())` == `trailing_events()`, and `seek(len())` is the
 //! last step's memory with those events applied.
 //!
-//! Checkpoint `k` is the memory *before* step `k * K` (its events not yet
-//! applied); checkpoint 0 is the seed image. `seek(i)` clones checkpoint
-//! `i / K` by reference and replays at most `K` steps into a page overlay.
+//! Checkpoint `k > 0` is the memory *before* step `k * K` (its events not
+//! yet applied). Checkpoint 0 is the memory *after* step 0 (the seed image
+//! when there are no steps): step 0 carries every line dirtied since
+//! startup (ld.so, libc init, the stack), so replaying it on every early
+//! seek would dominate them. `seek(i)` clones checkpoint `i / K` by
+//! reference and replays at most `K` steps into a page overlay.
 
 use crate::memory::{AllocMap, Mem, MemoryView, PageVec};
 use std::fmt;
@@ -87,6 +90,8 @@ impl From<LogError> for IndexError {
 struct Checkpoint {
     pages: PageVec,
     allocs: Arc<AllocMap>,
+    /// The first step not yet applied.
+    next: usize,
 }
 
 pub struct Trace<'a> {
@@ -180,7 +185,11 @@ impl<'a> Trace<'a> {
                     t.delta_len.push(n_lines);
                     t.event_start.push(t.events.len() as u32);
                     t.stdout_end.push(t.stdout.len());
-                    if t.ip.len().is_multiple_of(CHECKPOINT_EVERY) {
+                    if t.ip.len() == 1 {
+                        // Replace the seed checkpoint (see the module docs).
+                        t.checkpoints.clear();
+                        t.checkpoint(&mem);
+                    } else if t.ip.len().is_multiple_of(CHECKPOINT_EVERY) {
                         t.checkpoint(&mem);
                     }
                 }
@@ -223,7 +232,16 @@ impl<'a> Trace<'a> {
 
     fn checkpoint(&mut self, mem: &Mem) {
         let (pages, allocs) = mem.snapshot();
-        self.checkpoints.push(Checkpoint { pages, allocs });
+        let next = if self.checkpoints.is_empty() {
+            self.ip.len().min(1)
+        } else {
+            self.ip.len()
+        };
+        self.checkpoints.push(Checkpoint {
+            pages,
+            allocs,
+            next,
+        });
     }
 
     /// Number of raw (complete) steps.
@@ -298,7 +316,7 @@ impl<'a> Trace<'a> {
         let c = i / CHECKPOINT_EVERY;
         let cp = &self.checkpoints[c];
         let mut mem = Mem::new(&cp.pages, cp.allocs.clone());
-        for s in c * CHECKPOINT_EVERY..=i {
+        for s in cp.next..=i {
             for e in self.events(s) {
                 match *e {
                     Event::Alloc { addr, size, kind } => mem.alloc(addr, size, kind),

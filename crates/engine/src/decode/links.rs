@@ -57,82 +57,127 @@ fn roots(vm: &VisualMemory) -> SmallVec<[CellRange; 18]> {
     r
 }
 
-/// Builds the address map of `rs` (pre-order, first cell per address).
-fn build_map(a: &mut CellArena, rs: &[CellRange], st: &mut Scratch) {
-    st.addr_map.clear();
+/// No cell found yet for a target address in `Scratch::addr_map`.
+const UNSEEN: u32 = u32::MAX;
+
+/// Maps each address already keyed in `st.addr_map` (as [`UNSEEN`]) to the
+/// first cell at that address under `rs`, pre-order: `resolveReferences`'
+/// address map, restricted to the addresses some reference targets (a
+/// step has few references and many cells). Stops once every target is
+/// found.
+fn map_targets(a: &CellArena, rs: &[CellRange], st: &mut Scratch) {
+    let mut left = st.addr_map.len();
+    if left == 0 {
+        return;
+    }
+    let (map, stack) = (&mut st.addr_map, &mut st.walk);
     for &r in rs {
-        let map = &mut st.addr_map;
-        preorder(a, r, &mut st.walk, |a, i| {
-            if let Some(n) = num_addr(a.cell(i)) {
-                map.entry(n).or_insert(i);
+        stack.clear();
+        stack.push((r.start, r.start + r.len));
+        while let Some(top) = stack.last_mut() {
+            if top.0 == top.1 {
+                stack.pop();
+                continue;
             }
-        });
+            let i = top.0;
+            top.0 += 1;
+            let c = a.cell(i);
+            if let Some(n) = num_addr(c) {
+                if let Some(slot) = map.get_mut(&n) {
+                    if *slot == UNSEEN {
+                        *slot = i;
+                        left -= 1;
+                        if left == 0 {
+                            return;
+                        }
+                    }
+                }
+            }
+            if let Some(ch) = c.children {
+                if ch.len > 0 {
+                    stack.push((ch.start, ch.start + ch.len));
+                }
+            }
+        }
     }
 }
 
-/// One `resolveReferences` pass over `rs`: build the address map, then set
-/// `targetId`/`unresolved: false` where found, `unresolved: true` (keeping
-/// any earlier `targetId`) where not. Returns whether any reference was
-/// left unresolved.
+/// The final `resolveReferences` pass over the visible roots `rs`: collect
+/// the reference cells (pre-order, into `st.refs`), map their targets, then
+/// set `targetId`/`unresolved: false` where found, `unresolved: true`
+/// (keeping any earlier `targetId`) where not. Returns whether any
+/// reference was left unresolved.
 fn resolve_pass(a: &mut CellArena, rs: &[CellRange], st: &mut Scratch) -> bool {
-    build_map(a, rs, st);
-    let mut missed = false;
+    st.refs.clear();
+    st.addr_map.clear();
     for &r in rs {
-        let map = &st.addr_map;
+        let (refs, map) = (&mut st.refs, &mut st.addr_map);
         preorder(a, r, &mut st.walk, |a, i| {
             let c = a.cell(i);
             if c.kind != Kind::Reference {
                 return;
             }
-            let Some(Addr::Num(t)) = c.target_address else {
-                return;
-            };
-            match map.get(&t) {
-                Some(&j) => {
-                    let id = a.cell(j).id;
-                    let c = a.cell_mut(i);
-                    c.target_id = Some(id);
-                    c.unresolved = Some(false);
-                }
-                None => {
-                    a.cell_mut(i).unresolved = Some(true);
-                    missed = true;
-                }
+            refs.push(i);
+            if let Some(Addr::Num(t)) = c.target_address {
+                map.insert(t, UNSEEN);
             }
         });
+    }
+    map_targets(a, rs, st);
+    let mut missed = false;
+    for &i in &st.refs {
+        let Some(Addr::Num(t)) = a.cell(i).target_address else {
+            continue;
+        };
+        match st.addr_map.get(&t) {
+            Some(&j) if j != UNSEEN => {
+                let id = a.cell(j).id;
+                let c = a.cell_mut(i);
+                c.target_id = Some(id);
+                c.unresolved = Some(false);
+            }
+            _ => {
+                a.cell_mut(i).unresolved = Some(true);
+                missed = true;
+            }
+        }
     }
     missed
 }
 
 /// Today's first pass, for the references the final pass left unresolved
-/// (the only ones whose first-pass `targetId` survives): their target in
-/// `all` (every decoded cell, hidden heap roots included), if any.
-fn first_pass_misses(
-    a: &mut CellArena,
-    all: &[CellRange],
-    visible: &[CellRange],
-    st: &mut Scratch,
-) {
-    build_map(a, all, st);
-    for &r in visible {
-        let map = &st.addr_map;
-        preorder(a, r, &mut st.walk, |a, i| {
-            let c = a.cell(i);
-            // A pointer-like (iterator, smart pointer: a reference with a
-            // `containerKind`) is a new cell a container decoder made after
-            // today's first pass ran on its struct, so it has no first-pass
-            // `targetId` (that went to its `_M_ptr` member, now dropped).
-            if c.kind != Kind::Reference || c.unresolved != Some(true) || c.container_kind.is_some()
-            {
-                return;
-            }
-            if let Some(Addr::Num(t)) = c.target_address {
-                if let Some(&j) = map.get(&t) {
+/// (the only ones whose first-pass `targetId` survives; `st.refs` from
+/// [`resolve_pass`]): their target in `all` (every decoded cell, hidden
+/// heap roots included), if any.
+fn first_pass_misses(a: &mut CellArena, all: &[CellRange], st: &mut Scratch) {
+    // A pointer-like (iterator, smart pointer: a reference with a
+    // `containerKind`) is a new cell a container decoder made after
+    // today's first pass ran on its struct, so it has no first-pass
+    // `targetId` (that went to its `_M_ptr` member, now dropped).
+    let wanted = |c: &crate::model::Cell| {
+        c.kind == Kind::Reference && c.unresolved == Some(true) && c.container_kind.is_none()
+    };
+    st.addr_map.clear();
+    for &i in &st.refs {
+        let c = a.cell(i);
+        if let (true, Some(Addr::Num(t))) = (wanted(c), c.target_address) {
+            st.addr_map.insert(t, UNSEEN);
+        }
+    }
+    map_targets(a, all, st);
+    for &i in &st.refs {
+        let c = a.cell(i);
+        if !wanted(c) {
+            continue;
+        }
+        if let Some(Addr::Num(t)) = c.target_address {
+            if let Some(&j) = st.addr_map.get(&t) {
+                if j != UNSEEN {
                     let id = a.cell(j).id;
                     a.cell_mut(i).target_id = Some(id);
                 }
             }
-        });
+        }
     }
 }
 
@@ -176,7 +221,7 @@ pub(crate) fn finish(vm: &mut VisualMemory, st: &mut Scratch) {
     // missed, the first pass changes nothing that survives).
     let rs = roots(vm);
     if resolve_pass(&mut vm.cells, &rs, st) && any_hidden {
-        first_pass_misses(&mut vm.cells, &all_roots, &rs, st);
+        first_pass_misses(&mut vm.cells, &all_roots, st);
     }
 
     // 4. structured bindings
@@ -184,25 +229,18 @@ pub(crate) fn finish(vm: &mut VisualMemory, st: &mut Scratch) {
         name_structured_bindings(&mut vm.cells, vm.frames[f].cells, &mut st.walk);
     }
 
-    // 5. links
+    // 5. links: every visible reference cell (`st.refs`, pre-order).
     vm.links.clear();
-    let a = &mut vm.cells;
-    for &r in &rs {
-        let links = &mut vm.links;
-        preorder(a, r, &mut st.walk, |a, i| {
-            let c = a.cell(i);
-            if c.kind != Kind::Reference {
-                return;
-            }
-            if let (Some(to), Some(t)) = (c.target_id, c.target_address) {
-                links.push(Link {
-                    from_id: c.id,
-                    from_name: c.name,
-                    to_id: to,
-                    target_address: t,
-                });
-            }
-        });
+    for &i in &st.refs {
+        let c = vm.cells.cell(i);
+        if let (Some(to), Some(t)) = (c.target_id, c.target_address) {
+            vm.links.push(Link {
+                from_id: c.id,
+                from_name: c.name,
+                to_id: to,
+                target_address: t,
+            });
+        }
     }
 }
 
