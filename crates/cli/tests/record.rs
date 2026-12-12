@@ -251,17 +251,32 @@ fn watchdog_kills_and_keeps_partial_log() {
     use cpp_tutor_cli::record::{record_with, Limits};
     use std::time::{Duration, Instant};
     // Wall time spent outside the user's code: few steps, no MAX_STEPS.
-    let src = "#include <cstdio>\n#include <unistd.h>\nint main() {\n  \
-               printf(\"start\\n\");\n  sleep(120);\n  printf(\"never\\n\");\n}\n";
+    // A unique source, so the first call is never a cache hit.
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let src = format!(
+        "// {nonce}\n#include <cstdio>\n#include <unistd.h>\nint main() {{\n  \
+         printf(\"start\\n\");\n  sleep(120);\n  printf(\"never\\n\");\n}}\n"
+    );
     let limits = Limits { wall: Duration::from_secs(4), ..Limits::default() };
     let t = Instant::now();
-    let rec = record_with(src, Lang::Cpp, "", &limits).expect("record");
+    let rec = record_with(&src, Lang::Cpp, "", &limits).expect("record");
     assert!(t.elapsed() < Duration::from_secs(30), "watchdog took {:?}", t.elapsed());
     assert!(rec.dir.join("watchdog").is_file());
     let log = load(&rec);
     // The header is written at startup, so even an unflushed tail leaves a
     // readable log; it must not claim the program ended.
     assert!(!log.evs.iter().any(|e| matches!(e, Ev::End { .. })));
+    // A wall-timeout run is never served from the cache: the same call
+    // records again (and is killed again).
+    let status = std::fs::read_to_string(rec.dir.join("status")).unwrap();
+    assert_eq!(status.trim(), "wall_timeout");
+    let t = Instant::now();
+    let again = record_with(&src, Lang::Cpp, "", &limits).expect("record");
+    assert!(t.elapsed() >= Duration::from_secs(3), "served from cache: {:?}", t.elapsed());
+    assert!(again.dir.join("watchdog").is_file());
 }
 
 #[test]

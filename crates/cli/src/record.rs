@@ -127,8 +127,15 @@ impl Default for Limits {
     }
 }
 
-/// Marker written last into a finished run dir: `ok` or `compile_error`.
+/// Marker written last into a finished run dir: `ok`, `compile_error`, or
+/// [`WALL_TIMEOUT_STATUS`].
 const STATUS_FILE: &str = "status";
+
+/// The status of a run the watchdog killed on the wall clock. Its partial
+/// log is used once but never served from the cache: a busy machine can
+/// time out a run that finishes on a retry. (A log-budget kill is a
+/// property of the program, so it stays cached as `ok`.)
+const WALL_TIMEOUT_STATUS: &str = "wall_timeout";
 
 pub fn runs_dir() -> Result<PathBuf, RecordError> {
     let home = std::env::var_os("HOME").ok_or(RecordError::NoHome)?;
@@ -205,8 +212,13 @@ pub fn record_with(
     let runs = runs_dir()?;
     let key = run_key(src, lang, stdin, &image, limits);
     let dir = runs.join(&key);
-    if dir.join(STATUS_FILE).is_file() {
-        return recording_at(dir, lang);
+    match fs::read_to_string(dir.join(STATUS_FILE)) {
+        Ok(st) if st.trim() == WALL_TIMEOUT_STATUS => {
+            // Not a cache hit: record again.
+            let _ = fs::remove_dir_all(&dir);
+        }
+        Ok(_) => return recording_at(dir, lang),
+        Err(_) => {}
     }
 
     fs::create_dir_all(&runs)?;
@@ -300,12 +312,14 @@ fn run_container(
     // which the reader delivers up to its last complete record.
     let log = dir.join("run.tlog");
     let deadline = Instant::now() + limits.wall;
+    let mut wall_timeout = false;
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break Some(s);
         }
         let too_big = fs::metadata(&log).map(|m| m.len() > limits.log_bytes).unwrap_or(false);
         if too_big || Instant::now() > deadline {
+            wall_timeout = !too_big;
             // Killing the docker client does not stop the container.
             let _ = Command::new("docker")
                 .args(["kill", &name])
@@ -324,19 +338,21 @@ fn run_container(
     };
     let _ = feeder.join();
 
-    status_word(status.map(|s| s.code())).ok_or_else(|| RecordError::Recorder {
+    status_word(status.map(|s| s.code()), wall_timeout).ok_or_else(|| RecordError::Recorder {
         status: status.and_then(|s| s.code()),
         stderr: fs::read_to_string(dir.join("docker.stderr")).unwrap_or_default(),
     })
 }
 
-/// Maps `record.sh`'s exit status to the status-file word of a run worth
-/// caching, or None for a failure that must not be cached. `None` (outer)
-/// means the watchdog killed the run, which keeps its partial log.
+/// Maps `record.sh`'s exit status to the status-file word of a recorded
+/// run, or None for a failure. `None` (outer) means the watchdog killed the
+/// run, which keeps its partial log: `ok` for the log budget, or
+/// [`WALL_TIMEOUT_STATUS`] (never a cache hit) for the wall clock.
 /// record.sh: 0 recorded, 2 compile error, 3 Valgrind itself failed (no
 /// usable log, or an internal error in valgrind.log), 64 usage.
-fn status_word(code: Option<Option<i32>>) -> Option<&'static str> {
+fn status_word(code: Option<Option<i32>>, wall_timeout: bool) -> Option<&'static str> {
     match code {
+        None if wall_timeout => Some(WALL_TIMEOUT_STATUS),
         None => Some("ok"),
         Some(Some(0)) => Some("ok"),
         Some(Some(2)) => Some("compile_error"),
@@ -476,13 +492,15 @@ mod tests {
 
     #[test]
     fn only_recorded_runs_are_cached() {
-        assert_eq!(status_word(None), Some("ok")); // watchdog kill
-        assert_eq!(status_word(Some(Some(0))), Some("ok"));
-        assert_eq!(status_word(Some(Some(2))), Some("compile_error"));
-        assert_eq!(status_word(Some(Some(3))), None); // valgrind failed
-        assert_eq!(status_word(Some(Some(64))), None);
-        assert_eq!(status_word(Some(Some(125))), None); // docker run error
-        assert_eq!(status_word(Some(None)), None); // docker client killed
+        assert_eq!(status_word(None, false), Some("ok")); // log-budget kill
+        // a wall-timeout kill is recorded but never a cache hit
+        assert_eq!(status_word(None, true), Some(WALL_TIMEOUT_STATUS));
+        assert_eq!(status_word(Some(Some(0)), false), Some("ok"));
+        assert_eq!(status_word(Some(Some(2)), false), Some("compile_error"));
+        assert_eq!(status_word(Some(Some(3)), false), None); // valgrind failed
+        assert_eq!(status_word(Some(Some(64)), false), None);
+        assert_eq!(status_word(Some(Some(125)), false), None); // docker run error
+        assert_eq!(status_word(Some(None), false), None); // docker client killed
     }
 
     #[test]
