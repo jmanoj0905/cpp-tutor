@@ -153,7 +153,8 @@ pub struct DecodeCx<'a, 't> {
     /// The source of the cells being decoded (heap inside a heap block).
     pub source: Source,
     /// Stack addressability at the source step.
-    stack: StackState<'a, 't>,
+    /// Stack bytes below this are not addressable (see [`stack_floor`]).
+    stack_floor: u64,
     /// Whether pointers claim heap blocks (off for a frame decoded from
     /// another step's memory: today's heap came from this step's frames).
     collect_heap: bool,
@@ -276,23 +277,15 @@ impl<'a, 't> DecodeCx<'a, 't> {
         if out.is_empty() {
             return Defined::Value;
         }
-        let floor = self.stack.floor;
+        let floor = self.stack_floor;
         if addr < floor && floor - addr <= STACK_SPAN {
             out.fill(0);
             return Defined::NoAccess;
         }
-        let acc = self.mem.read(addr, out);
-        match (acc, self.stack.popped) {
-            (Access::Uninit | Access::PartialUninit, Some(p))
-                if addr < p.hi
-                    && addr.saturating_add(out.len() as u64) > p.lo
-                    && out.len() <= 16 =>
-            {
-                popped_validity(self.mem, &p, addr, out)
-            }
-            (Access::Unmapped, _) => Defined::NoAccess,
-            (Access::Uninit, _) => Defined::Uninit,
-            (Access::Ok | Access::PartialUninit, _) => Defined::Value,
+        match self.mem.read(addr, out) {
+            Access::Unmapped => Defined::NoAccess,
+            Access::Uninit => Defined::Uninit,
+            Access::Ok | Access::PartialUninit => Defined::Value,
         }
     }
 
@@ -375,37 +368,6 @@ pub fn type_size(m: &DwarfModel, t: TypeId) -> u64 {
         }
     }
     0
-}
-
-/// The validity of `out` (read from `mem`) with its popped bytes rebuilt
-/// (see [`StackState`]).
-fn popped_validity(mem: &MemoryView, p: &Popped, addr: u64, out: &[u8]) -> Defined {
-    const LINE: u64 = tracelog::format::LINE_SIZE as u64;
-    let n = out.len();
-    let (mut v, mut pv, mut pd) = ([0u8; 16], [0u8; 16], [0u8; 16]);
-    mem.read_vbits(addr, &mut v[..n]);
-    p.prev.read(addr, &mut pd[..n]);
-    p.prev.read_vbits(addr, &mut pv[..n]);
-    let stored = |a: u64| p.trace.lines_at(p.step).any(|l| l == a & !(LINE - 1));
-    let (mut all_def, mut all_undef) = (true, true);
-    for k in 0..n {
-        let a = addr + k as u64;
-        let mut b = v[k];
-        if (p.lo..p.hi).contains(&a) && b != 0xff {
-            b = if pd[k] != out[k] || stored(a) {
-                0xff
-            } else {
-                pv[k]
-            };
-        }
-        all_def &= b == 0xff;
-        all_undef &= b == 0;
-    }
-    if all_undef && !all_def {
-        Defined::Uninit
-    } else {
-        Defined::Value
-    }
 }
 
 // ------------------------------------------------------------- formatting --
@@ -646,74 +608,21 @@ fn red_zone(arch: Arch) -> u64 {
     }
 }
 
-/// Stack addressability for values decoded at one raw step.
-///
-/// Memcheck makes stack bytes below SP (minus the amd64 red zone)
+/// The lowest addressable stack byte for values decoded at raw step `i`:
+/// Memcheck makes bytes below SP (minus the amd64 red zone)
 /// unaddressable. At a `ret` the epilogue has already popped the returning
 /// frame, but today's return point showed that frame as it was just before
-/// its epilogue (locals with their final values). So a `ret` step keeps the
-/// previous step's lower SP as the floor. The popped bytes keep their data,
-/// but a line stored to in the last step window is re-emitted at the `ret`
-/// with validity 0 (unaddressable by then), so their validity is rebuilt:
-/// defined if it was at the previous step, if the byte changed since, or if
-/// its line was stored to since (the store that defined it); else as it was.
-#[derive(Clone, Copy)]
-pub struct StackState<'a, 't> {
-    floor: u64,
-    /// `[lo, hi)` popped by the epilogue, memory at the previous step, and
-    /// the trace and `ret` step (for its re-emitted lines).
-    popped: Option<Popped<'a, 't>>,
-}
-
-#[derive(Clone, Copy)]
-struct Popped<'a, 't> {
-    lo: u64,
-    hi: u64,
-    prev: &'a MemoryView<'t>,
-    trace: &'a Trace<'t>,
-    step: usize,
-}
-
-impl<'a, 't> StackState<'a, 't> {
-    /// Nothing below `floor` (a frame decoded without stack context).
-    pub fn new(floor: u64) -> Self {
-        StackState {
-            floor,
-            popped: None,
-        }
+/// its epilogue, so a `ret` step keeps the previous step's lower SP. The
+/// popped bytes' data and validity are still those from before the pop:
+/// the recorder saves the validity of stack that dies and logs it for
+/// lines re-emitted after the pop (recorder patch, "Dying stack").
+fn stack_floor(trace: &Trace, i: usize) -> u64 {
+    let s = trace.step(i);
+    let mut sp = s.sp;
+    if s.flags & FLAG_RET != 0 && i > 0 {
+        sp = sp.min(trace.step(i - 1).sp);
     }
-}
-
-/// Whether raw step `i` is a `ret` with a lower previous SP.
-fn pops(trace: &Trace, i: usize) -> bool {
-    i > 0 && trace.step(i).flags & FLAG_RET != 0 && trace.step(i - 1).sp < trace.step(i).sp
-}
-
-/// The [`StackState`] at raw step `i`; `prev` is `seek(i - 1)` when
-/// [`pops`].
-fn stack_state<'a, 't>(
-    trace: &'a Trace<'t>,
-    i: usize,
-    prev: Option<&'a MemoryView<'t>>,
-) -> StackState<'a, 't> {
-    let rz = red_zone(trace.arch());
-    let sp = trace.step(i).sp;
-    match prev {
-        Some(p) if pops(trace, i) => {
-            let lo = trace.step(i - 1).sp;
-            StackState {
-                floor: lo.wrapping_sub(rz),
-                popped: Some(Popped {
-                    lo: lo.wrapping_sub(rz),
-                    hi: sp.wrapping_sub(rz),
-                    prev: p,
-                    trace,
-                    step: i,
-                }),
-            }
-        }
-        _ => StackState::new(sp.wrapping_sub(rz)),
-    }
+    sp.wrapping_sub(red_zone(trace.arch()))
 }
 
 impl StepDecoder {
@@ -755,8 +664,7 @@ impl StepDecoder {
         } = inp;
         let raw = row.raw as usize;
         let mem = trace.seek(raw);
-        let prev = pops(trace, raw).then(|| trace.seek(raw - 1));
-        let stack = stack_state(trace, raw, prev.as_ref());
+        let floor = stack_floor(trace, raw);
         let frames = frames_at(trace, model, syms, sites, raw, &mem);
 
         // ---- globals ----
@@ -786,7 +694,7 @@ impl StepDecoder {
                 registry: &self.registry,
                 st,
                 source: Source::Global,
-                stack,
+                stack_floor: floor,
                 collect_heap: true,
             };
             cx.set_prefix("globals");
@@ -799,12 +707,7 @@ impl StepDecoder {
         // ---- frames, innermost first (the old printer's order) ----
         let n = row.frames.len();
         let mut vframes: SmallVec<[VisualFrame; 16]> = SmallVec::new();
-        type Other<'x> = (
-            u32,
-            MemoryView<'x>,
-            Option<MemoryView<'x>>,
-            SmallVec<[Frame<'x>; 16]>,
-        );
+        type Other<'x> = (u32, MemoryView<'x>, SmallVec<[Frame<'x>; 16]>);
         let mut other: Option<Other> = None;
         for k in (0..n).rev() {
             let key = &row.frames[k];
@@ -821,7 +724,7 @@ impl StepDecoder {
                     st,
                     frames.get(k),
                     id,
-                    stack,
+                    floor,
                     true,
                     ret,
                 )
@@ -829,12 +732,11 @@ impl StepDecoder {
                 let s = src as usize;
                 if other.as_ref().is_none_or(|o| o.0 != src) {
                     let m2 = trace.seek(s);
-                    let p2 = pops(trace, s).then(|| trace.seek(s - 1));
                     let f2 = frames_at(trace, model, syms, sites, s, &m2);
-                    other = Some((src, m2, p2, f2));
+                    other = Some((src, m2, f2));
                 }
-                let (_, m2, p2, f2) = other.as_ref().unwrap();
-                let st2 = stack_state(trace, s, p2.as_ref());
+                let (_, m2, f2) = other.as_ref().unwrap();
+                let st2 = stack_floor(trace, s);
                 decode_frame(
                     model,
                     m2,
@@ -906,7 +808,7 @@ fn decode_frame<'a, 't>(
     st: &'a mut Scratch,
     frame: Option<&Frame>,
     id: crate::model::Str,
-    stack: StackState<'a, 't>,
+    stack_floor: u64,
     collect_heap: bool,
     ret: Option<i32>,
 ) -> CellRange {
@@ -972,7 +874,7 @@ fn decode_frame<'a, 't>(
             registry,
             st,
             source: Source::Stack,
-            stack,
+            stack_floor,
             collect_heap,
         };
         let mut idb = StackBuf::<256>::new();

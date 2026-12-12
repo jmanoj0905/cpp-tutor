@@ -724,6 +724,22 @@ mod mem_classes {
             row("0x1FFF000AD8", "5"),
         ];
         assert_eq!(classify(&old, &new, 1, 1, &[]), Some(vec![MemClass::V2]));
+        // The engine's value matches neither the neighbour nor the
+        // allocated-but-unset reading: a difference.
+        let bad = [
+            row("0x1FFF000AD8", "<UNALLOCATED>"),
+            row("0x1FFF000AD8", "7"),
+            row("0x1FFF000AD8", "5"),
+        ];
+        assert_eq!(classify(&old, &bad, 1, 1, &[]), None);
+        // Garbage at a stale address: the engine's cell equals the
+        // neighbour's.
+        let old_g = [row("0x1FFF000AD8", "5"), row("0x1FFF000AB8", "-99")];
+        let new_g = [row("0x1FFF000AD8", "5"), row("0x1FFF000AD8", "5")];
+        assert_eq!(
+            classify(&old_g, &new_g, 1, 1, &[]),
+            Some(vec![MemClass::V2])
+        );
         // No neighbour shows the engine's address: a difference.
         let old = [row("0x1FFF000AB8", "<UNALLOCATED>")];
         let new = [row("0x1FFF000AD8", "<UNINITIALIZED>")];
@@ -734,44 +750,70 @@ mod mem_classes {
     #[test]
     fn v3_block_scope() {
         let f = "ok(int, int)_0x1FFF000A90_1";
-        let mk = |cells: Vec<String>| {
+        let mk = |ev: &str, cells: Vec<String>| {
             step(
                 9,
-                "return",
+                ev,
                 &[("main", M, vec![]), ("ok(int, int)", f, cells)],
                 &[],
                 &[],
             )
         };
-        let old = [mk(vec![
-            cell(f, "i", "0x1FFF000A6C", "0"),
-            cell(f, "r", "0x1FFF000A5C", "1"),
-        ])];
-        let new = [mk(vec![cell(f, "r", "0x1FFF000A5C", "1")])];
-        assert_eq!(classify(&old, &new, 0, 0, &[]), Some(vec![MemClass::V3]));
-        // The engine shows a block local the old trace left out.
-        let wide = [mk(vec![
-            cell(f, "j", "0x1FFF000A60", "2"),
-            cell(f, "i", "0x1FFF000A6C", "0"),
-            cell(f, "r", "0x1FFF000A5C", "1"),
-        ])];
+        let i = || cell(f, "i", "0x1FFF000A6C", "0");
+        let r = |v: &str| cell(f, "r", "0x1FFF000A5C", v);
+        let j = || cell(f, "j", "0x1FFF000A60", "2");
+        // Old has `i` at the `}` return, as on its previous row (stale pc).
+        let old = [
+            mk("step_line", vec![i(), r("1")]),
+            mk("return", vec![i(), r("1")]),
+        ];
+        let new = [
+            mk("step_line", vec![i(), r("1")]),
+            mk("return", vec![r("1")]),
+        ];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), Some(vec![MemClass::V3]));
+        // No adjacent old row with that variable set: a difference.
+        let lone = [
+            mk("step_line", vec![r("1")]),
+            mk("return", vec![i(), r("1")]),
+        ];
+        assert_eq!(classify(&lone, &new, 1, 1, &[]), None);
+        // The engine shows a block local the old row left out, which the
+        // next old row shows.
+        let old = [
+            mk("step_line", vec![i(), r("1")]),
+            mk("step_line", vec![j(), i(), r("1")]),
+        ];
+        let wide = [mk("step_line", vec![j(), i(), r("1")])];
         assert_eq!(classify(&old, &wide, 0, 0, &[]), Some(vec![MemClass::V3]));
         // Extra cells on both sides: a difference.
-        let new = [mk(vec![
-            cell(f, "j", "0x1FFF000A60", "2"),
-            cell(f, "r", "0x1FFF000A5C", "1"),
-        ])];
-        assert_eq!(classify(&old, &new, 0, 0, &[]), None);
+        let old = [
+            mk("step_line", vec![i(), r("1")]),
+            mk("return", vec![i(), r("1")]),
+        ];
+        let new = [mk("step_line", vec![]), mk("return", vec![j(), r("1")])];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), None);
         // An extra cell after the shared ones (not a block local): a difference.
-        let old2 = [mk(vec![
-            cell(f, "r", "0x1FFF000A5C", "1"),
-            cell(f, "x", "0x1FFF000A60", "2"),
-        ])];
-        let new2 = [mk(vec![cell(f, "r", "0x1FFF000A5C", "1")])];
-        assert_eq!(classify(&old2, &new2, 0, 0, &[]), None);
+        let x = || cell(f, "x", "0x1FFF000A60", "2");
+        let old2 = [
+            mk("step_line", vec![r("1"), x()]),
+            mk("return", vec![r("1"), x()]),
+        ];
+        let new2 = [mk("step_line", vec![r("1")]), mk("return", vec![r("1")])];
+        assert_eq!(classify(&old2, &new2, 1, 1, &[]), None);
         // A shared cell whose value differs: a difference.
-        let new = [mk(vec![cell(f, "r", "0x1FFF000A5C", "2")])];
-        assert_eq!(classify(&old, &new, 0, 0, &[]), None);
+        let old = [
+            mk("step_line", vec![i(), r("1")]),
+            mk("return", vec![i(), r("1")]),
+        ];
+        let new = [mk("step_line", vec![]), mk("return", vec![r("2")])];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), None);
+        // The other side has only `__return__`: a difference (main's
+        // function-scope locals are not block locals).
+        let rv = || cell(f, "__return__", "<register>", "0");
+        let old = [mk("step_line", vec![]), mk("return", vec![rv()])];
+        let new = [mk("step_line", vec![]), mk("return", vec![r("1"), rv()])];
+        assert_eq!(classify(&old, &new, 1, 1, &[]), None);
     }
 
     /// V4: a call row's callee copied from the old S2 row.
@@ -802,6 +844,10 @@ mod mem_classes {
         );
         // Without the S2 row: a difference.
         assert_eq!(classify(&old, &new, 0, 0, &[]), None);
+        // The engine's callee is not what the old row after the S2 run
+        // shows: a difference.
+        let wrong = [mk(1, "call", "7"), mk(2, "step_line", "4")];
+        assert_eq!(classify(&old, &wrong, 0, 0, &[(1, StepClass::S2)]), None);
     }
 
     /// V5: between a return and the next call, the old row shows the next

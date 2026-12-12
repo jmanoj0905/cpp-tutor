@@ -154,10 +154,10 @@ index fecf87f..2576ad5 100644
        case Err_CoreMem:
           /* What the hell *is* a CoreMemError? jrs 2005-May-18 */
 diff --git a/memcheck/mc_include.h b/memcheck/mc_include.h
-index c00b7d7..40a432d 100644
+index c00b7d7..c7516a5 100644
 --- a/memcheck/mc_include.h
 +++ b/memcheck/mc_include.h
-@@ -146,6 +146,28 @@ void MC_(copy_address_range_state) ( Addr src, Addr dst, SizeT len );
+@@ -146,6 +146,32 @@ void MC_(copy_address_range_state) ( Addr src, Addr dst, SizeT len );
  
  void MC_(xtmemory_report) ( const HChar* filename, Bool fini );
  
@@ -182,22 +182,26 @@ index c00b7d7..40a432d 100644
 +/* mc_main.c: validity of the 64 bytes at a (0xff defined, 0x00 undefined
 +   or unaddressable), one byte per data byte. */
 +void MC_(rec_line_validity) ( Addr a, UChar* out64 );
++/* mc_main.c: one byte's validity (0xff defined); False if unaddressable. */
++Bool MC_(rec_byte_validity) ( Addr a, UChar* out );
++/* mc_recorder.c: [a, a+len) of the stack is about to become unaddressable. */
++void MC_(rec_stack_dying) ( Addr a, SizeT len );
 +
  void MC_(print_malloc_stats) ( void );
  /* nr of free operations done */
  SizeT MC_(get_cmalloc_n_frees) ( void );
 diff --git a/memcheck/mc_main.c b/memcheck/mc_main.c
-index c0144b4..77cda4f 100644
+index c0144b4..c196ca6 100644
 --- a/memcheck/mc_main.c
 +++ b/memcheck/mc_main.c
-@@ -4616,6 +4616,21 @@ static
+@@ -4616,8 +4616,61 @@ static
  void mc_post_mem_write(CorePart part, ThreadId tid, Addr a, SizeT len)
  {
     MC_(make_mem_defined)(a, len);
 +   /* cpp-tutor recorder: syscall results, signal frames, ... */
 +   MC_(rec_mark_range)(a, len);
-+}
-+
+ }
+ 
 +/* cpp-tutor recorder: validity of one 64-byte line for the log, inverted
 +   from Memcheck's V bits (1 = undefined) to 0xff = defined; unaddressable
 +   bytes read as 0x00. */
@@ -209,10 +213,50 @@ index c0144b4..77cda4f 100644
 +      Bool  ok = get_vbits8(a + i, &vbits8);
 +      out64[i] = ok ? (UChar)~vbits8 : 0x00;
 +   }
- }
++}
++
++
++/* cpp-tutor recorder: one byte's validity in the log's encoding (0xff =
++   defined); False when the byte is unaddressable. */
++Bool MC_(rec_byte_validity) ( Addr a, UChar* out )
++{
++   UChar vbits8;
++   if (!get_vbits8(a, &vbits8)) return False;
++   *out = (UChar)~vbits8;
++   return True;
++}
++
++/* cpp-tutor recorder: stack that dies (SP moves up) first tells the
++   recorder, so a line logged after the epilogue still carries the popped
++   frame's validity (see MC_(rec_stack_dying)). */
++#define REC_DIE(N) \
++   static void VG_REGPARM(1) rec_die_mem_stack_##N ( Addr new_SP ) \
++   { \
++      MC_(rec_stack_dying)( -VG_STACK_REDZONE_SZB + new_SP - N, N ); \
++      mc_die_mem_stack_##N(new_SP); \
++   }
++#ifdef PERF_FAST_STACK
++REC_DIE(4)
++REC_DIE(8)
++REC_DIE(12)
++REC_DIE(16)
++REC_DIE(32)
++REC_DIE(112)
++REC_DIE(128)
++REC_DIE(144)
++REC_DIE(160)
++#endif
++#undef REC_DIE
++
++static void rec_die_mem_stack ( Addr a, SizeT len )
++{
++   MC_(rec_stack_dying)( -VG_STACK_REDZONE_SZB + a, len );
++   mc_die_mem_stack(a, len);
++}
  
- 
-@@ -6188,6 +6203,15 @@ static Bool mc_process_cmd_line_options(const HChar* arg)
+ /*------------------------------------------------------------*/
+ /*--- Register event handlers                              ---*/
+@@ -6188,6 +6241,15 @@ static Bool mc_process_cmd_line_options(const HChar* arg)
     else if VG_XACT_CLO(arg, "--leak-resolution=high",
                         MC_(clo_leak_resolution), Vg_HighRes) {}
  
@@ -228,7 +272,7 @@ index c0144b4..77cda4f 100644
     else if VG_STR_CLOM(cloPD, arg, "--ignore-ranges", tmp_str) {
        Bool ok = parse_ignore_ranges(tmp_str);
        if (!ok) {
-@@ -8185,6 +8209,11 @@ static void ocache_sarp_Clear_Origins ( Addr a, UWord len ) {
+@@ -8185,6 +8247,11 @@ static void ocache_sarp_Clear_Origins ( Addr a, UWord len ) {
  
  static void mc_post_clo_init ( void )
  {
@@ -240,7 +284,7 @@ index c0144b4..77cda4f 100644
     /* If we've been asked to emit XML, mash around various other
        options so as to constrain the output somewhat. */
     if (VG_(clo_xml)) {
-@@ -8455,6 +8484,8 @@ static void mc_print_stats (void)
+@@ -8455,6 +8522,8 @@ static void mc_print_stats (void)
  
  static void mc_fini ( Int exitcode )
  {
@@ -249,7 +293,7 @@ index c0144b4..77cda4f 100644
     MC_(xtmemory_report) (VG_(clo_xtree_memory_file), True);
     MC_(print_malloc_stats)();
  
-@@ -8598,6 +8629,8 @@ static void mc_pre_clo_init(void)
+@@ -8598,6 +8667,8 @@ static void mc_pre_clo_init(void)
     VG_(needs_sanity_checks)       (mc_cheap_sanity_check,
                                     mc_expensive_sanity_check);
     VG_(needs_print_stats)         (mc_print_stats);
@@ -258,6 +302,34 @@ index c0144b4..77cda4f 100644
     VG_(needs_info_location)       (MC_(pp_describe_addr));
     VG_(needs_malloc_replacement)  (MC_(malloc),
                                     MC_(__builtin_new),
+@@ -8637,17 +8708,17 @@ static void mc_pre_clo_init(void)
+       line before deciding which set to use. */
+ 
+ #  ifdef PERF_FAST_STACK
+-   VG_(track_die_mem_stack_4)     ( mc_die_mem_stack_4   );
+-   VG_(track_die_mem_stack_8)     ( mc_die_mem_stack_8   );
+-   VG_(track_die_mem_stack_12)    ( mc_die_mem_stack_12  );
+-   VG_(track_die_mem_stack_16)    ( mc_die_mem_stack_16  );
+-   VG_(track_die_mem_stack_32)    ( mc_die_mem_stack_32  );
+-   VG_(track_die_mem_stack_112)   ( mc_die_mem_stack_112 );
+-   VG_(track_die_mem_stack_128)   ( mc_die_mem_stack_128 );
+-   VG_(track_die_mem_stack_144)   ( mc_die_mem_stack_144 );
+-   VG_(track_die_mem_stack_160)   ( mc_die_mem_stack_160 );
++   VG_(track_die_mem_stack_4)     ( rec_die_mem_stack_4   );
++   VG_(track_die_mem_stack_8)     ( rec_die_mem_stack_8   );
++   VG_(track_die_mem_stack_12)    ( rec_die_mem_stack_12  );
++   VG_(track_die_mem_stack_16)    ( rec_die_mem_stack_16  );
++   VG_(track_die_mem_stack_32)    ( rec_die_mem_stack_32  );
++   VG_(track_die_mem_stack_112)   ( rec_die_mem_stack_112 );
++   VG_(track_die_mem_stack_128)   ( rec_die_mem_stack_128 );
++   VG_(track_die_mem_stack_144)   ( rec_die_mem_stack_144 );
++   VG_(track_die_mem_stack_160)   ( rec_die_mem_stack_160 );
+ #  endif
+-   VG_(track_die_mem_stack)       ( mc_die_mem_stack     );
++   VG_(track_die_mem_stack)       ( rec_die_mem_stack    );
+ 
+    VG_(track_ban_mem_stack)       ( MC_(make_mem_noaccess) );
+ 
 diff --git a/memcheck/mc_malloc_wrappers.c b/memcheck/mc_malloc_wrappers.c
 index 737837d..3217d4b 100644
 --- a/memcheck/mc_malloc_wrappers.c
@@ -314,10 +386,10 @@ index 737837d..3217d4b 100644
           Re-insert the old_mc (with the old ptr) in the HT, as old_mc was
 diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
 new file mode 100644
-index 0000000..33e50e8
+index 0000000..794cafa
 --- /dev/null
 +++ b/memcheck/mc_recorder.c
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,530 @@
 +/* cpp-tutor recorder: writes the tracelog binary format (version 1).
 +
 +   The normative layout is crates/tracelog/FORMAT.md in the cpp-tutor repo.
@@ -536,6 +608,77 @@ index 0000000..33e50e8
 +}
 +
 +/*------------------------------------------------------------*/
++/*--- Dying stack                                          ---*/
++/*------------------------------------------------------------*/
++
++/* When an epilogue pops a frame, Memcheck makes its bytes unaddressable,
++   so a line logged afterwards (dirtied by a store in the same step
++   window) would carry validity 0x00 for them and lose whether they were
++   defined. The bytes' data is still there. So before the stack dies we
++   save the validity of each still-addressable byte, per line, and when a
++   line is logged, its bytes that are unaddressable by then get the saved
++   validity: the log shows the popped frame as it was just before its
++   epilogue, which is what the engine's return row displays. The save is
++   cleared at each step record. A later death overwrites an earlier one
++   (the most recent frame wins). */
++typedef struct {
++   Addr  line;
++   ULong mask;            /* bit i: byte i saved */
++   UChar v[REC_LINE];
++} RecSaved;
++
++static RecSaved* rec_sv     = NULL;
++static UInt      rec_sv_n   = 0;
++static UInt      rec_sv_cap = 0;
++
++static RecSaved* rec_sv_find ( Addr line, Bool add )
++{
++   UInt i;
++   for (i = 0; i < rec_sv_n; i++)
++      if (rec_sv[i].line == line) return &rec_sv[i];
++   if (!add) return NULL;
++   if (rec_sv_n == rec_sv_cap) {
++      rec_sv_cap = rec_sv_cap ? 2 * rec_sv_cap : 64;
++      rec_sv = VG_(realloc)("mc.rec.sv", rec_sv, rec_sv_cap * sizeof(RecSaved));
++   }
++   rec_sv[rec_sv_n].line = line;
++   rec_sv[rec_sv_n].mask = 0;
++   return &rec_sv[rec_sv_n++];
++}
++
++void MC_(rec_stack_dying) ( Addr a, SizeT len )
++{
++   Addr p, end;
++   if (!MC_(rec_enabled) || len == 0) return;
++   end = a + len;
++   p = a;
++   while (p < end) {
++      Addr      line = p & REC_MASK;
++      Addr      stop = line + REC_LINE < end ? line + REC_LINE : end;
++      RecSaved* e    = NULL;
++      for (; p < stop; p++) {
++         UChar v;
++         if (!MC_(rec_byte_validity)(p, &v)) continue;
++         if (!e) e = rec_sv_find(line, True);
++         e->v[p - line] = v;
++         e->mask |= 1ULL << (p - line);
++      }
++   }
++}
++
++/* Apply the saved validity to a line about to be logged. */
++static void rec_sv_apply ( Addr a, UChar* v64 )
++{
++   UInt      i;
++   UChar     cur;
++   RecSaved* e = rec_sv_find(a, False);
++   if (!e) return;
++   for (i = 0; i < REC_LINE; i++)
++      if ((e->mask >> i) & 1 && !MC_(rec_byte_validity)(a + i, &cur))
++         v64[i] = e->v[i];
++}
++
++/*------------------------------------------------------------*/
 +/*--- Records                                              ---*/
 +/*------------------------------------------------------------*/
 +
@@ -553,6 +696,7 @@ index 0000000..33e50e8
 +      if (VG_(am_is_valid_for_client)(a, REC_LINE, VKI_PROT_READ)) {
 +         VG_(memcpy)(line + 8, (void*)a, REC_LINE);
 +         MC_(rec_line_validity)(a, line + 8 + REC_LINE);
++         rec_sv_apply(a, line + 8 + REC_LINE);
 +      } else {
 +         VG_(memset)(line + 8, 0, 2 * REC_LINE);
 +      }
@@ -561,6 +705,7 @@ index 0000000..33e50e8
 +   }
 +   rec_n_dirty   = 0;
 +   rec_last_mark = REC_EMPTY;
++   rec_sv_n      = 0;
 +}
 +
 +static void rec_close ( void )

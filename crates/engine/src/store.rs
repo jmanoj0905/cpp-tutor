@@ -261,16 +261,6 @@ impl<'a> Trace<'a> {
         }
     }
 
-    /// The addresses of the dirty lines step `i`'s record carries (written
-    /// since the previous record). Panics if `i >= len()`.
-    pub fn lines_at(&self, i: usize) -> impl Iterator<Item = u64> + '_ {
-        let start = self.delta_start[i];
-        let n = self.delta_len[i] as usize * LINE_REC_SIZE;
-        self.log[start..start + n]
-            .chunks_exact(LINE_REC_SIZE)
-            .map(|rec| u64::from_le_bytes(rec[..8].try_into().unwrap()))
-    }
-
     /// Events attached before step `i`; `i == len()` gives the trailing events.
     pub fn events(&self, i: usize) -> &[Event<'a>] {
         &self.events[self.event_start[i] as usize..self.event_start[i + 1] as usize]

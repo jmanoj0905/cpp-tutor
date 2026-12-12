@@ -1320,17 +1320,24 @@ fn same(o: &Json, n: &Json) -> bool {
 ///   old row 0's.
 /// - **V4**: old row `a` is a `call` whose next row is S2, new row `b` is a
 ///   `call`, old row `a`'s innermost frame equals old row `a + 1`'s (the
-///   copy `fix_call_frames` made), and without the innermost frame on both
-///   sides the memories are equal.
+///   copy `fix_call_frames` made), the engine's innermost frame equals the
+///   innermost frame of the first old row after the S2 run (what the engine
+///   copied: the callee once its parameters are stored), and without the
+///   innermost frame on both sides the memories are equal.
 /// - **V2**: in some frame with the same cell names on both sides, a
-///   top-level cell's old address differs from its new address, and an old
+///   top-level cell's old address differs from its new address, an old
 ///   neighbour row (`a - 1` or `a + 1`) shows the same frame's cell of that
-///   name at the new address. Without those cells (both sides) the
-///   memories are equal.
+///   name at the new address, and the engine's cell either equals that
+///   neighbour's cell or is `<UNINITIALIZED>` where the old cell read
+///   `<UNALLOCATED>` (the slot allocated but not yet written). Without those
+///   cells (both sides) the memories are equal.
 /// - **V3**: the innermost frames' cell names differ, the extra names are
 ///   all on one side and lead its list (block-scoped locals come first),
-///   the rest equals the other side's non-empty list, and without the extra
-///   cells the memories are equal.
+///   the rest equals the other side's list, which has a cell other than
+///   `__return__`; the side with the extras shows the variable set (less
+///   `__return__`) of the adjacent old row of the same function (old
+///   `a - 1` when the old row has the extras, old `a + 1` when the engine
+///   does); and without the extra cells the memories are equal.
 /// - **V5**: rows `a`/`b` are `step_line`s right after a `return` and right
 ///   before a `call`, on both sides; old row `a`'s memory
 ///   equals old row `a + 1`'s without its callee frame (the next call's
@@ -1377,7 +1384,22 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
     {
         let inner = |m: &Json| arr(m, "frames").last().cloned();
         let next = mem(&f.old[a + 1]);
-        if inner(&mem(&f.old[a])) == inner(&next) {
+        // The old row after the S2 run: the callee's state once its
+        // parameters are stored, which is what the engine copied.
+        let mut r = a + 1;
+        while f.old_class.get(&r) == Some(&StepClass::S2) {
+            r += 1;
+        }
+        let after = f.old.get(r).map(mem).and_then(|m| inner(&m));
+        let engine = inner(&n);
+        let depth = |m: &Json| arr(m, "frames").len();
+        let evidence = match (&after, &engine) {
+            (Some(x), Some(y)) => {
+                f.old.get(r).is_some_and(|s| depth(&mem(s)) == depth(&n)) && same(x, y)
+            }
+            _ => false,
+        };
+        if evidence && inner(&mem(&f.old[a])) == inner(&next) {
             let (mut o2, mut n2) = (o.clone(), n.clone());
             let k = arr(&o2, "frames").len().saturating_sub(1);
             strip_cells(&mut o2, |fi, _| fi == k);
@@ -1407,16 +1429,31 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
                     continue;
                 }
                 let name = str_of(x, "name");
-                let seen = [a.wrapping_sub(1), a + 1].iter().any(|&k| {
-                    f.old.get(k).is_some_and(|s| {
-                        arr(&mem(s), "frames").get(fi).is_some_and(|fr| {
+                // The neighbours' cells of that name at the engine's address.
+                let mut seen: Vec<Json> = Vec::new();
+                for k in [a.wrapping_sub(1), a + 1] {
+                    let Some(m) = f.old.get(k).map(mem) else {
+                        continue;
+                    };
+                    if let Some(fr) = arr(&m, "frames").get(fi) {
+                        seen.extend(
                             arr(fr, "cells")
                                 .iter()
-                                .any(|c| str_of(c, "name") == name && str_of(c, "address") == ay)
-                        })
-                    })
-                });
-                if seen {
+                                .filter(|c| str_of(c, "name") == name && str_of(c, "address") == ay)
+                                .cloned(),
+                        );
+                    }
+                }
+                if seen.is_empty() {
+                    continue;
+                }
+                // The engine's value is checked too: it equals the
+                // neighbour's cell, or the old cell read unaddressable
+                // stack and the engine's slot is allocated but unset.
+                let dv = |c: &Json| str_of(c, "displayValue").to_string();
+                let equal = seen.iter().any(|c| same(c, y));
+                let unset = dv(x) == "<UNALLOCATED>" && dv(y) == "<UNINITIALIZED>";
+                if equal || unset {
                     stale.insert((fi, name.to_string()));
                 }
             }
@@ -1445,6 +1482,9 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
                 })
                 .unwrap_or_default()
         };
+        let ret = |v: Vec<String>| -> Vec<String> {
+            v.into_iter().filter(|x| x != "__return__").collect()
+        };
         let (lo, ln) = (last(&o), last(&n));
         let only_o: Vec<&String> = lo.iter().filter(|x| !ln.contains(x)).collect();
         let only_n: Vec<&String> = ln.iter().filter(|x| !lo.contains(x)).collect();
@@ -1459,11 +1499,32 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
         } else {
             (&ln, &lo, only_n.len())
         };
+        // Stale-PC evidence: the side with the extras shows the variable
+        // set of an adjacent old row of the same frame (old `a - 1` when the
+        // old row has them, from the earlier pc it was evaluated at; old
+        // `a + 1` when the engine has them, once the old pc caught up).
+        let name_of = |m: &Json| {
+            arr(m, "frames")
+                .last()
+                .map(|f| str_of(f, "name").to_string())
+        };
+        let adj = if only_n.is_empty() {
+            a.checked_sub(1)
+        } else {
+            Some(a + 1)
+        };
+        let adjacent = adj.and_then(|k| f.old.get(k)).map(mem);
+        let evidence = adjacent.as_ref().is_some_and(|m| {
+            arr(m, "frames").len() == k + 1
+                && name_of(m) == name_of(&o)
+                && ret(last(m)) == ret(long.clone())
+        });
         if (only_o.is_empty() != only_n.is_empty())
             && shared_o == shared_n
-            && !short.is_empty()
+            && !ret(short.clone()).is_empty()
             && long[extra..] == short[..]
             && arr(&n, "frames").len() == k + 1
+            && evidence
         {
             let (mut o2, mut n2) = (o.clone(), n.clone());
             strip_cells(&mut o2, |fi, c| {
