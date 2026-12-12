@@ -233,6 +233,14 @@ pub fn build_steps<'a>(
     build_steps_with(trace, frames, fingerprint, source, None)
 }
 
+/// Whether the log was cut before the program ended: a partial last record
+/// ([`Trace::truncated`]), or no `END` and no `MAX_STEPS` (a watchdog kill
+/// that happened to land on a record boundary). Either way the run is
+/// labelled as the old `--trace-truncated` path labelled it: too long.
+pub fn log_cut(trace: &Trace) -> bool {
+    trace.truncated() || (trace.exit_code().is_none() && !trace.max_steps_exceeded())
+}
+
 /// The visible steps of `trace`. `frames(raw)` gives a raw step's frames,
 /// and is called once per raw step, in order. `fingerprint` hashes a row's
 /// observable state (see [`fingerprint`]). `source` is the user's file.
@@ -248,10 +256,12 @@ pub fn build_steps_with<'a>(
     source: &str,
     end_error: Option<&str>,
 ) -> StepSequence<'a> {
-    let max_steps_exceeded = trace.max_steps_exceeded() || trace.truncated();
+    let cut = log_cut(trace);
+    let max_steps_exceeded = trace.max_steps_exceeded() || cut;
     // A cut log's last record was partial: the Python failed to parse it and
-    // skipped the faux return.
-    let mut success = !trace.truncated();
+    // skipped the faux return. A cut on a record boundary is treated the
+    // same: its last step is not where the program ended.
+    let mut success = !cut;
     let end_error = end_error.filter(|_| trace.exit_code() != Some(0));
 
     let mut raw: Vec<StepRow<'a>> = Vec::new();
