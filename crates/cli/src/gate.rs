@@ -6,6 +6,30 @@
 //! format of `frontend/tests/exportVisual.test.ts`, and compares it with the
 //! golden at `$HOME/.cache/cpp-tutor/goldens/<group>__<name>.json`.
 //!
+//! # Rebuilding the cache from scratch
+//!
+//! The gate needs two images, `cpp-tutor-tracer:dev` (today's pipeline:
+//! `docker build -t cpp-tutor-tracer:dev tracer/`) and
+//! `cpp-tutor-recorder:dev` (`docker build -t cpp-tutor-recorder:dev
+//! recorder/`). Then, from the repo root:
+//!
+//! 1. The extras' old-pipeline traces, one per `tracer/equivalence/*.cpp`
+//!    (stdout only; the old pipeline logs to stderr):
+//!
+//!    ```text
+//!    mkdir -p $HOME/.cache/cpp-tutor/extras
+//!    for f in tracer/equivalence/*.cpp; do
+//!      docker run --rm --net=none cpp-tutor-tracer:dev \
+//!        python /opt/tracer/run_cpp_backend.py "$(cat "$f")" cpp --jsondump \
+//!        > "$HOME/.cache/cpp-tutor/extras/$(basename "$f" .cpp).json"
+//!    done
+//!    ```
+//!
+//! 2. The goldens, exported from those and the fixtures by today's
+//!    frontend decoder (the command below, run from `frontend/`).
+//! 3. `cargo run -p cpp-tutor-cli -- gate` records every case (cached in
+//!    `$HOME/.cache/cpp-tutor/runs`) and compares.
+//!
 //! The goldens are exported by today's pipeline (from `frontend/`):
 //!
 //! ```text

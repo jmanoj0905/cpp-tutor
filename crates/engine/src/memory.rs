@@ -201,12 +201,12 @@ impl<'b> Mem<'b> {
     }
 
     /// One dirty line from the log: address, 64 data bytes, 64 V-bit bytes.
-    #[inline]
     ///
     /// Lines are 64 bytes but heap blocks are 16-byte aligned, so a line
     /// written for one block can cover a freed neighbour (emitted as zero
     /// data, zero validity). Those bytes stay unmapped: freed memory reads
     /// `Unmapped` whatever later shares its line.
+    #[inline]
     pub(crate) fn write_line(&mut self, addr: u64, data: &[u8], vbits: &[u8]) {
         self.write(addr, data, Some(vbits), 0);
         let hi = addr.saturating_add(data.len() as u64);
