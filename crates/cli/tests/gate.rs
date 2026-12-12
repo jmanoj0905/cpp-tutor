@@ -85,17 +85,69 @@ fn steps_only_ignores_memory() {
     assert_eq!(r.verdict, Verdict::Ok);
 }
 
+#[test]
+fn placeholder_cell_fields_are_compared_strictly() {
+    // `placeholders: true` exempts the children only: the container's own
+    // length/displayValue must still match, and children may not vanish.
+    let o = parse(
+        r#"{"kind":"container","length":3,"displayValue":"vector[3]","placeholders":true,
+            "children":[{"displayValue":"?","rawValue":null}]}"#,
+    )
+    .unwrap();
+    let grown = parse(
+        r#"{"kind":"container","length":4,"displayValue":"vector[4]",
+            "children":[{"displayValue":"7","rawValue":7}]}"#,
+    )
+    .unwrap();
+    assert!(
+        matches!(compare_memory(&o, &grown), MemVerdict::Diff(p) if p.contains(&".displayValue".into()) && p.contains(&".length".into()))
+    );
+    let vanished = parse(r#"{"kind":"container","length":3,"displayValue":"vector[3]"}"#).unwrap();
+    assert!(
+        matches!(compare_memory(&o, &vanished), MemVerdict::Diff(p) if p.contains(&".children".into()))
+    );
+    let filled = parse(
+        r#"{"kind":"container","length":3,"displayValue":"vector[3]",
+            "children":[{"displayValue":"7","rawValue":7}]}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        compare_memory(&o, &filled),
+        MemVerdict::Improvement(_)
+    ));
+}
+
+#[test]
+fn structural_null_is_not_a_placeholder() {
+    // `address: null` on an ordinary (summary/synthesized) cell is part of
+    // its shape, not a missing value.
+    let o = parse(r#"{"displayValue":"...","address":null,"type":null}"#).unwrap();
+    let n = parse(r#"{"displayValue":"...","address":"0x10","type":null}"#).unwrap();
+    assert!(matches!(compare_memory(&o, &n), MemVerdict::Diff(p) if p == [".address"]));
+    // Next to displayValue "?" it is a placeholder.
+    let o = parse(r#"{"displayValue":"?","address":null}"#).unwrap();
+    let n = parse(r#"{"displayValue":"5","address":"0x10"}"#).unwrap();
+    assert!(matches!(compare_memory(&o, &n), MemVerdict::Improvement(_)));
+}
+
 // ---- step classes (shapes taken from the real fixtures named) ----
 
-use cpp_tutor_cli::gate::{compare_steps, StepClass, StepCompare, StepRec};
+use cpp_tutor_cli::gate::{
+    compare_steps, compare_steps_with, RunFacts, StepClass, StepCompare, StepRec,
+};
 use StepClass::*;
 
+/// A row whose frame ids are a consistent stack (`0x{1000 - 0x30 d}_{d}`).
 fn r(line: i64, event: &str, frames: &[&str]) -> StepRec {
     StepRec {
         line,
         event: event.into(),
         func_name: frames.last().unwrap_or(&"").to_string(),
         frames: frames.iter().map(|s| s.to_string()).collect(),
+        frame_ids: (0..frames.len())
+            .map(|d| format!("0x{:X}_{d}", 0x1000 - 0x30 * d))
+            .collect(),
+        raw: None,
         stdout: String::new(),
         returns: Vec::new(),
         error: None,
@@ -103,9 +155,15 @@ fn r(line: i64, event: &str, frames: &[&str]) -> StepRec {
     }
 }
 
-/// (class, proposed) of every note, in order.
-fn classes(c: &StepCompare) -> Vec<(Option<StepClass>, Option<&'static str>)> {
-    c.notes.iter().map(|n| (n.class, n.proposed)).collect()
+/// `r` with the innermost frame id replaced.
+fn rid(line: i64, event: &str, frames: &[&str], inner: &str) -> StepRec {
+    let mut x = r(line, event, frames);
+    *x.frame_ids.last_mut().unwrap() = inner.into();
+    x
+}
+
+fn classes(c: &StepCompare) -> Vec<Option<StepClass>> {
+    c.notes.iter().map(|n| n.class).collect()
 }
 
 const M: &[&str] = &["main"];
@@ -132,26 +190,27 @@ fn s1_duplicate_caller_frame_and_missing_call() {
         r(11, "call", mt),
         r(12, "step_line", mt),
     ];
-    let c = compare_steps(&old, &new);
-    assert_eq!(classes(&c), vec![(Some(S1), None); 3]);
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![Some(S1); 3]);
 }
 
 #[test]
 fn s2_second_record_on_the_callees_first_line() {
-    // recursion/fib: `1 call` then `1 step_line` at the same depth.
+    // recursion/fib and subsets-vec: `1 call` (callee id transient) then
+    // `1 step_line` at the same depth.
     let f = &["main", "fib(int)"][..];
     let old = vec![
         r(6, "step_line", M),
-        r(1, "call", f),
+        rid(1, "call", f, "0x1000_1"),
         r(1, "step_line", f),
         r(2, "step_line", f),
     ];
     let new = vec![r(6, "step_line", M), r(1, "call", f), r(2, "step_line", f)];
-    assert_eq!(classes(&compare_steps(&old, &new)), vec![(Some(S2), None)]);
+    let c = compare_steps(&old, &new);
+    assert_eq!(classes(&c), vec![Some(S2)]);
 }
 
 #[test]
-fn s3_stale_callee_step_after_return() {
+fn s3_stale_callee_step_and_shielded_call_site_step() {
     // recursion/fib: after a return to line 4 one frame up, the old trace
     // has `4` (stale PC still in the callee) and then the caller's
     // call-site line 3, before the real `4` and the return.
@@ -174,13 +233,13 @@ fn s3_stale_callee_step_after_return() {
         r(4, "return", f2),
     ];
     let c = compare_steps(&old, &new);
-    assert_eq!(classes(&c), vec![(Some(S3), None); 2]);
+    assert_eq!(classes(&c), vec![Some(S3); 2]);
     assert_eq!(
         c.notes.iter().map(|n| n.old).collect::<Vec<_>>(),
         vec![Some(3), Some(4)]
     );
 
-    // dp/frog-jump: the stale row names the callee at the caller's depth.
+    // dp/frog-jump: the stale row names the callee at main's frame id.
     let fj = &["main", "frogJump"][..];
     let old = vec![
         r(25, "step_line", M),
@@ -196,12 +255,18 @@ fn s3_stale_callee_step_after_return() {
         r(21, "return", fj),
         r(26, "step_line", M),
     ];
-    assert_eq!(
-        classes(&compare_steps(&old, &new)),
-        vec![(Some(S3), None); 2]
-    );
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![Some(S3); 2]);
 
-    // recursion/nqueens: only the caller's call-site step survived.
+    // The stale row must carry the caller's frame ids: with another id it
+    // is not S3.
+    let mut odd = old.clone();
+    odd[3].frame_ids = vec!["0x2000_0".into()];
+    assert!(compare_steps(&odd, &new).unclassified().count() > 0);
+}
+
+#[test]
+fn s3b_partial_evidence() {
+    // recursion/nqueens: only the caller's call-site step survived (no X).
     let p = &["main", "place(int)"][..];
     let po = &["main", "place(int)", "ok(int, int)"][..];
     let pp = &["main", "place(int)", "place(int)"][..];
@@ -218,44 +283,97 @@ fn s3_stale_callee_step_after_return() {
         r(9, "return", po),
         r(10, "call", pp),
     ];
-    assert_eq!(classes(&compare_steps(&old, &new)), vec![(Some(S3), None)]);
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![Some(S3b)]);
+
+    // An X row whose callee name sits at the caller's id, with no Y.
+    let fj = &["main", "frogJump"][..];
+    let old = vec![
+        r(25, "step_line", M),
+        r(5, "call", fj),
+        r(21, "return", fj),
+        r(21, "step_line", &["frogJump"]),
+        r(26, "step_line", M),
+    ];
+    let new = vec![
+        r(25, "step_line", M),
+        r(5, "call", fj),
+        r(21, "return", fj),
+        r(26, "step_line", M),
+    ];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![Some(S3b)]);
 }
 
 #[test]
-fn s4_lines_the_old_trace_dropped() {
-    // extras/loops_returns: line 5 mid-function, and the step on main's
-    // last line before its return.
+fn s4_needs_an_old_frame_id_change() {
+    // extras/loops_returns: line 5 is missing in the old trace right after
+    // the prologue row with the transient id.
     let old = vec![
-        r(4, "step_line", M),
+        rid(4, "step_line", M, "0xBE0_0"),
         r(6, "step_line", M),
-        r(10, "step_line", M),
-        r(11, "return", M),
+        r(7, "step_line", M),
     ];
     let new = vec![
         r(4, "step_line", M),
         r(5, "step_line", M),
         r(6, "step_line", M),
+        r(7, "step_line", M),
+    ];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![Some(S4)]);
+
+    // An extra step on another line between two [main] rows with the same
+    // frame ids is not explained by the continuity filter.
+    let old = vec![
+        r(4, "step_line", M),
+        r(6, "step_line", M),
+        r(7, "step_line", M),
+    ];
+    let new = vec![
+        r(4, "step_line", M),
+        r(9, "step_line", M),
+        r(6, "step_line", M),
+        r(7, "step_line", M),
+    ];
+    let c = compare_steps(&old, &new);
+    assert_eq!(classes(&c), vec![None]);
+}
+
+#[test]
+fn s4b_last_line_step_merged_into_the_old_return() {
+    // extras/loops_returns: main's `}` step before its return.
+    let old = vec![r(10, "step_line", M), r(11, "return", M)];
+    let new = vec![
         r(10, "step_line", M),
         r(11, "step_line", M),
         r(11, "return", M),
     ];
-    assert_eq!(
-        classes(&compare_steps(&old, &new)),
-        vec![(Some(S4), None); 2]
-    );
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![Some(S4b)]);
+    // Not before a return on another line.
+    let new = vec![
+        r(10, "step_line", M),
+        r(12, "step_line", M),
+        r(11, "return", M),
+    ];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![None]);
 }
 
 #[test]
 fn s5_main_prologue_twice() {
     let old = vec![
-        r(2, "step_line", M),
+        rid(2, "step_line", M, "0xBE0_0"),
         r(2, "step_line", M),
         r(3, "step_line", M),
     ];
     let new = vec![r(2, "step_line", M), r(3, "step_line", M)];
     let c = compare_steps(&old, &new);
-    assert_eq!(classes(&c), vec![(Some(S5), None)]);
+    assert_eq!(classes(&c), vec![Some(S5)]);
     assert_eq!(c.notes[0].old, Some(0));
+    // Same ids: a real repeated row, not the prologue.
+    let old = vec![
+        r(2, "step_line", M),
+        r(2, "step_line", M),
+        r(3, "step_line", M),
+    ];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![None]);
 }
 
 #[test]
@@ -267,7 +385,7 @@ fn s6_libc_frame_names() {
         &["main", "qsort_r", "msort_with_tmp.part.0", "cmp"],
     )];
     let new = vec![r(4, "step_line", &["main", "???", "???", "cmp"])];
-    assert_eq!(classes(&compare_steps(&old, &new)), vec![(Some(S6), None)]);
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![Some(S6)]);
     // A user function never matches `???`.
     let old = vec![r(4, "step_line", &["main", "helper", "cmp"])];
     let new = vec![
@@ -275,6 +393,106 @@ fn s6_libc_frame_names() {
         r(5, "step_line", &["main", "helper"]),
     ];
     assert!(compare_steps(&old, &new).unclassified().count() > 0);
+}
+
+#[test]
+fn s7_first_call_shift() {
+    // recursion/graph-dfs: the old call lands one row late.
+    let d = &["main", "dfs(int)"][..];
+    let old = vec![
+        r(17, "step_line", M),
+        r(10, "step_line", M),
+        r(11, "call", d),
+        r(12, "step_line", d),
+    ];
+    let new = vec![
+        r(17, "step_line", M),
+        r(10, "call", d),
+        r(11, "step_line", d),
+        r(12, "step_line", d),
+    ];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![Some(S7); 4]);
+}
+
+#[test]
+fn s8_call_func_name_names_the_caller() {
+    // recursion/mutual.
+    let e = &["main", "isEven(int)"][..];
+    let mut oc = r(2, "call", e);
+    oc.func_name = "main".into();
+    let c = compare_steps(
+        &[r(11, "step_line", M), oc.clone()],
+        &[r(11, "step_line", M), r(2, "call", e)],
+    );
+    assert_eq!(classes(&c), vec![Some(S8)]);
+    // Any other func_name difference stays a DIFF.
+    oc.func_name = "other".into();
+    let c = compare_steps(
+        &[r(11, "step_line", M), oc],
+        &[r(11, "step_line", M), r(2, "call", e)],
+    );
+    assert_eq!(classes(&c), vec![None]);
+}
+
+#[test]
+fn s9_step_line_before_the_exception() {
+    // ub/invalid-read.
+    let mut exc = r(4, "exception", M);
+    exc.error = Some("ERROR: Invalid read of size 4".into());
+    let old = vec![r(3, "step_line", M), r(4, "step_line", M), exc.clone()];
+    let new = vec![r(3, "step_line", M), exc];
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![Some(S9)]);
+}
+
+#[test]
+fn s10_stale_pc_lines_and_stack_address_returns() {
+    // recursion/subsets-vec, main's tail: old 34, 27, 34, 35; the engine's
+    // raw steps between 34 and 35 never ran line 27.
+    let old = vec![
+        r(34, "step_line", M),
+        r(27, "step_line", M),
+        r(34, "step_line", M),
+        r(35, "step_line", M),
+    ];
+    let mut new = vec![r(34, "step_line", M), r(35, "step_line", M)];
+    new[0].raw = Some(1);
+    new[1].raw = Some(2);
+    let facts = RunFacts {
+        raw_lines: Some(vec![30, 34, 35]),
+    };
+    assert_eq!(
+        classes(&compare_steps_with(&old, &new, &facts)),
+        vec![Some(S10); 2]
+    );
+    // Without the run's lines the rule cannot fire.
+    assert_eq!(classes(&compare_steps(&old, &new)), vec![None; 2]);
+    // If line 27 did run there, it is not a stale line.
+    let facts = RunFacts {
+        raw_lines: Some(vec![30, 34, 27, 35]),
+    };
+    new[1].raw = Some(3);
+    assert_eq!(
+        compare_steps_with(&old, &new, &facts)
+            .unclassified()
+            .count(),
+        2
+    );
+
+    // The garbage `__return__`: low 32 bits of a stack address on both sides.
+    let s = &["main", "subsets"][..];
+    let mut o = r(23, "return", s);
+    o.frame_ids = vec!["0x1FFF000B00_0".into(), "0x1FFF000AB0_1".into()];
+    o.returns = vec![(1, "-16774328".into())]; // 0xFF000A48
+    let mut n = o.clone();
+    n.frame_ids = vec!["0x1FFF000AC0_0".into(), "0x1FFF000A40_1".into()];
+    n.returns = vec![(1, "-16774512".into())]; // 0xFF000990
+    assert_eq!(
+        classes(&compare_steps(&[o.clone()], &[n.clone()])),
+        vec![Some(S10)]
+    );
+    // A small integer difference is a real DIFF.
+    n.returns = vec![(1, "3".into())];
+    assert_eq!(classes(&compare_steps(&[o], &[n])), vec![None]);
 }
 
 #[test]
@@ -295,47 +513,6 @@ fn unexplained_rows_stay_unclassified() {
     let mut n2 = old.clone();
     n2[1].stdout = "x".into();
     assert_eq!(compare_steps(&old, &n2).unclassified().count(), 1);
-}
-
-#[test]
-fn proposed_classes_are_tagged_but_not_accepted() {
-    // ub/invalid-read (P3): the old step_line before the exception row.
-    let mut exc = r(4, "exception", M);
-    exc.error = Some("ERROR: Invalid read of size 4".into());
-    let old = vec![r(3, "step_line", M), r(4, "step_line", M), exc.clone()];
-    let new = vec![r(3, "step_line", M), exc];
-    let c = compare_steps(&old, &new);
-    assert_eq!(classes(&c), vec![(None, Some("P3"))]);
-    assert_eq!(c.unclassified().count(), 1);
-
-    // recursion/graph-dfs (P1): the call lands one row late in the old trace.
-    let d = &["main", "dfs(int)"][..];
-    let old = vec![
-        r(17, "step_line", M),
-        r(10, "step_line", M),
-        r(11, "call", d),
-        r(12, "step_line", d),
-    ];
-    let new = vec![
-        r(17, "step_line", M),
-        r(10, "call", d),
-        r(11, "step_line", d),
-        r(12, "step_line", d),
-    ];
-    assert_eq!(
-        classes(&compare_steps(&old, &new)),
-        vec![(None, Some("P1")); 4]
-    );
-
-    // recursion/mutual (P2): the old call row's func_name is the caller.
-    let e = &["main", "isEven(int)"][..];
-    let mut oc = r(2, "call", e);
-    oc.func_name = "main".into();
-    let c = compare_steps(
-        &[r(11, "step_line", M), oc],
-        &[r(11, "step_line", M), r(2, "call", e)],
-    );
-    assert_eq!(classes(&c), vec![(None, Some("P2"))]);
 }
 
 #[test]

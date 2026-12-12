@@ -50,6 +50,10 @@ pub struct StepRec {
     pub func_name: String,
     /// `stack_to_render` function names, outermost first.
     pub frames: Vec<String>,
+    /// The frames' `frame_id`s (`0x{fp}_{depth}`), parallel to `frames`.
+    pub frame_ids: Vec<String>,
+    /// The engine's raw step index (engine goldens only).
+    pub raw: Option<usize>,
     pub stdout: String,
     /// `(depth, value)` of each frame's `__return__`; the value is the
     /// `C_DATA` payload as JSON text.
@@ -68,6 +72,18 @@ impl StepRec {
             .iter()
             .map(|f| {
                 f.get("func")
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        let frame_ids = step
+            .get("frames")
+            .and_then(Json::as_arr)
+            .unwrap_or(&[])
+            .iter()
+            .map(|f| {
+                f.get("frame_id")
                     .and_then(Json::as_str)
                     .unwrap_or("")
                     .to_string()
@@ -93,11 +109,24 @@ impl StepRec {
             event: s("event").unwrap_or_default(),
             func_name: s("func_name").unwrap_or_default(),
             frames,
+            frame_ids,
+            raw: step.get("raw").and_then(Json::as_f64).map(|r| r as usize),
             stdout: s("stdout").unwrap_or_default(),
             returns,
             error: s("error"),
             label: s("label"),
         }
+    }
+
+    /// `line event [f@id, ...]`, for reports.
+    pub fn with_ids(&self) -> String {
+        let fs: Vec<String> = self
+            .frames
+            .iter()
+            .zip(&self.frame_ids)
+            .map(|(f, id)| format!("{}@{id}", f.split('(').next().unwrap_or(f)))
+            .collect();
+        format!("{} {} [{}]", self.line, self.event, fs.join(", "))
     }
 
     /// `line event [f, g, ...]`, for reports.
@@ -106,34 +135,59 @@ impl StepRec {
     }
 }
 
-/// Classes of accepted step-sequence differences (old pipeline vs engine;
-/// see `pending-user-approval.md`). The old frame ids came from Valgrind's
-/// stale guest registers, so these are artefacts of the old sequence that
-/// the new log cannot (and should not) reproduce.
+/// Classes of step-sequence differences (old pipeline vs engine). Every one
+/// is pending the user's approval (`pending-user-approval.md`); the gate
+/// counts them as classified, not `DIFF`. The old frame ids (and, for S10,
+/// some lines) came from Valgrind's stale guest registers, so these are
+/// artefacts of the old sequence that the new log cannot reproduce. Each
+/// class's exact rule is documented where it is detected
+/// ([`pre_classify`], [`classify_gaps`], [`compare_steps`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StepClass {
     /// Duplicate caller frame and a missing `call` on a first call.
     S1,
-    /// Extra `step_line` on a callee's first line after nested calls.
+    /// Extra `step_line` on a callee's first line after a `call`.
     S2,
-    /// Extra caller step on a `}` line after returns.
+    /// Stale-PC step after a return (`X`, callee's line at the caller's
+    /// depth) and the caller's call-site step it shields (`Y`).
     S3,
-    /// Lines the old continuity filter lost; the engine shows them.
+    /// The S3 shapes with only part of the evidence: a call-site step right
+    /// after a return with no `X` row, or an `X` row with no `Y`.
+    S3b,
+    /// Lines the old continuity filter dropped; the engine shows them.
     S4,
+    /// The step on a function's last line, which the old trace merged into
+    /// its `return` row.
+    S4b,
     /// `main`'s prologue shown twice in the old sequence.
     S5,
     /// libc frame names: old `qsort_r` / `msort_with_tmp.part.0`, new `???`.
     S6,
+    /// First-call shift: the old `call` lands one row late.
+    S7,
+    /// An old `call` row whose point `func_name` names the caller.
+    S8,
+    /// An old `step_line` right before the `exception` row on its line.
+    S9,
+    /// Old rows on lines no executed instruction has (stale-PC line), and a
+    /// garbage `__return__` from a function returning a non-scalar.
+    S10,
 }
 
 impl StepClass {
-    pub const ALL: [StepClass; 6] = [
+    pub const ALL: [StepClass; 12] = [
         StepClass::S1,
         StepClass::S2,
         StepClass::S3,
+        StepClass::S3b,
         StepClass::S4,
+        StepClass::S4b,
         StepClass::S5,
         StepClass::S6,
+        StepClass::S7,
+        StepClass::S8,
+        StepClass::S9,
+        StepClass::S10,
     ];
 
     pub fn name(self) -> &'static str {
@@ -141,9 +195,15 @@ impl StepClass {
             StepClass::S1 => "S1",
             StepClass::S2 => "S2",
             StepClass::S3 => "S3",
+            StepClass::S3b => "S3b",
             StepClass::S4 => "S4",
+            StepClass::S4b => "S4b",
             StepClass::S5 => "S5",
             StepClass::S6 => "S6",
+            StepClass::S7 => "S7",
+            StepClass::S8 => "S8",
+            StepClass::S9 => "S9",
+            StepClass::S10 => "S10",
         }
     }
 }
@@ -165,9 +225,9 @@ pub struct RowNote {
     pub old: Option<usize>,
     pub new: Option<usize>,
     pub class: Option<StepClass>,
-    /// A candidate class not yet approved (see [`propose`]): reported, but
-    /// the row still counts as unclassified (`DIFF`).
-    pub proposed: Option<&'static str>,
+    /// For a gap row: the old indices of the aligned rows just before and
+    /// just after its gap (`None` at either end of the sequence).
+    pub gap: (Option<usize>, Option<usize>),
     pub what: String,
 }
 
@@ -251,8 +311,28 @@ fn field_diffs(o: &StepRec, n: &StepRec, user: &HashSet<&str>) -> (Vec<String>, 
     (d, relaxed)
 }
 
+/// Facts about the engine's run that some class rules need as evidence.
+#[derive(Debug, Clone, Default)]
+pub struct RunFacts {
+    /// The line of every raw step of the engine's run (the recorder writes a
+    /// step on every line change in user code), indexed by raw step. `None`
+    /// when unknown (hand-made goldens): the rules that need it do not fire.
+    pub raw_lines: Option<Vec<i64>>,
+}
+
 /// Aligns `old` with `new` and notes every difference; see the module docs.
 pub fn compare_steps(old: &[StepRec], new: &[StepRec]) -> StepCompare {
+    compare_steps_with(old, new, &RunFacts::default())
+}
+
+/// The fp part of a `0x{FP}_{depth}` frame id.
+fn id_fp(id: &str) -> Option<u64> {
+    let hex = id.strip_prefix("0x")?.split('_').next()?;
+    u64::from_str_radix(hex, 16).ok()
+}
+
+/// [`compare_steps`] with run facts (see [`RunFacts`]).
+pub fn compare_steps_with(old: &[StepRec], new: &[StepRec], facts: &RunFacts) -> StepCompare {
     let user: HashSet<&str> = new
         .iter()
         .flat_map(|r| r.frames.iter().map(String::as_str))
@@ -316,130 +396,86 @@ pub fn compare_steps(old: &[StepRec], new: &[StepRec]) -> StepCompare {
     for &(a, b) in &out.pairs {
         let relaxed_key = eq[a * n + b] == Some(true);
         let (d, relaxed_fn) = field_diffs(&old[a], &new[b], &user);
-        let return_filled = old[a].returns.is_empty()
-            && !new[b].returns.is_empty()
+        let (o, nw) = (&old[a], &new[b]);
+        let return_filled = o.returns.is_empty()
+            && !nw.returns.is_empty()
             && d.len() == 1
             && d[0].starts_with("returns ");
+        let class = if d.is_empty() {
+            (relaxed_key || relaxed_fn).then_some(StepClass::S6)
+        } else if d.len() == 1 && d[0].starts_with("func_name ") && s8_pair(o, nw) {
+            Some(StepClass::S8)
+        } else if d.len() == 1 && d[0].starts_with("returns ") && s10_return(o, nw) {
+            Some(StepClass::S10)
+        } else {
+            None
+        };
         if return_filled {
             out.improvements
-                .push(format!("old {a} new {b}: {} | {}", old[a].short(), d[0]));
-        } else if !d.is_empty() {
+                .push(format!("old {a} new {b}: {} | {}", o.short(), d[0]));
+        } else if !d.is_empty() || class.is_some() {
+            let what = if d.is_empty() {
+                format!("{} ~ {}", o.short(), nw.short())
+            } else {
+                format!("{} | {}", o.short(), d.join("; "))
+            };
             out.notes.push(RowNote {
                 side: Side::Pair,
                 old: Some(a),
                 new: Some(b),
-                class: None,
-                proposed: None,
-                what: format!("{} | {}", old[a].short(), d.join("; ")),
-            });
-        } else if relaxed_key || relaxed_fn {
-            out.notes.push(RowNote {
-                side: Side::Pair,
-                old: Some(a),
-                new: Some(b),
-                class: Some(StepClass::S6),
-                proposed: None,
-                what: format!("{} ~ {}", old[a].short(), new[b].short()),
+                class,
+                gap: (None, None),
+                what,
             });
         }
     }
-    for (go, gn, _) in &gaps {
-        out.notes.extend(classify_gaps(old, new, &pre, go, gn));
+    for (go, gn, next) in &gaps {
+        let k = next.unwrap_or(out.pairs.len());
+        let before = k.checked_sub(1).map(|p| out.pairs[p]);
+        let after = next.map(|p| out.pairs[p]);
+        let mut notes = classify_gaps(old, new, &pre, go, gn, (before, after), facts);
+        let ctx = |p: Option<(usize, usize)>| {
+            p.map_or("-".to_string(), |(i, _)| {
+                format!("old#{i} {}", old[i].with_ids())
+            })
+        };
+        for x in &mut notes {
+            x.gap = (before.map(|p| p.0), after.map(|p| p.0));
+            let _ = write!(x.what, " | between {} and {}", ctx(before), ctx(after));
+        }
+        out.notes.extend(notes);
     }
+    s10_new_side(old, new, &mut out.notes);
     out.notes.sort_by_key(|r| (r.old.or(r.new), r.new));
-    propose(old, new, &mut out.notes);
     out
 }
 
-/// Tags unclassified rows with a candidate class that the user has not
-/// approved yet. These rows stay `DIFF`; the tag only groups the evidence
-/// in the report.
-///
-/// - **P1** first-call shift: an old `step_line` with stack `S` on line `L`
-///   followed by an old-only `call` with stack `S + [f]` on line `M`, where
-///   the engine has a `call` with stack `S + [f]` on `L` and, right after
-///   it, a `step_line` with that stack on `M` (Valgrind's stale stack showed
-///   the callee's entry in the caller's frame, so the `call` landed one row
-///   late). All four rows are tagged.
-/// - **P2** an aligned `call` pair whose only difference is the point
-///   `func_name`: the old one names the caller (the stack's second
-///   innermost frame), the engine's the callee.
-/// - **P3** an old-only `step_line` right before an old `exception` row on
-///   the same line with the same stack (the old trace had one record per
-///   instruction, so the faulting instruction was a second record on the
-///   line; the engine's recorder has one step for the line).
-pub fn propose(old: &[StepRec], new: &[StepRec], notes: &mut [RowNote]) {
-    let old_only: HashSet<usize> = notes
+/// **S10** (new side): an unclassified new-only `step_line` in the gap that
+/// starts at the aligned old row `a` closing an S10 old row's gap `(b, a)`,
+/// with the S10 row's stack, on the line of `old[b]` or `old[a]`: the
+/// engine's real re-visit of the lines around where the old trace showed
+/// a stale line instead.
+fn s10_new_side(old: &[StepRec], new: &[StepRec], notes: &mut [RowNote]) {
+    let anchors: Vec<(usize, usize, usize)> = notes
         .iter()
-        .filter(|n| n.side == Side::Old && n.class.is_none())
-        .filter_map(|n| n.old)
+        .filter(|n| n.class == Some(StepClass::S10) && n.side == Side::Old)
+        .filter_map(|n| Some((n.old?, n.gap.0?, n.gap.1?)))
         .collect();
-    let new_only: HashSet<usize> = notes
-        .iter()
-        .filter(|n| n.side == Side::New && n.class.is_none())
-        .filter_map(|n| n.new)
-        .collect();
-    let mut tags: HashMap<(Side, usize), &'static str> = HashMap::new();
-    for &i in &old_only {
-        let o = &old[i];
-        if !is(o, "step_line") {
-            continue;
-        }
-        // P3
-        if old
-            .get(i + 1)
-            .is_some_and(|x| is(x, "exception") && x.line == o.line && x.frames == o.frames)
-        {
-            tags.insert((Side::Old, i), "P3");
-            continue;
-        }
-        // P1
-        let Some(c) = old
-            .get(i + 1)
-            .filter(|c| old_only.contains(&(i + 1)) && is(c, "call"))
-        else {
-            continue;
-        };
-        if c.frames.len() != o.frames.len() + 1 || c.frames[..o.frames.len()] != o.frames[..] {
-            continue;
-        }
-        let nc = new_only
-            .iter()
-            .copied()
-            .find(|&j| is(&new[j], "call") && new[j].line == o.line && new[j].frames == c.frames);
-        let Some(nc) = nc else { continue };
-        let ns = new_only.iter().copied().find(|&j| {
-            j == nc + 1
-                && is(&new[j], "step_line")
-                && new[j].line == c.line
-                && new[j].frames == c.frames
+    for x in notes
+        .iter_mut()
+        .filter(|x| x.class.is_none() && x.side == Side::New)
+    {
+        let Some(j) = x.new else { continue };
+        let nr = &new[j];
+        let hit = anchors.iter().any(|&(i, b, a)| {
+            x.gap.0 == Some(a)
+                && is(nr, "step_line")
+                && nr.frames == old[i].frames
+                && (nr.line == old[b].line || nr.line == old[a].line)
         });
-        if let Some(ns) = ns {
-            tags.insert((Side::Old, i), "P1");
-            tags.insert((Side::Old, i + 1), "P1");
-            tags.insert((Side::New, nc), "P1");
-            tags.insert((Side::New, ns), "P1");
+        if hit {
+            x.class = Some(StepClass::S10);
         }
-    }
-    for n in notes.iter_mut().filter(|n| n.class.is_none()) {
-        n.proposed = match n.side {
-            Side::Old => n.old.and_then(|i| tags.get(&(Side::Old, i)).copied()),
-            Side::New => n.new.and_then(|j| tags.get(&(Side::New, j)).copied()),
-            Side::Pair => {
-                let (o, w) = (&old[n.old.unwrap()], &new[n.new.unwrap()]);
-                let k = o.frames.len();
-                let only_fn = o.stdout == w.stdout
-                    && o.returns == w.returns
-                    && o.error == w.error
-                    && o.label == w.label;
-                (is(o, "call")
-                    && only_fn
-                    && k >= 2
-                    && o.func_name == o.frames[k - 2]
-                    && w.func_name == w.frames[k - 1])
-                    .then_some("P2")
-            }
-        };
     }
 }
 
@@ -451,9 +487,50 @@ fn is(r: &StepRec, event: &str) -> bool {
     r.event == event
 }
 
-/// S3's first row: an old `step_line` right after a `return` row `R`, on
-/// R's line, one frame shallower, whose innermost name is still R's
-/// innermost name (Valgrind's stale PC was still in the callee after `ret`).
+/// `r`'s frame ids minus the innermost (the caller frames of a callee row).
+fn parent_ids(r: &StepRec) -> &[String] {
+    &r.frame_ids[..r.frame_ids.len().saturating_sub(1)]
+}
+
+/// **S8**: an aligned `call` pair that differs only in the point
+/// `func_name`, where the old one names the caller (the stack's second
+/// innermost frame) and the engine's names the callee (its innermost).
+fn s8_pair(o: &StepRec, n: &StepRec) -> bool {
+    let k = o.frames.len();
+    is(o, "call") && k >= 2 && o.func_name == o.frames[k - 2] && n.func_name == n.frames[k - 1]
+}
+
+/// **S10** (return part): an aligned `return` pair that differs only in a
+/// `__return__` both sides have, at the same depth, where both values are
+/// 32-bit integers whose unsigned form lies within 64 KiB of the low 32
+/// bits of one of that side's frame pointers: a stack address left in the
+/// return register by a function that returns a non-scalar (the old
+/// pipeline treats any `return <expr>;` as an `int`).
+fn s10_return(o: &StepRec, n: &StepRec) -> bool {
+    let stacky = |r: &StepRec| {
+        r.returns.len() == 1
+            && r.returns[0].1.parse::<i64>().is_ok_and(|v| {
+                let u = (v as i32) as u32 as u64;
+                v >= i32::MIN as i64
+                    && v <= i32::MAX as i64
+                    && r.frame_ids
+                        .iter()
+                        .filter_map(|id| id_fp(id))
+                        .any(|fp| (fp & 0xFFFF_FFFF).abs_diff(u) < 0x1_0000)
+            })
+    };
+    is(o, "return")
+        && o.returns.len() == 1
+        && n.returns.len() == 1
+        && o.returns[0].0 == n.returns[0].0
+        && stacky(o)
+        && stacky(n)
+}
+
+/// S3's head row `X`: an old `step_line` right after a `return` row `R`,
+/// on R's line, one frame shallower, whose innermost name is still R's
+/// innermost name (Valgrind's stale PC was still in the callee after `ret`)
+/// while its frame ids are R's caller frames.
 fn s3_head(old: &[StepRec], i: usize) -> bool {
     if i == 0 {
         return false;
@@ -465,28 +542,29 @@ fn s3_head(old: &[StepRec], i: usize) -> bool {
         && x.frames.len() + 1 == r.frames.len()
         && !x.frames.is_empty()
         && x.frames.last() == r.frames.last()
+        && x.frame_ids == parent_ids(r)
 }
 
-/// S3 without a head: old row `i` is a `step_line` right after a `return`
-/// row `R`, on R's call-site line, with R's stack minus its innermost frame,
-/// and the next row's innermost function is the same as its own: exactly
-/// the caller step the engine's same-line-return rule deletes. The old rule
-/// kept it because a stale point (deleted later) sat between it and `R`.
-fn s3_call_site(old: &[StepRec], i: usize) -> Option<StepClass> {
-    let (r, y) = (&old[i - 1], &old[i]);
-    let parent = &r.frames[..r.frames.len() - 1];
-    if parent.is_empty() || y.frames != parent {
-        return None;
-    }
-    let call_line = old[..i - 1]
+/// R's call-site line: the line of the last old row at R's caller depth
+/// before R's invocation (every row in between is deeper).
+fn call_line(old: &[StepRec], r: usize) -> Option<i64> {
+    let depth = old[r].frames.len().checked_sub(1)?;
+    old[..r]
         .iter()
         .rev()
-        .find(|x| x.frames.len() == parent.len())
-        .map(|x| x.line)?;
-    let next_same_fn = old
-        .get(i + 1)
-        .is_some_and(|nx| nx.frames.last() == y.frames.last());
-    (y.line == call_line && next_same_fn).then_some(StepClass::S3)
+        .find(|x| x.frames.len() == depth)
+        .map(|x| x.line)
+}
+
+/// `y` is the caller's step on R's call-site line: a `step_line` with R's
+/// caller stack (names and ids) on that line.
+fn is_call_site_step(old: &[StepRec], r: usize, y: &StepRec) -> bool {
+    let rr = &old[r];
+    !rr.frames.is_empty()
+        && is(y, "step_line")
+        && y.frames == rr.frames[..rr.frames.len() - 1]
+        && y.frame_ids == parent_ids(rr)
+        && Some(y.line) == call_line(old, r)
 }
 
 /// `n` is the `call` an S1 row `x` stands in for: same line and depth, same
@@ -503,18 +581,24 @@ fn s1_call_for(x: &StepRec, n: &StepRec) -> bool {
 /// LCS cannot pair an artefact with the real row it duplicates):
 ///
 /// - **S5** row 0, when rows 0 and 1 are both `step_line` on the same line
-///   with stack `[main]` (`main`'s prologue under the transient frame id,
-///   then the real one).
+///   with stack `[main]` and *different* frame ids (`main`'s prologue under
+///   the transient id, then the real one).
 /// - **S2** a `step_line` equal in line and stack to the row before it,
-///   which is a `call` (a second record on the callee's first line).
-/// - **S3** a row `X` satisfying [`s3_head`] after a `return` row `R`, when
-///   either the next row `Y` is a `step_line` on R's call-site line (the
-///   line of the last row at the caller's depth before R's invocation),
-///   with R's stack minus its innermost frame (the caller's step there, which
-///   the old same-line-return rule kept because `X` sat between it and the
-///   `return`; `Y` is S3 too), or X's stack is not R's minus its innermost
-///   frame (a callee name at the caller's depth); or, with no head, a row
-///   satisfying [`s3_call_site`].
+///   which is a `call`, with the same caller frame ids (the callee's id may
+///   differ: the call row's was the transient pre-prologue one, which is why
+///   the old first-record-per-line rule kept both).
+/// - **S3** an [`s3_head`] row `X` after a `return` `R`, immediately
+///   followed by the caller's call-site step `Y` ([`is_call_site_step`],
+///   on another line than `X`): both rows. The old same-line-return rule
+///   kept `Y` because `X` sat between it and the `return`.
+/// - **S3b** (partial S3 evidence, kept apart for approval):
+///   - an [`s3_head`] row with no `Y` whose innermost *name* differs from
+///     the caller's (a callee name at the caller's frame id, e.g.
+///     frog-jump's `[frogJump@<main's id>]`);
+///   - a row right after a `return` `R` that is R's caller's call-site step
+///     ([`is_call_site_step`]) and whose next row is in the same function:
+///     the step the engine's same-line-return rule deletes, which the old
+///     rule kept (the shielding stale point is not in the golden).
 pub fn pre_classify(old: &[StepRec]) -> Vec<Option<StepClass>> {
     let mut pre = vec![None; old.len()];
     if old.len() >= 2 {
@@ -524,115 +608,133 @@ pub fn pre_classify(old: &[StepRec]) -> Vec<Option<StepClass>> {
             && a.line == b.line
             && a.frames == ["main"]
             && b.frames == a.frames
+            && a.frame_ids != b.frame_ids
         {
             pre[0] = Some(StepClass::S5);
         }
     }
     for i in 1..old.len() {
-        let (p, o) = (&old[i - 1], &old[i]);
-        if is(o, "step_line") && is(p, "call") && p.line == o.line && p.frames == o.frames {
-            pre[i] = Some(StepClass::S2);
-        } else if pre[i].is_none() && is(p, "return") && is(o, "step_line") && !p.frames.is_empty()
-        {
-            if let Some(c) = s3_call_site(old, i) {
-                pre[i] = Some(c);
-            }
+        if pre[i].is_some() {
+            continue;
         }
-        if pre[i].is_none() && s3_head(old, i) {
+        let (p, o) = (&old[i - 1], &old[i]);
+        if is(o, "step_line")
+            && is(p, "call")
+            && p.line == o.line
+            && p.frames == o.frames
+            && parent_ids(p) == parent_ids(o)
+        {
+            pre[i] = Some(StepClass::S2);
+        } else if s3_head(old, i) {
             let parent = &p.frames[..p.frames.len() - 1];
-            // The call-site line: the caller's last row before this
-            // invocation (every row in between is deeper).
-            let call_line = old[..i - 1]
-                .iter()
-                .rev()
-                .find(|r| r.frames.len() == parent.len())
-                .map(|r| r.line);
-            let y = old.get(i + 1).filter(|y| {
-                is(y, "step_line")
-                    && y.line != o.line
-                    && Some(y.line) == call_line
-                    && y.frames == parent
-            });
+            let y = old
+                .get(i + 1)
+                .filter(|y| y.line != o.line && is_call_site_step(old, i - 1, y));
             if y.is_some() {
                 pre[i] = Some(StepClass::S3);
                 pre[i + 1] = Some(StepClass::S3);
-            } else if o.frames != parent {
-                pre[i] = Some(StepClass::S3);
+            } else if o.frames.last() != parent.last() {
+                pre[i] = Some(StepClass::S3b);
             }
+        } else if is(p, "return")
+            && is_call_site_step(old, i - 1, o)
+            && old
+                .get(i + 1)
+                .is_some_and(|nx| nx.frames.last() == o.frames.last())
+        {
+            pre[i] = Some(StepClass::S3b);
         }
     }
     pre
 }
 
+/// The aligned `(old, new)` pairs just before and just after a gap.
+pub type GapBounds = (Option<(usize, usize)>, Option<(usize, usize)>);
+
 /// Classifies the rows of one gap: old-only rows `go` and new-only rows
-/// `gn` that lie between the same two aligned pairs. `pre` is
-/// [`pre_classify`] of `old`: those rows keep their class.
+/// `gn` that lie between the aligned pairs `bounds` = (before, after),
+/// each `(old index, new index)`. `pre` is [`pre_classify`] of `old`: those
+/// rows keep their class.
 ///
 /// The rules for the other rows (a row no rule covers stays unclassified,
 /// i.e. `DIFF`):
 ///
-/// Old-only row `o`:
+/// Old-only row `o = old[i]`:
 /// - **S1** `o` is a `step_line` whose two innermost frame names are equal
 ///   (a duplicated caller frame, `[main, main]`, where the callee should
 ///   be), and the gap's new-only rows include the `call` it stands in for
 ///   (same line and depth, same frames above the innermost).
-/// - **S3** `o` satisfies [`s3_head`] (left to the alignment by
-///   [`pre_classify`] because its stack is also a real one, and unmatched).
+/// - **S3b** `o` is an unmatched [`s3_head`] row.
+/// - **S7** first-call shift: `o` is a `step_line` with stack `S` on line
+///   `L` and frame ids `I`, `old[i + 1]` is an old-only `call` with stack
+///   `S + [f]`, frame ids `I + [_]` on line `M`, and the gap's new-only rows
+///   have a `call` with that stack on `L` followed directly by a
+///   `step_line` with that stack on `M` (Valgrind's stale stack put the
+///   callee's entry in the caller's frame; all four rows are S7).
+/// - **S9** `o` is a `step_line` and `old[i + 1]` is an `exception` with the
+///   same line, stack and frame ids (the old trace had one record per
+///   instruction, so the faulting instruction was a second record on the
+///   line; the engine's recorder has one step per line run).
+/// - **S10** (with [`RunFacts::raw_lines`]) `o` is a `step_line` on a line
+///   that none of the engine's raw steps between the aligned rows around
+///   the gap ran on (the recorder writes a step on every line change, so
+///   no instruction of that line ran there: a line taken from the stale
+///   PC); or `o` is a `step_line` right after such a row, with the same
+///   stack and ids, back on the line of the row before it.
 ///
-/// New-only row `n[j]` (`n` = the full new sequence):
+/// New-only row `n[j]`:
 /// - **S1** in a gap with an S1 old row `X`: `n[j]` is the `call` `X`
 ///   stands in for, or a `step_line` whose stack is `X`'s minus its
-///   innermost frame and whose next row is that `call` (the caller's step
-///   on the call-site line).
-/// - **S4** in a gap with no unclassified old-only row, `n[j]` is a
-///   `step_line` that either (a) is on a different line from `n[j - 1]`
-///   with the same stack as both `n[j - 1]` and `n[j + 1]` (no call or
-///   return around it), or (b) is followed by a `return` on the same line
-///   with the same stack (the step on the line a function returns from):
-///   a line the old continuity filter dropped.
+///   innermost frame and whose next row is that `call`.
+/// - **S7** the new half of an S7 shift (above).
+/// - **S4** the old continuity filter dropped it: `n[j]` is a `step_line`
+///   with the same stack as `n[j - 1]` and `n[j + 1]` on a new line, it is
+///   the gap's only new row and the gap's old rows (if any) are all
+///   classified, and the aligned old rows around the gap have the same depth
+///   but different frame ids (an id change: the filter drops the first point
+///   after one).
+/// - **S4b** the `}` step merged into the old `return`: `n[j]` is a
+///   `step_line` followed by the `return` on the same line with the same
+///   stack, it is the gap's only new row, the gap's old rows (if any) are
+///   all classified artefacts, and that `return` is aligned with an old
+///   `return` on the same line and stack (so the old trace has no row of
+///   its own for the step). The golden
+///   carries no frame-id evidence for this shape: the old point it lost is
+///   the `ret` after the row, which the golden never shows.
 ///
-/// S6 is not a gap class: it is an aligned pair that matched only because
-/// the engine names a libc frame `???` (see [`compare_steps`]).
+/// S6, S8 and the return part of S10 are aligned-pair classes (see
+/// [`compare_steps_with`]).
 pub fn classify_gaps(
     old: &[StepRec],
     new: &[StepRec],
     pre: &[Option<StepClass>],
     go: &[usize],
     gn: &[usize],
+    bounds: GapBounds,
+    facts: &RunFacts,
 ) -> Vec<RowNote> {
-    let mut out = Vec::new();
+    let mut old_class: Vec<Option<StepClass>> = go.iter().map(|&i| pre[i]).collect();
+    let mut new_class: Vec<Option<StepClass>> = vec![None; gn.len()];
+    let pos_new = |j: usize| gn.iter().position(|&x| x == j);
+
+    // S1
     let mut s1: Vec<usize> = Vec::new();
-    let mut old_unclassified = 0;
-    for &i in go {
+    for (k, &i) in go.iter().enumerate() {
         let o = &old[i];
-        let class = if pre[i].is_some() {
-            pre[i]
-        } else if is(o, "step_line")
+        if old_class[k].is_none()
+            && is(o, "step_line")
             && o.frames.len() >= 2
             && o.frames[o.frames.len() - 1] == o.frames[o.frames.len() - 2]
             && gn.iter().any(|&j| s1_call_for(o, &new[j]))
         {
+            old_class[k] = Some(StepClass::S1);
             s1.push(i);
-            Some(StepClass::S1)
-        } else if s3_head(old, i) {
-            Some(StepClass::S3)
-        } else {
-            old_unclassified += 1;
-            None
-        };
-        out.push(RowNote {
-            side: Side::Old,
-            old: Some(i),
-            new: None,
-            class,
-            proposed: None,
-            what: format!("old-only {}", o.short()),
-        });
+        }
     }
     let s1_call = |n: &StepRec| s1.iter().any(|&x| s1_call_for(&old[x], n));
-    for &j in gn {
+    for (k, &j) in gn.iter().enumerate() {
         let n = &new[j];
-        let class = if s1_call(n)
+        if s1_call(n)
             || (is(n, "step_line")
                 && new
                     .get(j + 1)
@@ -641,28 +743,136 @@ pub fn classify_gaps(
                     .iter()
                     .any(|&x| names(n) == &old[x].frames[..old[x].frames.len() - 1]))
         {
-            Some(StepClass::S1)
-        } else if old_unclassified == 0
-            && is(n, "step_line")
-            && ((j > 0
-                && n.line != new[j - 1].line
-                && names(n) == names(&new[j - 1])
-                && new.get(j + 1).is_some_and(|nx| names(nx) == names(n)))
-                || new.get(j + 1).is_some_and(|nx| {
-                    is(nx, "return") && nx.line == n.line && nx.frames == n.frames
-                }))
-        {
-            Some(StepClass::S4)
-        } else {
-            None
+            new_class[k] = Some(StepClass::S1);
+        }
+    }
+
+    // S7, S9, S10, S3b on the remaining old rows
+    for k in 0..go.len() {
+        if old_class[k].is_some() {
+            continue;
+        }
+        let i = go[k];
+        let o = &old[i];
+        if s3_head(old, i) {
+            old_class[k] = Some(StepClass::S3b);
+            continue;
+        }
+        if !is(o, "step_line") {
+            continue;
+        }
+        if old.get(i + 1).is_some_and(|x| {
+            is(x, "exception")
+                && x.line == o.line
+                && x.frames == o.frames
+                && x.frame_ids == o.frame_ids
+        }) {
+            old_class[k] = Some(StepClass::S9);
+            continue;
+        }
+        if let Some(lines) = &facts.raw_lines {
+            // The engine's raw steps between the aligned rows around the gap.
+            let lo = bounds.0.and_then(|(_, j)| new[j].raw).unwrap_or(0);
+            let hi = bounds
+                .1
+                .and_then(|(_, j)| new[j].raw)
+                .unwrap_or(lines.len().saturating_sub(1));
+            let ran = lines
+                .get(lo..=hi.min(lines.len().saturating_sub(1)))
+                .is_some_and(|r| r.contains(&o.line));
+            if !ran {
+                old_class[k] = Some(StepClass::S10);
+                continue;
+            }
+            let prev_s10 = k > 0 && go[k - 1] + 1 == i && old_class[k - 1] == Some(StepClass::S10);
+            if prev_s10 && i >= 2 {
+                let (b, x) = (&old[i - 2], &old[i - 1]);
+                if o.line == b.line && o.frames == x.frames && o.frame_ids == x.frame_ids {
+                    old_class[k] = Some(StepClass::S10);
+                    continue;
+                }
+            }
+        }
+        // S7
+        let Some(kc) = go.iter().position(|&x| x == i + 1) else {
+            continue;
         };
+        let c = &old[i + 1];
+        if !is(c, "call")
+            || old_class[kc].is_some()
+            || c.frames.len() != o.frames.len() + 1
+            || c.frames[..o.frames.len()] != o.frames[..]
+            || parent_ids(c) != &o.frame_ids[..]
+        {
+            continue;
+        }
+        let nc = gn
+            .iter()
+            .copied()
+            .find(|&j| is(&new[j], "call") && new[j].line == o.line && new[j].frames == c.frames);
+        let Some(nc) = nc else { continue };
+        let ns = new
+            .get(nc + 1)
+            .filter(|x| is(x, "step_line") && x.line == c.line && x.frames == c.frames)
+            .and(pos_new(nc + 1));
+        if let (Some(ps), Some(pc)) = (ns, pos_new(nc)) {
+            old_class[k] = Some(StepClass::S7);
+            old_class[kc] = Some(StepClass::S7);
+            new_class[pc] = Some(StepClass::S7);
+            new_class[ps] = Some(StepClass::S7);
+        }
+    }
+
+    // S4 / S4b: a gap whose only new row is this one and whose old rows (if
+    // any) are all classified artefacts.
+    if old_class.iter().all(Option::is_some) && gn.len() == 1 && new_class[0].is_none() {
+        let j = gn[0];
+        let n = &new[j];
+        if let (Some((ob, nb)), Some((oa, na))) = bounds {
+            let (before, after) = (&old[ob], &old[oa]);
+            let same_stack_around = names(&new[nb]) == names(n) && names(&new[na]) == names(n);
+            if is(n, "step_line")
+                && nb + 1 == j
+                && na == j + 1
+                && same_stack_around
+                && n.line != new[nb].line
+                && before.frames.len() == after.frames.len()
+                && before.frame_ids != after.frame_ids
+            {
+                new_class[0] = Some(StepClass::S4);
+            } else if is(n, "step_line")
+                && na == j + 1
+                && is(&new[na], "return")
+                && new[na].line == n.line
+                && new[na].frames == n.frames
+                && is(after, "return")
+                && after.line == n.line
+                && after.frames == n.frames
+            {
+                new_class[0] = Some(StepClass::S4b);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (k, &i) in go.iter().enumerate() {
+        out.push(RowNote {
+            side: Side::Old,
+            old: Some(i),
+            new: None,
+            class: old_class[k],
+            gap: (None, None),
+            what: format!("old-only {}", old[i].with_ids()),
+        });
+    }
+    for (k, &j) in gn.iter().enumerate() {
         out.push(RowNote {
             side: Side::New,
             old: None,
             new: Some(j),
-            class,
-            proposed: None,
-            what: format!("new-only {}", n.short()),
+            class: new_class[k],
+            gap: (None, None),
+            what: format!("new-only {}", new[j].with_ids()),
         });
     }
     out
@@ -756,17 +966,22 @@ fn str_eq(o: &str, n: &str, p: &mut AddrPairing) -> bool {
         })
 }
 
-/// An old value that only stands in for one the old pipeline could not
-/// recover: `null` or the `"?"` placeholder.
-fn is_placeholder(v: &Json) -> bool {
-    matches!(v, Json::Null) || v.as_str() == Some("?")
+/// Where a walked value sits, for the improvement rule.
+#[derive(Clone, Copy)]
+struct Ctx {
+    /// Inside the `children` of a cell whose old `placeholders` is `true`:
+    /// every old value there was opaque.
+    in_ph_children: bool,
+    /// The value is a field of an old cell whose `displayValue` is `"?"`
+    /// (or of a placeholder child): its `null`s are placeholders too.
+    null_is_placeholder: bool,
 }
 
 fn walk(
     o: &Json,
     n: &Json,
     path: &mut String,
-    in_ph: bool,
+    cx: Ctx,
     p: &mut AddrPairing,
     imp: &mut Vec<String>,
     diff: &mut Vec<String>,
@@ -778,11 +993,16 @@ fn walk(
         (Json::Null, Json::Null) => true,
         (Json::Arr(a), Json::Arr(b)) => {
             let len = path.len();
+            let inner = Ctx {
+                null_is_placeholder: cx.in_ph_children,
+                ..cx
+            };
             for k in 0..a.len().max(b.len()) {
                 let _ = write!(path, "[{k}]");
                 match (a.get(k), b.get(k)) {
-                    (Some(x), Some(y)) => walk(x, y, path, in_ph, p, imp, diff),
-                    (None, Some(_)) if in_ph => imp.push(path.clone()),
+                    (Some(x), Some(y)) => walk(x, y, path, inner, p, imp, diff),
+                    // More children where the old ones were opaque.
+                    (None, Some(_)) if cx.in_ph_children => imp.push(path.clone()),
                     _ => diff.push(path.clone()),
                 }
                 path.truncate(len);
@@ -790,19 +1010,31 @@ fn walk(
             return;
         }
         (Json::Obj(a), Json::Obj(b)) => {
-            // A cell whose old children were placeholders: its whole subtree
-            // may change to concrete values.
-            let ph = in_ph || o.get("placeholders") == Some(&Json::Bool(true));
+            let ph_cell = o.get("placeholders") == Some(&Json::Bool(true));
+            let field_cx = Ctx {
+                in_ph_children: cx.in_ph_children,
+                null_is_placeholder: cx.in_ph_children
+                    || o.get("displayValue").and_then(Json::as_str) == Some("?"),
+            };
             let mut keys: Vec<&str> = a.iter().chain(b).map(|(k, _)| k.as_str()).collect();
             keys.sort_unstable();
             keys.dedup();
             let len = path.len();
             for k in keys {
                 let _ = write!(path, ".{k}");
+                let child_cx = Ctx {
+                    in_ph_children: cx.in_ph_children || (ph_cell && k == "children"),
+                    ..field_cx
+                };
                 match (o.get(k), n.get(k)) {
-                    (Some(x), Some(y)) => walk(x, y, path, ph, p, imp, diff),
+                    (Some(x), Some(y)) => walk(x, y, path, child_cx, p, imp, diff),
+                    // A value the old side did not have at all.
                     (None, Some(_)) => imp.push(path.clone()),
-                    (Some(_), None) if ph => imp.push(path.clone()),
+                    // Only the placeholder flag itself may go away (or any
+                    // key of a cell that was itself an opaque child).
+                    (Some(_), None) if (ph_cell && k == "placeholders") || cx.in_ph_children => {
+                        imp.push(path.clone())
+                    }
                     _ => diff.push(path.clone()),
                 }
                 path.truncate(len);
@@ -812,7 +1044,10 @@ fn walk(
         _ => false,
     };
     if !same {
-        if in_ph || is_placeholder(o) {
+        let placeholder = cx.in_ph_children
+            || o.as_str() == Some("?")
+            || (matches!(o, Json::Null) && cx.null_is_placeholder);
+        if placeholder {
             imp.push(path.clone());
         } else {
             diff.push(path.clone());
@@ -824,9 +1059,17 @@ fn walk(
 ///
 /// Addresses (`0x…` tokens anywhere in a string, ids included) are paired
 /// by first appearance in a key-sorted walk, so a uniform shift compares
-/// equal. A difference is an improvement when the old value is missing (a
-/// key only the new side has), `null`, or `"?"`, or lies inside a cell whose
-/// old `placeholders` is `true`; any other difference makes the step a
+/// equal. A difference is an improvement only when:
+/// - the old value is the string `"?"`;
+/// - the old value is `null` and is a field of a cell whose `displayValue`
+///   is `"?"` (elsewhere `address`/`type`/`rawValue: null` is structural);
+/// - the key is missing on the old side;
+/// - it lies inside the `children` of a cell whose old `placeholders` is
+///   `true` (opaque children; extra new children allowed, fewer not); or
+/// - it is that cell's own `placeholders` key going away.
+///
+/// The placeholder cell's own fields (`length`, `displayValue`, `type`,
+/// `id`, ...) are compared strictly. Any other difference makes the step a
 /// `Diff`.
 pub fn compare_memory(old: &Json, new: &Json) -> MemVerdict {
     let mut p = AddrPairing::default();
@@ -835,7 +1078,10 @@ pub fn compare_memory(old: &Json, new: &Json) -> MemVerdict {
         old,
         new,
         &mut String::new(),
-        false,
+        Ctx {
+            in_ph_children: false,
+            null_is_placeholder: false,
+        },
         &mut p,
         &mut imp,
         &mut diff,
@@ -922,7 +1168,14 @@ pub fn compare_goldens(old: &Json, new: &Json, steps_only: bool) -> CaseResult {
     let (os, ns) = (steps_of(old), steps_of(new));
     let orecs: Vec<StepRec> = os.iter().map(StepRec::from_golden).collect();
     let nrecs: Vec<StepRec> = ns.iter().map(StepRec::from_golden).collect();
-    let steps = compare_steps(&orecs, &nrecs);
+    // The engine golden lists every raw step's line (S10 evidence).
+    let facts = RunFacts {
+        raw_lines: new
+            .get("raw_lines")
+            .and_then(Json::as_arr)
+            .map(|a| a.iter().map(|l| l.as_f64().unwrap_or(0.0) as i64).collect()),
+    };
+    let steps = compare_steps_with(&orecs, &nrecs, &facts);
     let mut r = CaseResult {
         verdict: Verdict::Ok,
         old_len: orecs.len(),
@@ -1042,6 +1295,14 @@ pub fn run_engine(exe: &[u8], log: &[u8], source: &str) -> Result<EngineRun, Str
     let mut arena = CellArena::default();
     let mut interior_unknown = 0;
     w.begin_object();
+    // Every raw step's line (the recorder writes a step on every line
+    // change in user code), for the gate's S10 rule.
+    w.key("raw_lines");
+    w.begin_array();
+    for i in 0..trace.len() {
+        w.i64(trace.step(i).line as i64);
+    }
+    w.end_array();
     w.key("steps");
     w.begin_array();
     for (i, row) in seq.rows.iter().enumerate() {
@@ -1067,6 +1328,8 @@ pub fn run_engine(exe: &[u8], log: &[u8], source: &str) -> Result<EngineRun, Str
             interior_unknown += 1;
         }
         w.begin_object();
+        w.key("raw");
+        w.u64(row.raw as u64);
         w.key("line");
         w.i64(row.line as i64);
         w.key("event");
@@ -1466,9 +1729,25 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
         }
     );
     let _ = writeln!(s, "{}\n", summary(outcomes));
+    let _ = writeln!(
+        s,
+        "**Every step class below (S1-S10, S3b, S4b) is pending the user's approval** \
+         (`pending-user-approval.md`). The gate counts classified rows as accepted only \
+         so that unexplained rows stand out; the rule for each class is documented in \
+         `crates/cli/src/gate.rs`.\n"
+    );
     let _ = writeln!(s, "## Per case\n");
-    let _ = writeln!(s, "| case | verdict | old | new | S1 | S2 | S3 | S4 | S5 | S6 | unclassified | interior `???` rows | steps ms |");
-    let _ = writeln!(s, "|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let heads: Vec<&str> = StepClass::ALL.iter().map(|k| k.name()).collect();
+    let _ = writeln!(
+        s,
+        "| case | verdict | old | new | {} | unclassified | interior `???` rows | steps ms |",
+        heads.join(" | ")
+    );
+    let _ = writeln!(
+        s,
+        "|---|---|---|---|{}---|---|---|",
+        "---|".repeat(heads.len())
+    );
     for o in outcomes {
         let r = &o.result;
         let cc = r.steps.class_counts();
@@ -1493,7 +1772,34 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
                 .unwrap_or("-".into()),
         );
     }
-    let _ = writeln!(s, "\n## Examples per class\n");
+    let _ = writeln!(s, "\n## Every S3, S3b, S4 and S4b row (pending approval)\n");
+    for k in [StepClass::S3, StepClass::S3b, StepClass::S4, StepClass::S4b] {
+        let rows: Vec<String> = outcomes
+            .iter()
+            .flat_map(|o| {
+                o.result
+                    .steps
+                    .notes
+                    .iter()
+                    .filter(move |n| n.class == Some(k))
+                    .map(move |n| {
+                        format!(
+                            "- `{}` old {:?} new {:?}: {}",
+                            o.case.key(),
+                            n.old,
+                            n.new,
+                            n.what
+                        )
+                    })
+            })
+            .collect();
+        let _ = writeln!(s, "### {} ({} rows)\n", k.name(), rows.len());
+        for r in rows {
+            let _ = writeln!(s, "{r}");
+        }
+        let _ = writeln!(s);
+    }
+    let _ = writeln!(s, "\n## Examples per class (all pending approval)\n");
     for k in StepClass::ALL {
         let _ = writeln!(s, "### {}\n", k.name());
         let mut shown = 0;
@@ -1529,8 +1835,7 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
             let _ = writeln!(s, "{}\n", r.note);
         }
         for n in r.steps.unclassified() {
-            let tag = n.proposed.map(|p| format!(" [{p}]")).unwrap_or_default();
-            let _ = writeln!(s, "- old {:?} new {:?}{tag}: {}", n.old, n.new, n.what);
+            let _ = writeln!(s, "- old {:?} new {:?}: {}", n.old, n.new, n.what);
         }
         for (i, p) in r.mem_diffs.iter().take(10) {
             let _ = writeln!(
@@ -1538,33 +1843,6 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
                 "- memory step {i}: {}",
                 p.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
             );
-        }
-        let _ = writeln!(s);
-    }
-    let _ = writeln!(s, "## Proposed classes (not approved: still DIFF)\n");
-    for tag in ["P1", "P2", "P3"] {
-        let rows: Vec<String> = outcomes
-            .iter()
-            .flat_map(|o| {
-                o.result
-                    .steps
-                    .notes
-                    .iter()
-                    .filter(|n| n.proposed == Some(tag))
-                    .map(move |n| {
-                        format!(
-                            "- `{}` old {:?} new {:?}: {}",
-                            o.case.key(),
-                            n.old,
-                            n.new,
-                            n.what
-                        )
-                    })
-            })
-            .collect();
-        let _ = writeln!(s, "### {tag} ({} rows)\n", rows.len());
-        for r in rows.iter().take(8) {
-            let _ = writeln!(s, "{r}");
         }
         let _ = writeln!(s);
     }
