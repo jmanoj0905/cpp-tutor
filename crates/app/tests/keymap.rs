@@ -1,0 +1,169 @@
+use cpp_tutor_app::keymap::*;
+fn key(s: &str) -> KeyDescriptor<'_> {
+    KeyDescriptor {
+        key: s,
+        ..Default::default()
+    }
+}
+#[test]
+fn navigation_in_trace_only() {
+    for (k, a, repeat) in [
+        ("ArrowLeft", Action::Prev, true),
+        ("ArrowRight", Action::Next, true),
+        ("Home", Action::First, false),
+        ("End", Action::Last, false),
+        ("t", Action::ToggleTree, false),
+    ] {
+        let mut c = ShortcutContext::default();
+        let mut e = key(k);
+        assert_eq!(resolve_shortcut(&e, &c), None);
+        c.trace = true;
+        assert_eq!(resolve_shortcut(&e, &c), Some(a));
+        e.repeat = true;
+        assert_eq!(resolve_shortcut(&e, &c), repeat.then_some(a));
+        for mut m in [key(k); 4].into_iter().enumerate() {
+            match m.0 {
+                0 => m.1.ctrl = true,
+                1 => m.1.alt = true,
+                2 => m.1.shift = true,
+                _ => m.1.meta = true,
+            };
+            assert_eq!(resolve_shortcut(&m.1, &c), None);
+        }
+        c.editable = true;
+        assert_eq!(resolve_shortcut(&key(k), &c), None);
+    }
+}
+#[test]
+fn visualize_exact_modifiers() {
+    for meta in [true, false] {
+        let mut e = key("Enter");
+        e.ctrl = !meta;
+        e.meta = meta;
+        let mut c = ShortcutContext {
+            editable: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve_shortcut(&e, &c), Some(Action::Visualize));
+        for bad in [
+            key("Enter"),
+            KeyDescriptor {
+                ctrl: true,
+                meta: true,
+                ..e
+            },
+            KeyDescriptor { shift: true, ..e },
+            KeyDescriptor { alt: true, ..e },
+            KeyDescriptor { repeat: true, ..e },
+            KeyDescriptor {
+                prevented: true,
+                ..e
+            },
+        ] {
+            assert_eq!(resolve_shortcut(&bad, &c), None);
+        }
+        c.trace = true;
+        assert_eq!(resolve_shortcut(&e, &c), None);
+    }
+}
+#[test]
+fn escape_and_palette_priority() {
+    let mut c = ShortcutContext {
+        trace: true,
+        editable: true,
+        help: true,
+        heap: true,
+        palette: true,
+        ..Default::default()
+    };
+    for a in [
+        Action::ClosePalette,
+        Action::CloseHelp,
+        Action::CloseHeap,
+        Action::Stop,
+    ] {
+        assert_eq!(resolve_shortcut(&key("Escape"), &c), Some(a));
+        match a {
+            Action::ClosePalette => c.palette = false,
+            Action::CloseHelp => c.help = false,
+            _ => c.heap = false,
+        }
+    }
+    c.trace = false;
+    assert_eq!(resolve_shortcut(&key("Escape"), &c), None);
+    c.loading = true;
+    assert_eq!(resolve_shortcut(&key("Escape"), &c), Some(Action::Stop));
+    for (meta, ctrl, shift) in [
+        (true, false, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
+        assert_eq!(
+            resolve_shortcut(
+                &KeyDescriptor {
+                    meta,
+                    ctrl,
+                    shift,
+                    ..key("K")
+                },
+                &c
+            ),
+            Some(Action::TogglePalette)
+        );
+    }
+    assert_eq!(
+        resolve_shortcut(
+            &KeyDescriptor {
+                ctrl: true,
+                ..key("k")
+            },
+            &c
+        ),
+        None
+    );
+}
+#[test]
+fn help_and_unbound_keys() {
+    for trace in [true, false] {
+        let c = ShortcutContext {
+            trace,
+            ..Default::default()
+        };
+        for shift in [true, false] {
+            let e = KeyDescriptor { shift, ..key("?") };
+            assert_eq!(resolve_shortcut(&e, &c), Some(Action::ToggleHelp));
+            assert_eq!(
+                resolve_shortcut(
+                    &e,
+                    &ShortcutContext {
+                        editable: true,
+                        ..c
+                    }
+                ),
+                None
+            );
+        }
+        for e in [
+            key("other"),
+            KeyDescriptor {
+                alt: true,
+                ..key("?")
+            },
+            KeyDescriptor {
+                repeat: true,
+                ..key("?")
+            },
+            KeyDescriptor {
+                ctrl: true,
+                ..key("?")
+            },
+            KeyDescriptor {
+                repeat: true,
+                ..key("Escape")
+            },
+        ] {
+            assert_eq!(resolve_shortcut(&e, &c), None);
+        }
+    }
+    assert!(SHORTCUT_TABLE.len() >= 7);
+}

@@ -1,0 +1,41 @@
+use cpp_tutor_app::{commands::*, settings::Settings};
+#[test]
+fn fuzzy_scores() {
+    assert!(fuzzy("ab", "ba").is_none());
+    assert_eq!(fuzzy("", "zyx"), Some(0));
+    assert_eq!(fuzzy("aB", "axxb"), fuzzy("ab", "AXXB"));
+    assert!(fuzzy("ab", "xxab") > fuzzy("ab", "axxb"));
+    assert!(fuzzy("ab", "abc") > fuzzy("ab", "cab"));
+}
+#[test]
+fn context_ranking_dynamic_jump_and_recents() {
+    let mut s = Settings::default();
+    for id in ["first", "ln-rel", "unknown", "next"] {
+        s.remember(id);
+    }
+    let get = |t, q| {
+        commands(t, &s, q)
+            .into_iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(&get(true, "")[..3], &["next", "ln-rel", "first"]);
+    assert!(get(false, "").contains(&"visualize"));
+    assert!(!get(false, "").contains(&"next"));
+    assert!(!get(true, "").contains(&"visualize"));
+    for q in ["5", "step 5", " Step 5 "] {
+        assert_eq!(get(true, q)[0], "jump-step");
+        assert!(!get(false, q).contains(&"jump-step"));
+    }
+    assert_eq!(get(true, "nxt")[0], "next");
+    assert_eq!(get(false, "gutter").len(), 2);
+    assert!(get(false, "nonsense").is_empty());
+    assert_eq!(
+        commands(false, &s, "")
+            .iter()
+            .find(|c| c.id == "font-M")
+            .unwrap()
+            .hint,
+        "✓"
+    );
+}
