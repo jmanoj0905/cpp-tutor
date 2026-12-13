@@ -1,0 +1,31 @@
+diff --git a/coregrind/m_debuginfo/debuginfo.c b/coregrind/m_debuginfo/debuginfo.c
+--- a/coregrind/m_debuginfo/debuginfo.c
++++ b/coregrind/m_debuginfo/debuginfo.c
+@@ -5926,14 +5926,19 @@
+          if (debug)
+             VG_(printf)("QQQQ:    var:name=%s %#lx-%#lx %#lx\n",
+                         var->name,arange->aMin,arange->aMax,ip);
+-         if (data_address_is_in_var( &offset, di->admin_tyents,
+-                                     var,
+-                                     // super tricky! if is_static, then don't
+-                                     // pass anything as RegSummary, which will
+-                                     // force a lookup in GLOBAL scope, which is
+-                                     // correct since static vars are 'global' (#tricky)
+-                                     is_static ? NULL : &regs,
+-                                     data_addr, di )) {
++         /* Static candidates come from di_get_global_blocks_from_dihandle.
++            Use its constant-address evaluator here too. Calling evaluate_GX
++            without registers asserts on PC-dependent locations in scope
++            (for example a caller's loop index). */
++         Bool matches;
++         if (is_static) {
++            GXResult res = ML_(evaluate_trivial_GX)(var->gexpr, di);
++            matches = res.kind == GXR_Addr && res.word == data_addr;
++         } else {
++            matches = data_address_is_in_var(&offset, di->admin_tyents,
++                                              var, &regs, data_addr, di);
++         }
++         if (matches) {
+             // pgbovine
+             if (prefix_with_comma) { // only do this on a successful print!
+               VG_(fprintf)(trace_fp, ",");

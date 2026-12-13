@@ -57,6 +57,37 @@ def test_stdin_round_trip():
 # --- Task 3: GCC 13 / C++17 / Valgrind 3.28 image ---------------------------
 
 @pytest.mark.docker
+def test_static_local_in_loop_keeps_its_value_and_scope():
+    code = """#include <cstdio>
+int tick() {
+  static int calls = 0;
+  ++calls;
+  return calls;
+}
+int main() {
+  int sum = 0;
+  for (int i = 0; i < 3; ++i) {
+    sum += tick();
+  }
+  printf("%d\\n", sum);
+  return 0;
+}
+"""
+    result = run_trace(code, "cpp", image=IMAGE)
+    assert isinstance(result, Trace), result
+    assert result.trace, "static-local lookup aborted the trace"
+    assert result.trace[-1].stdout == "6\n"
+    values = set()
+    for point in result.trace:
+        for frame in point.stack_to_render:
+            for name, cell in frame["encoded_locals"].items():
+                if name.startswith("calls (static "):
+                    assert frame["func_name"].startswith("tick")
+                    values.add(cell[3])
+    assert {1, 2, 3} <= values
+
+
+@pytest.mark.docker
 def test_cpp17_structured_binding_compiles():
     r = run_trace("#include <utility>\nint main(){ auto [a, b] = "
                   "std::pair<int,int>(4, 5); int s = a + b; return s; }",
