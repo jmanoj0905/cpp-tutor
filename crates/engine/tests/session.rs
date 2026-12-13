@@ -59,6 +59,7 @@ fn session_is_send_and_sync() {
 fn session_open_matches_cli_show_for_loops_returns() {
     let rec = recording();
     let session = Session::open(&rec).unwrap();
+    assert!(std::ptr::eq(session.analyses(), session.analyses()));
 
     let source = fs::read_to_string(rec.dir.join("usercode.cpp")).unwrap();
     let exe = fs::read(&rec.exe).unwrap();

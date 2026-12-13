@@ -60,6 +60,8 @@
 //! `FAIL`, the report goes to `$HOME/.cache/cpp-tutor/gate-report.md`, and
 //! the exit status is 1 on any `DIFF` or `FAIL`.
 
+pub mod analyses;
+
 use crate::jsonv::{self, Json};
 use crate::record::{record, Lang};
 use engine::decode::{Inputs, StepDecoder};
@@ -2213,6 +2215,7 @@ pub struct CaseResult {
     /// (old index, new index, classes) of classified memory differences.
     pub mem_classes: Vec<(usize, usize, Vec<MemClass>)>,
     pub note: String,
+    pub unimplemented: Vec<analyses::Kind>,
 }
 
 impl CaseResult {
@@ -2226,6 +2229,7 @@ impl CaseResult {
             mem_diffs: Vec::new(),
             mem_classes: Vec::new(),
             note,
+            unimplemented: Vec::new(),
         }
     }
 
@@ -2244,6 +2248,7 @@ impl CaseResult {
     pub fn label(&self) -> String {
         match self.verdict {
             Verdict::Ok => "OK".into(),
+            Verdict::Fail if !self.unimplemented.is_empty() => "FAIL(unimplemented)".into(),
             Verdict::Fail => "FAIL".into(),
             Verdict::Diff => "DIFF".into(),
             Verdict::Classified | Verdict::Improvement => {
@@ -2304,6 +2309,7 @@ pub fn compare_goldens(old: &Json, new: &Json, steps_only: bool) -> CaseResult {
         mem_diffs: Vec::new(),
         mem_classes: Vec::new(),
         note: String::new(),
+        unimplemented: Vec::new(),
         steps,
     };
     if !steps_only {
@@ -2636,6 +2642,8 @@ pub struct Options {
     /// `--only` names (`name` or `group__name`).
     pub only: Vec<String>,
     pub steps_only: bool,
+    /// Empty selects the original steps and memory gate.
+    pub analyses: Vec<analyses::Kind>,
     /// Also write each engine golden to `<cache>/engine/<key>.json`.
     pub dump: bool,
     pub jobs: usize,
@@ -2661,6 +2669,10 @@ fn run_case(case: &Case, cache: &Path, opts: &Options) -> Outcome {
         interior_unknown: None,
         steps_time: None,
     };
+    if !opts.analyses.is_empty() {
+        out.result = analyses::run_case(case, cache, opts).unwrap_or_else(CaseResult::fail);
+        return out;
+    }
     let rec = match record(&case.source, Lang::Cpp, &case.stdin) {
         Ok(r) => r,
         Err(e) => {
@@ -2761,6 +2773,17 @@ pub fn run_outcomes(repo: &Path, opts: &Options) -> Result<Vec<Outcome>, String>
     let cases: Vec<Case> = all
         .iter()
         .filter(|c| selected(c, &all, opts))
+        .filter(|c| {
+            if !opts.analyses.is_empty() {
+                return c.compile_error.is_none();
+            }
+            // Phase 4 stress inputs have no pinned Phase 2 baseline. They
+            // remain available to the visual gate via --only or --group extras.
+            c.group != "extras"
+                || !matches!(c.name.as_str(), "fib18" | "dp_realloc")
+                || only_matches(c, opts)
+                || opts.groups.contains(&c.group)
+        })
         .cloned()
         .collect();
     if cases.is_empty() {
@@ -2794,7 +2817,11 @@ pub fn run(repo: &Path, opts: &Options) -> Result<bool, String> {
     let report = report(&outcomes, opts);
     let path = cache.join("gate-report.md");
     std::fs::write(&path, &report).map_err(|e| format!("{}: {e}", path.display()))?;
-    if opts.groups.is_empty() && opts.only.is_empty() && !opts.steps_only {
+    if opts.groups.is_empty()
+        && opts.only.is_empty()
+        && !opts.steps_only
+        && opts.analyses.is_empty()
+    {
         let counts = cache.join("gate-counts.txt");
         std::fs::write(&counts, count_table(&outcomes))
             .map_err(|e| format!("{}: {e}", counts.display()))?;
@@ -2916,6 +2943,20 @@ fn mem_totals(outcomes: &[Outcome]) -> String {
 fn report(outcomes: &[Outcome], opts: &Options) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "# cpp-tutor gate report\n");
+    if !opts.analyses.is_empty() {
+        let _ = writeln!(s, "Mode: analyses ({})\n", analyses::names(&opts.analyses));
+        let _ = writeln!(s, "{}\n", summary(outcomes));
+        for o in outcomes {
+            let _ = writeln!(
+                s,
+                "- `{}` **{}** {}",
+                o.case.key(),
+                o.result.label(),
+                o.result.note
+            );
+        }
+        return s;
+    }
     let _ = writeln!(
         s,
         "Mode: {}\n",

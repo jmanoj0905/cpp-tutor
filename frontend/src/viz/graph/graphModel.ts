@@ -162,19 +162,22 @@ function findNamedIntScalar(mem: NormalizedMemory, re: RegExp): number | null {
 
 const NODE_COUNT_NAME = /^(n|v|numnodes|nodes|vertices)$/i;
 
-export function edgeListScene(edges: Edge[], mem: NormalizedMemory): GraphScene {
+export function edgeListScene(edges: Edge[], mem: NormalizedMemory, maxExpandedNodes = Infinity): GraphScene {
   let maxId = 0;
   for (const e of edges) maxId = Math.max(maxId, e.u, e.v);
   let count = maxId + 1;
   const declared = findNamedIntScalar(mem, NODE_COUNT_NAME);
   if (declared != null && declared > maxId) count = declared;
 
-  const nodes: GraphNode[] = Array.from({ length: count }, (_, i) => ({ id: String(i), label: String(i) }));
   const gedges: GraphEdge[] = edges.map((e) => ({
     from: String(e.u), to: String(e.v), directed: true,
     ...(e.weight != null ? { weight: e.weight } : {}),
     dangling: e.u >= count || e.v >= count,
   }));
+  if (count > maxExpandedNodes) {
+    return { kind: "adjlist", nodes: [], implicitNodeCount: count, edges: gedges, overlays: emptyOverlays() };
+  }
+  const nodes = Array.from({ length: count }, (_, i) => ({ id: String(i), label: String(i) }));
   return { kind: "adjlist", nodes, edges: gedges, overlays: emptyOverlays() };
 }
 
@@ -240,7 +243,11 @@ function bindCurrent(mem: NormalizedMemory, scene: GraphScene): void {
   const frames = [...mem.frames].reverse();
   for (const f of frames) {
     const id = frameNodeId(f, scene.kind);
-    if (id && scene.nodes.some((n) => n.id === id)) scene.overlays.current.push(id);
+    if (!id) continue;
+    const present = scene.implicitNodeCount == null
+      ? scene.nodes.some((n) => n.id === id)
+      : /^(0|[1-9]\d*)$/.test(id) && Number(id) < scene.implicitNodeCount;
+    if (present) scene.overlays.current.push(id);
   }
 }
 
@@ -411,7 +418,7 @@ function bindVisited(mem: NormalizedMemory, scene: GraphScene, trace: ExecPoint[
     return;
   }
   // adjlist/matrix: a flat vector<bool|int> of length nodeCount named visit/seen/vis
-  const nodeCount = scene.nodes.length;
+  const nodeCount = scene.implicitNodeCount ?? scene.nodes.length;
   for (const c of findContainers(mem)) {
     const flat = c.children;
     if (!flat || flat.length !== nodeCount) continue;
@@ -571,7 +578,7 @@ function findContainerByAddress(mem: NormalizedMemory, address: string | null): 
  *  dist badges through convergence instead of losing them. */
 function bindDist(mem: NormalizedMemory, scene: GraphScene, trace: ExecPoint[], index: number): void {
   if (scene.kind === "grid") return;
-  const n = scene.nodes.length;
+  const n = scene.implicitNodeCount ?? scene.nodes.length;
   const direct = identifyDistContainer(mem, n);
   if (direct) { scene.dist = distToMap(direct.children!); return; }
   for (let s = index - 1; s >= 0; s--) {
@@ -585,7 +592,7 @@ function bindDist(mem: NormalizedMemory, scene: GraphScene, trace: ExecPoint[], 
 export function buildGraphScene(
   mem: NormalizedMemory, prevMem: NormalizedMemory | null,
   trace: ExecPoint[], index: number, viewAs: ViewAs = "auto",
-  shapes?: ShapeModel[],
+  shapes?: ShapeModel[], maxExpandedNodes = Infinity,
 ): GraphScene | null {
   const finish = (scene: GraphScene): GraphScene => {
     // Heap-tree node ids are array indices ("0".."n-1"), not real graph node
@@ -636,7 +643,7 @@ export function buildGraphScene(
   if (viewAs !== "grid") {
     for (const c of findContainers(mem)) {
       const edges = readEdgeList(c);
-      if (edges && edges.length > 0) return finish(edgeListScene(edges, mem));
+      if (edges && edges.length > 0) return finish(edgeListScene(edges, mem, maxExpandedNodes));
     }
   }
 

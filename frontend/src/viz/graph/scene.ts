@@ -49,6 +49,9 @@ export interface GraphOverlays {
 export interface GraphScene {
   kind: GraphKind; nodes: GraphNode[]; edges: GraphEdge[];
   overlays: GraphOverlays; rows?: number; cols?: number;
+  /** Optional compact edge-list representation. When present, nodes is empty
+   *  and node i has id and label String(i) for 0 <= i < implicitNodeCount. */
+  implicitNodeCount?: number;
   dist?: Map<string, string>;
 }
 

@@ -32,6 +32,40 @@ re-pin the table: a full `cargo run -p cpp-tutor-cli -- gate` writes the
 current table to `$HOME/.cache/cpp-tutor/gate-counts.txt`, which you copy to
 `crates/cli/tests/data/gate-counts.txt`.
 
+## Analysis comparisons
+
+Generate the old-pipeline traces for the extras as described in
+`cli/src/gate.rs`. Then run these commands from the repository root.
+
+```sh
+(
+  cd frontend
+  EXPORT_ANALYSES_DIR="$HOME/.cache/cpp-tutor/goldens/analyses" \
+    EXTRAS_DIR="$HOME/.cache/cpp-tutor/extras" \
+    OVERRIDES_DIR=../tracer/equivalence/overrides \
+    npx vitest run tests/exportAnalyses.test.ts
+)
+cargo run -p cpp-tutor-cli -- gate --analyses
+cargo run -p cpp-tutor-cli -- gate --analyses --kind calls --only fib,fib18
+```
+
+The gate checks each trace for `calls`, `shapes`, `graph`, `heap` and `dp`.
+Missing Rust ports report `FAIL(unimplemented)` and return exit code 1.
+The report goes to `~/.cache/cpp-tutor/gate-report.md`. A compile error
+without a trace has no analysis reference.
+
+Maps use sorted key-value pairs and sets use sorted arrays. For edge lists
+above 100,000 nodes the exporter stores an empty `nodes` array and an
+`implicitNodeCount`. Each omitted node has the decimal index as both id
+and label. This preserves the transient 82,130,317-node scene at index 153
+of `graph__shortestPathDAG` without allocating every node.
+
+The default steps and memory gate retains its pinned Phase 2 corpus.
+The analysis gate also includes `dp_realloc` and `fib18`. To inspect those
+with the visual gate, export their visual references and run
+`gate --only dp_realloc,fib18`. Both recorders cap `fib18` at 2,000 steps
+at different execution points. That comparison currently reports `DIFF`.
+
 ## macOS desktop
 
 The desktop window uses egui and wgpu with Metal. Install Rust, the Xcode

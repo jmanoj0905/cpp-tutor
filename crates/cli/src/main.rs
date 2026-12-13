@@ -1,7 +1,7 @@
 //! `cpp-tutor`: the native engine's command line.
 //!
 //!   cpp-tutor record <file> [--stdin <s>]   record a program, print its run dir
-//!   cpp-tutor gate [--group g]... [--only a,b] [--steps-only] [--dump] [--jobs n]
+//!   cpp-tutor gate [--group g]... [--only a,b] [--steps-only | --analyses [--kind calls|shapes|graph|heap|dp]] [--dump] [--jobs n]
 //!                                           run the equivalence gates
 //!   cpp-tutor show <file> [--step n] [--stdin <s>]
 //!                                           print one visible step's visual JSON
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>]\n       \
-                     cpp-tutor gate [--group g]... [--only a,b] [--steps-only] [--dump] [--jobs n]\n       \
+                     cpp-tutor gate [--group g]... [--only a,b] [--steps-only | --analyses [--kind calls|shapes|graph|heap|dp]] [--dump] [--jobs n]\n       \
                      cpp-tutor show <file> [--step n] [--stdin <s>]\n       \
                      cpp-tutor bench [--runs n] [file...]";
 
@@ -91,14 +91,25 @@ fn cmd_gate(args: &[String]) -> ExitCode {
         groups: Vec::new(),
         only: Vec::new(),
         steps_only: false,
+        analyses: Vec::new(),
         dump: false,
         jobs: 4,
     };
+    let mut kind = None;
     let mut i = 0;
     while i < args.len() {
         let val = |i: usize| args.get(i + 1).cloned();
         match args[i].as_str() {
             "--steps-only" => opts.steps_only = true,
+            "--analyses" => opts.analyses = gate::analyses::Kind::ALL.to_vec(),
+            "--kind" => {
+                let Some(k) = args.get(i + 1).and_then(|v| gate::analyses::Kind::parse(v)) else {
+                    eprintln!("expected --kind calls|shapes|graph|heap|dp");
+                    return ExitCode::from(64);
+                };
+                kind = Some(k);
+                i += 1;
+            }
             "--dump" => opts.dump = true,
             "--group" | "--only" | "--jobs" => {
                 let Some(v) = val(i) else {
@@ -126,6 +137,15 @@ fn cmd_gate(args: &[String]) -> ExitCode {
         i += 1;
     }
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if (kind.is_some() && opts.analyses.is_empty())
+        || (opts.steps_only && !opts.analyses.is_empty())
+    {
+        eprintln!("--kind requires --analyses, which conflicts with --steps-only");
+        return ExitCode::from(64);
+    }
+    if let Some(k) = kind {
+        opts.analyses = vec![k];
+    }
     match gate::run(&repo, &opts) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),

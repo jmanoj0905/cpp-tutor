@@ -160,3 +160,22 @@ describe("buildGraphScene edge-list integration", () => {
     expect(scene!.edges.some((e) => e.from === "2" && e.to === "3" && e.weight === 6)).toBe(true);
   });
 });
+
+it("can encode numbered nodes as a range without changing edges or overlays", () => {
+  const mem = memWithN("5");
+  mem.globals = [
+    outer("edges", rowOf("vector", "0", "2", "9")),
+    outer("visited", ...["0", "0", "1", "0", "0"].map(scalar)),
+    outer("dist", ...["0", "1", "2", "3", "4"].map(scalar)),
+  ];
+  mem.frames[0].cells.unshift({ ...scalar("2"), name: "curr" });
+  const full = buildGraphScene(mem, null, [], 0)!;
+  const { implicitNodeCount, ...compact } = buildGraphScene(mem, null, [], 0, "auto", [], 4)!;
+  expect(implicitNodeCount).toBe(5);
+  expect(compact.nodes).toEqual([]);
+  expect(compact.overlays.current).toEqual(["2"]);
+  expect(compact.overlays.visited).toEqual(new Set(["2"]));
+  expect(compact.dist?.get("4")).toBe("4");
+  const nodes = Array.from({ length: implicitNodeCount! }, (_, i) => ({ id: String(i), label: String(i) }));
+  expect({ ...compact, nodes }).toEqual(full);
+});

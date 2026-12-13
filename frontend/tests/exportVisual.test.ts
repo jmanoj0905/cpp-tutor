@@ -17,46 +17,20 @@
 // { steps: [{ line, event, func_name, frames: [{func, frame_id}], stdout,
 //   returns, error, label, memory }] } with memory = normalizeMemory(point).
 import { describe, it, expect } from "vitest";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { normalizeMemory } from "../src/viz/memoryModel";
 import type { ExecPoint } from "../src/types/trace";
+import { exportTraces } from "./exportHelpers";
 
 const outDir = process.env.EXPORT_VISUAL_DIR;
-const extrasDir = process.env.EXTRAS_DIR;
-const overridesDir = process.env.OVERRIDES_DIR;
 
-/** `<dir>/<key>.json` or `<dir>/<key>.json.gz`, parsed, if present. */
-function override(key: string): unknown | undefined {
-  if (!overridesDir) return undefined;
-  const dir = resolve(overridesDir);
-  for (const [file, gz] of [[`${key}.json`, false], [`${key}.json.gz`, true]] as const) {
-    const p = join(dir, file);
-    try {
-      statSync(p);
-    } catch {
-      continue;
-    }
-    const raw = readFileSync(p);
-    return JSON.parse((gz ? gunzipSync(raw) : raw).toString("utf8"));
-  }
-  return undefined;
-}
 const LABELS = new Set(["instruction_limit_reached", "infinite_loop_detected"]);
 
 interface OptFrame {
   func_name?: string;
   frame_id?: string;
   encoded_locals?: Record<string, unknown>;
-}
-
-function jsonFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((e) => {
-    const p = join(dir, e);
-    if (statSync(p).isDirectory()) return jsonFiles(p);
-    return e.endsWith(".json") ? [p] : [];
-  });
 }
 
 function golden(trace: ExecPoint[]) {
@@ -86,22 +60,9 @@ describe.skipIf(!outDir)("export visual goldens", () => {
   it("writes one golden per fixture and extra", () => {
     const dir = resolve(outDir as string);
     mkdirSync(dir, { recursive: true });
-    const fixtures = resolve("tests/fixtures");
-    const sources: [string, string][] = jsonFiles(fixtures).map((p) => {
-      const rel = relative(fixtures, p).replace(/\.json$/, "").split("/");
-      const name = rel.pop() as string;
-      return [`${rel.length ? rel.join("_") : "root"}__${name}`, p];
-    });
-    if (extrasDir) {
-      for (const p of jsonFiles(resolve(extrasDir))) {
-        sources.push([`extras__${basename(p, ".json")}`, p]);
-      }
-    }
     let written = 0;
-    for (const [key, p] of sources) {
-      const data = override(key) ?? JSON.parse(readFileSync(p, "utf8"));
-      if (typeof data?.code !== "string" || !Array.isArray(data?.trace)) continue;
-      writeFileSync(join(dir, `${key}.json`), JSON.stringify(golden(data.trace)));
+    for (const { key, trace } of exportTraces()) {
+      writeFileSync(join(dir, `${key}.json`), JSON.stringify(golden(trace)));
       written++;
     }
     expect(written).toBeGreaterThan(0);

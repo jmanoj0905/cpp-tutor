@@ -41,6 +41,7 @@ fn improvements(groups: &[&str], only: &[&str]) -> Vec<String> {
         groups: groups.iter().map(|s| s.to_string()).collect(),
         only: only.iter().map(|s| s.to_string()).collect(),
         steps_only: false,
+        analyses: Vec::new(),
         dump: false,
         jobs: 4,
     };
@@ -146,6 +147,7 @@ fn full_gate_class_counts_are_pinned() {
         groups: Vec::new(),
         only: Vec::new(),
         steps_only: false,
+        analyses: Vec::new(),
         dump: false,
         jobs: 4,
     };

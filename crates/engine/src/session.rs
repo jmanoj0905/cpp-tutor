@@ -1,5 +1,6 @@
 //! Owned facade over one recording for the desktop player.
 
+use crate::analysis::Analyses;
 use crate::decode::{Inputs, StepDecoder};
 use crate::frames::{CallSites, FrameId};
 use crate::model::{CellArena, VisualMemory};
@@ -11,7 +12,7 @@ use smallvec::SmallVec;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use yoke::Yoke;
 
 type OwnedTrace = Yoke<Trace<'static>, Arc<[u8]>>;
@@ -114,6 +115,7 @@ pub struct Session {
     label: Option<String>,
     source: String,
     decoder: Mutex<StepDecoder>,
+    analyses: OnceLock<Analyses>,
 }
 
 impl Session {
@@ -176,7 +178,13 @@ impl Session {
             label,
             source,
             decoder: Mutex::new(StepDecoder::default()),
+            analyses: OnceLock::new(),
         })
+    }
+
+    /// Opening a recording and seeking through memory never start analyses.
+    pub fn analyses(&self) -> &Analyses {
+        self.analyses.get_or_init(Analyses::default)
     }
 
     pub fn rows(&self) -> usize {
