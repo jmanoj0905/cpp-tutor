@@ -1,0 +1,264 @@
+//! Owned facade over one recording for the desktop player.
+
+use crate::decode::{Inputs, StepDecoder};
+use crate::frames::{CallSites, FrameId};
+use crate::model::{CellArena, VisualMemory};
+use crate::program::{LoadError, Program};
+use crate::steps::{self, Event, FrameKey, Label, StepRow};
+use crate::store::{IndexError, Trace};
+use runner::Recording;
+use smallvec::SmallVec;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use yoke::Yoke;
+
+type OwnedTrace = Yoke<Trace<'static>, Arc<[u8]>>;
+
+/// An owned frame key retained by [`SessionRow`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionFrameKey {
+    pub func: Option<crate::dwarf::FuncId>,
+    pub name: String,
+    pub frame_id: FrameId,
+    pub line: i32,
+}
+
+/// One visible execution row, with the DWARF frame names owned by the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRow {
+    pub raw: u32,
+    pub line: i32,
+    pub event: Event,
+    pub frames: SmallVec<[SessionFrameKey; 16]>,
+    pub frame_source: SmallVec<[u32; 16]>,
+    pub ret_value: Option<i32>,
+    pub error: Option<String>,
+    pub stdout_len: u32,
+}
+
+impl From<&StepRow<'_>> for SessionRow {
+    fn from(row: &StepRow<'_>) -> Self {
+        SessionRow {
+            raw: row.raw,
+            line: row.line,
+            event: row.event,
+            frames: row
+                .frames
+                .iter()
+                .map(|f| SessionFrameKey {
+                    func: f.func,
+                    name: f.name.to_owned(),
+                    frame_id: f.frame_id,
+                    line: f.line,
+                })
+                .collect(),
+            frame_source: row.frame_source.clone(),
+            ret_value: row.ret_value,
+            error: row.error.clone(),
+            stdout_len: row.stdout_len,
+        }
+    }
+}
+
+/// Why a recording could not be opened as a visualizer session.
+#[derive(Debug)]
+pub enum SessionError {
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    CompileError(String),
+    Load(LoadError),
+    Index(IndexError),
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SessionError::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            SessionError::CompileError(message) => write!(f, "compile error: {message}"),
+            SessionError::Load(e) => write!(f, "{e}"),
+            SessionError::Index(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+impl From<LoadError> for SessionError {
+    fn from(value: LoadError) -> Self {
+        Self::Load(value)
+    }
+}
+
+impl From<IndexError> for SessionError {
+    fn from(value: IndexError) -> Self {
+        Self::Index(value)
+    }
+}
+
+/// Indexed recording plus the state needed to decode any visible row.
+///
+/// The trace borrows its immutable log cart through `Yoke`; this keeps the
+/// lifetime relationship safe without pinning a self-reference. All other
+/// state is owned. The type is consequently movable between worker threads.
+pub struct Session {
+    trace: OwnedTrace,
+    stdout: String,
+    stdout_ends: Vec<usize>,
+    program: Program,
+    sites: CallSites,
+    rows: Vec<SessionRow>,
+    label: Option<String>,
+    source: String,
+    decoder: Mutex<StepDecoder>,
+}
+
+impl Session {
+    /// Read, index, and prepare a recorder result.
+    pub fn open(rec: &Recording) -> Result<Session, SessionError> {
+        if let Some(error) = &rec.compile_error {
+            return Err(SessionError::CompileError(error.message.clone()));
+        }
+        let source_path = source_path(&rec.dir).ok_or_else(|| SessionError::Io {
+            path: rec.dir.clone(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "recording has no source file",
+            ),
+        })?;
+        let source = read_text(&source_path)?;
+        let log: Arc<[u8]> = read_bytes(&rec.log)?.into();
+        let exe = read_bytes(&rec.exe)?;
+        let program = Program::load(&exe, &log)?;
+        let seed_segments = program.seed.segments();
+        let trace: OwnedTrace = Yoke::try_attach_to_cart(log, |log| {
+            Trace::index_with_seed(log, &seed_segments).map_err(SessionError::Index)
+        })?;
+        let sites = CallSites::build(trace.get(), &program.syms);
+        let steps = steps::build_model_steps(
+            Inputs {
+                trace: trace.get(),
+                model: &program.model,
+                syms: &program.syms,
+                sites: &sites,
+            },
+            &source,
+            rec.end_error.as_deref(),
+        );
+        let rows: Vec<_> = steps.rows.iter().map(SessionRow::from).collect();
+        // Decode each distinct stdout range once. Rows may revisit an earlier
+        // prefix, so index in byte order and store only valid string offsets.
+        let mut stdout = String::new();
+        let mut stdout_ends = vec![0; rows.len()];
+        let mut order: Vec<_> = (0..rows.len()).collect();
+        order.sort_unstable_by_key(|&i| rows[i].stdout_len);
+        let mut consumed = 0;
+        for i in order {
+            let bytes = trace.get().stdout_at(rows[i].raw as usize);
+            if bytes.len() > consumed {
+                stdout.push_str(&String::from_utf8_lossy(&bytes[consumed..]));
+                consumed = bytes.len();
+            }
+            stdout_ends[i] = stdout.len();
+        }
+        let label = steps.label.map(Label::message);
+        drop(steps);
+        Ok(Session {
+            trace,
+            stdout,
+            stdout_ends,
+            program,
+            sites,
+            rows,
+            label,
+            source,
+            decoder: Mutex::new(StepDecoder::default()),
+        })
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn row(&self, i: usize) -> &SessionRow {
+        &self.rows[i]
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    pub fn stdout_at(&self, i: usize) -> &str {
+        &self.stdout[..self.stdout_ends[i]]
+    }
+
+    pub fn error_at(&self, i: usize) -> Option<&str> {
+        self.rows[i].error.as_deref()
+    }
+
+    /// Decode one row into the caller's reusable arena.
+    pub fn model_at(&self, i: usize, arena: &mut CellArena) -> VisualMemory {
+        let owned = &self.rows[i];
+        let frames = owned
+            .frames
+            .iter()
+            .map(|f| FrameKey {
+                func: f.func,
+                name: &f.name,
+                frame_id: f.frame_id,
+                line: f.line,
+            })
+            .collect();
+        let row = StepRow {
+            raw: owned.raw,
+            line: owned.line,
+            event: owned.event,
+            frames,
+            frame_source: owned.frame_source.clone(),
+            ret_value: owned.ret_value,
+            error: owned.error.clone(),
+            stdout_len: owned.stdout_len,
+        };
+        self.decoder
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .decode_row(
+                Inputs {
+                    trace: self.trace.get(),
+                    model: &self.program.model,
+                    syms: &self.program.syms,
+                    sites: &self.sites,
+                },
+                &row,
+                arena,
+            )
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+}
+
+fn source_path(dir: &Path) -> Option<PathBuf> {
+    ["usercode.cpp", "usercode.c"]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+fn read_bytes(path: &Path) -> Result<Vec<u8>, SessionError> {
+    fs::read(path).map_err(|source| SessionError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn read_text(path: &Path) -> Result<String, SessionError> {
+    fs::read_to_string(path).map_err(|source| SessionError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}

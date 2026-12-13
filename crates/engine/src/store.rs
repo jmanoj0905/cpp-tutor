@@ -94,6 +94,7 @@ struct Checkpoint {
     next: usize,
 }
 
+#[derive(yoke::Yokeable)]
 pub struct Trace<'a> {
     log: &'a [u8],
     arch: Arch,
