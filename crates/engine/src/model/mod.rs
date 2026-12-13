@@ -478,7 +478,7 @@ fn write_cells(a: &CellArena, r: CellRange, out: &mut JsonWriter) {
     out.end_array();
 }
 
-fn write_cell(a: &CellArena, c: &Cell, out: &mut JsonWriter) {
+pub fn write_cell(a: &CellArena, c: &Cell, out: &mut JsonWriter) {
     out.begin_object();
     out.key("id");
     out.string(a.get(c.id));

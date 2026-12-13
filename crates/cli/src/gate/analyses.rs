@@ -1,6 +1,7 @@
 //! Compare the web app's whole-trace analyses with the selected engine ports.
 
 mod calls;
+mod heap;
 use super::{compare_memory, Case, CaseResult, MemVerdict, Options, Verdict};
 use crate::jsonv::{self, Json};
 use crate::record::{record, Lang};
@@ -38,7 +39,7 @@ impl Kind {
     // array in visible step order, including explicit null graph scenes.
     fn exporter(self) -> Option<fn(&Session) -> Json> {
         match self {
-            Self::Heap => None,
+            Self::Heap => Some(heap::export),
             Self::Calls => Some(calls::export),
             Self::Shapes => None,
             Self::Graph => None,
