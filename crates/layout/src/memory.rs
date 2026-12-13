@@ -54,12 +54,24 @@ impl MemoryLayout {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Inputs<'a> {
+    m: &'a VisualMemory,
+    metrics: &'a Metrics,
+    max_value_w: f32,
+}
+
 pub fn layout_memory(
     m: &VisualMemory,
     metrics: &Metrics,
     viewport_w: f32,
     max_value_w: f32,
 ) -> MemoryLayout {
+    let inputs = Inputs {
+        m,
+        metrics,
+        max_value_w,
+    };
     let mut out = MemoryLayout::default();
     let expected = m.cells.len().min(65536);
     out.boxes.reserve(expected);
@@ -118,14 +130,12 @@ pub fn layout_memory(
     if m.globals.len > 0 {
         left_y = title_h + 4.0;
         left_y = layout_range(
-            m,
+            inputs,
             m.globals,
             left_x + 8.0,
             left_y,
             col_w - 16.0,
             0,
-            metrics,
-            max_value_w,
             &mut out,
         ) + 6.0;
         out.sections[0].rect.bottom = left_y;
@@ -137,14 +147,12 @@ pub fn layout_memory(
     for (idx, f) in m.frames.iter().enumerate() {
         let start = left_y;
         left_y = layout_range(
-            m,
+            inputs,
             f.cells,
             left_x + 10.0,
             left_y + title_h,
             col_w - 20.0,
             0,
-            metrics,
-            max_value_w,
             &mut out,
         ) + 8.0;
         out.frames.push(FrameLayout {
@@ -171,14 +179,12 @@ pub fn layout_memory(
         bottom: left_y,
     };
     heap_y = layout_range(
-        m,
+        inputs,
         m.heap,
         right_x + 8.0,
         heap_y,
         col_w - 16.0,
         0,
-        metrics,
-        max_value_w,
         &mut out,
     ) + 6.0;
     out.sections[2].rect.bottom = heap_y;
@@ -189,37 +195,38 @@ pub fn layout_memory(
 }
 
 fn layout_range(
-    m: &VisualMemory,
+    inputs: Inputs<'_>,
     range: CellRange,
     x: f32,
     y: f32,
     w: f32,
     depth: u16,
-    metrics: &Metrics,
-    max_value_w: f32,
     out: &mut MemoryLayout,
 ) -> f32 {
     let mut cy = y;
     for id in range.indices() {
-        cy = layout_cell(m, id as u32, x, cy, w, depth, metrics, max_value_w, out) + 5.0;
+        cy = layout_cell(inputs, id as u32, x, cy, w, depth, out) + 5.0;
     }
     cy
 }
 
 fn leaf(c: &Cell) -> bool {
-    c.children.map_or(true, |r| r.len == 0)
+    c.children.is_none_or(|r| r.len == 0)
 }
 fn layout_cell(
-    m: &VisualMemory,
+    inputs: Inputs<'_>,
     id: u32,
     x: f32,
     y: f32,
     w: f32,
     depth: u16,
-    metrics: &Metrics,
-    max_value_w: f32,
     out: &mut MemoryLayout,
 ) -> f32 {
+    let Inputs {
+        m,
+        metrics,
+        max_value_w,
+    } = inputs;
     let c = m.cells.cell(id);
     let name = m.cells.get(c.name);
     let value = m.cells.get(c.display_value);
@@ -296,14 +303,12 @@ fn layout_cell(
                 let cx = x + 4.0 + col as f32 * (cw + 4.0);
                 let cy = start + row as f32 * (hline + 2.0 * metrics.pad_y + 4.0);
                 bottom = bottom.max(layout_cell(
-                    m,
+                    inputs,
                     j as u32,
                     cx,
                     cy,
                     cw,
                     depth.saturating_add(1),
-                    metrics,
-                    max_value_w,
                     out,
                 ));
             }
@@ -311,14 +316,12 @@ fn layout_cell(
                 + ((kids.len as usize).div_ceil(n) as f32) * (hline + 2.0 * metrics.pad_y + 4.0);
         } else {
             bottom = layout_range(
-                m,
+                inputs,
                 kids,
                 x + 8.0,
                 start,
                 (w - 16.0).max(108.),
                 depth.saturating_add(1),
-                metrics,
-                max_value_w,
                 out,
             );
         }
@@ -354,7 +357,7 @@ fn layout_cell(
             left: x + w,
             top: y,
             right: x + w,
-            bottom: bottom,
+            bottom,
         });
     }
 
