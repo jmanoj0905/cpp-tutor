@@ -5,6 +5,7 @@ pub mod connectors;
 pub mod divider;
 pub mod editor_pane;
 mod files;
+pub mod graph_panel;
 pub mod heap_tree;
 mod help;
 pub mod memory_pane;

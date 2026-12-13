@@ -6,10 +6,16 @@ use std::sync::OnceLock;
 /// Each result is initialized just once per recording.
 #[derive(Default)]
 pub struct Analyses {
+    graph: OnceLock<graph::History>,
     calls: OnceLock<calls::CallTree>,
     shapes: OnceLock<shapes::ShapeInfo>,
 }
 impl Session {
+    pub fn graph_history(&self) -> &graph::History {
+        self.analyses()
+            .graph
+            .get_or_init(|| graph::History::build(self))
+    }
     pub fn shape_info(&self) -> &shapes::ShapeInfo {
         self.analyses()
             .shapes
@@ -22,5 +28,6 @@ impl Session {
     }
 }
 pub mod calls;
+pub mod graph;
 pub mod heap_tree;
 pub mod shapes;

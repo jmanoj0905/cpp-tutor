@@ -1,6 +1,7 @@
 //! Compare the web app's whole-trace analyses with the selected engine ports.
 
 mod calls;
+mod graph;
 mod heap;
 mod shapes;
 use super::{compare_memory, Case, CaseResult, MemVerdict, Options, Verdict};
@@ -43,7 +44,7 @@ impl Kind {
             Self::Heap => Some(heap::export),
             Self::Calls => Some(calls::export),
             Self::Shapes => Some(shapes::export),
-            Self::Graph => None,
+            Self::Graph => Some(graph::export),
             Self::Dp => None,
         }
     }
