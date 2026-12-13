@@ -2,6 +2,7 @@
 mod connectors;
 mod memory;
 mod metrics;
+pub mod shape;
 pub mod tree;
 
 pub use connectors::{bezier, edges, source_point, target_point, Edge, Point, Rect};

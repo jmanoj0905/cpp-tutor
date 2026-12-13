@@ -11,6 +11,7 @@ pub mod memory_pane;
 pub mod node_detail;
 mod palette;
 pub mod root;
+pub mod shape_panel;
 pub mod stdout_pane;
 pub mod ub_pane;
 pub mod vcr;

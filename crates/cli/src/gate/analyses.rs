@@ -2,6 +2,7 @@
 
 mod calls;
 mod heap;
+mod shapes;
 use super::{compare_memory, Case, CaseResult, MemVerdict, Options, Verdict};
 use crate::jsonv::{self, Json};
 use crate::record::{record, Lang};
@@ -41,7 +42,7 @@ impl Kind {
         match self {
             Self::Heap => Some(heap::export),
             Self::Calls => Some(calls::export),
-            Self::Shapes => None,
+            Self::Shapes => Some(shapes::export),
             Self::Graph => None,
             Self::Dp => None,
         }
