@@ -89,14 +89,15 @@ fn layout_tree(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
             }
         }
     }
-    let mut adopted = HashMap::<String, String>::new();
+    // A transient back edge must not recurse forever. Groups are already
+    // in preorder, so each node can be adopted once, only after its parent.
+    let mut adopted = HashSet::new();
     for grp in &shape.groups {
         for id in grp {
+            adopted.insert(id.clone());
             for slot in 0..2 {
                 if let Some(c) = kids.get(id).and_then(|k| k[slot].clone()) {
-                    if !adopted.contains_key(&c) && ids.contains(&c) {
-                        adopted.insert(c.clone(), id.clone());
-                    } else if adopted.get(&c) != Some(id) {
+                    if !adopted.insert(c) {
                         kids.get_mut(id).unwrap()[slot] = None;
                     }
                 }
@@ -106,6 +107,7 @@ fn layout_tree(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
     let mut pos = HashMap::new();
     let mut center = HashMap::<String, f32>::new();
     let mut max_depth = 0usize;
+    #[allow(clippy::too_many_arguments)]
     fn place(
         id: &str,
         depth: usize,
@@ -198,11 +200,21 @@ fn layout_trie(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
     let laid: HashSet<_> = shape.groups.iter().flatten().cloned().collect();
     let mut kids: HashMap<String, Vec<String>> =
         laid.iter().map(|i| (i.clone(), Vec::new())).collect();
+    let rank: HashMap<_, _> = shape
+        .groups
+        .iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, id)| (id.clone(), i))
+        .collect();
     let mut parented = HashSet::new();
     let mut edges = shape.edges.clone();
     edges.sort_by_key(|e| e.slot);
     for e in edges {
-        if laid.contains(&e.from_id) && laid.contains(&e.to_id) && parented.insert(e.to_id.clone())
+        if laid.contains(&e.from_id)
+            && laid.contains(&e.to_id)
+            && rank[&e.from_id] < rank[&e.to_id]
+            && parented.insert(e.to_id.clone())
         {
             kids.get_mut(&e.from_id).unwrap().push(e.to_id)
         }

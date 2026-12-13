@@ -27,7 +27,7 @@ pub(super) fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut Stat
                     ui.add_space((depth * 16) as f32);
                     if !node.children.is_empty() {
                         let collapsed = is_collapsed(node, step, &state.collapsed);
-                        if ui.small_button(if collapsed { "▶" } else { "▼" }).clicked() {
+                        if ui.small_button(if collapsed { "+" } else { "-" }).clicked() {
                             state.collapsed.insert(node.id, !collapsed);
                         }
                         if collapsed {
@@ -59,7 +59,7 @@ pub(super) fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut Stat
                                 .color(color),
                         )
                         .fill(fill.unwrap_or(Color32::TRANSPARENT))
-                        .frame(false),
+                        .stroke(egui::Stroke::NONE),
                     );
                     if response.clicked() {
                         state.selected = Some(node.id);

@@ -28,6 +28,7 @@ enum Mode {
     Grid(Grid),
     Shot {
         file: String,
+        view: cpp_tutor_app::state::View,
         step: usize,
         out: PathBuf,
     },
@@ -105,6 +106,19 @@ impl Automation {
             Mode::Bench(0)
         } else if has("--shot") {
             Mode::Shot {
+                view: {
+                    use cpp_tutor_app::state::View::*;
+                    match arg("--view").as_deref().unwrap_or("memory") {
+                        "memory" => Memory,
+                        "calls" => Calls,
+                        "log" => Log,
+                        "shapes" => Shapes,
+                        "graph" => Graph,
+                        "heap" => Heap,
+                        "dp" => Dp,
+                        name => panic!("unknown view {name}"),
+                    }
+                },
                 file: arg("--shot").expect("fixture name"),
                 step: arg("--step")
                     .map(|n| n.parse::<usize>().expect("step number"))
@@ -200,11 +214,14 @@ impl Automation {
             return false;
         }
         match &mut self.mode {
-            Mode::Shot { step, out, .. } => {
+            Mode::Shot {
+                step, out, view, ..
+            } => {
                 if s.trace() {
                     if *step == 0 || *step > s.player.len {
                         return self.fail(ctx, "requested step outside trace");
                     }
+                    s.panels.view = *view;
                     s.player.goto(*step - 1);
                 }
                 if let Some(img) = ctx.input(|i| {
@@ -286,6 +303,12 @@ impl Automation {
         let since = match self.mode {
             Mode::Launch => self.start,
             Mode::Shot { .. } if self.submitted && !s.run.busy() => {
+                // A slow recording may still be populating the analysis panels.
+                // Start the settling frames once their contents are available.
+                if s.trace() && !s.panels.ready {
+                    ctx.request_repaint();
+                    return;
+                }
                 if self.settle == 12 {
                     ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()))
                 }

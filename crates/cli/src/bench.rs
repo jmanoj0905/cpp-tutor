@@ -63,6 +63,7 @@ pub struct Row {
     pub steps: Duration,
     pub seek_decode: Duration,
     pub json: Duration,
+    pub analysis: [Duration; 6],
 }
 
 fn median(mut v: Vec<Duration>) -> Duration {
@@ -177,6 +178,7 @@ pub fn bench_one(file: &Path, runs: usize) -> Result<Row, String> {
         steps: Duration::ZERO,
         seek_decode: Duration::ZERO,
         json: Duration::ZERO,
+        analysis: Default::default(),
     };
     let mut recs = Vec::new();
     let mut olds = Vec::new();
@@ -199,6 +201,35 @@ pub fn bench_one(file: &Path, runs: usize) -> Result<Row, String> {
     let exe = std::fs::read(&rec.exe).map_err(|e| format!("{}: {e}", rec.exe.display()))?;
     let log = std::fs::read(&rec.log).map_err(|e| format!("{}: {e}", rec.log.display()))?;
     engine_times(&exe, &log, &src, rec.end_error.as_deref(), &mut row)?;
+    let mut samples: [Vec<Duration>; 6] = Default::default();
+    for _ in 0..5 {
+        let s = engine::Session::open(&rec).map_err(|e| e.to_string())?;
+        let start = Instant::now();
+        let calls = time(|| s.call_tree()).0;
+        let shapes = time(|| (s.shape_info(), s.graph_history())).0;
+        let (dp, a) = time(|| s.dp());
+        let mut reads = Duration::ZERO;
+        for c in &a.candidates {
+            let elapsed = time(|| (a.read_steps(&s, c), a.cone(&s, c))).0;
+            reads = reads.max(elapsed);
+        }
+        let all = start.elapsed();
+        let mut view = Duration::ZERO;
+        for step in 0..s.rows() {
+            view = view.max(time(|| engine::analysis::shapes::shapes_at(&s, step)).0);
+            view = view.max(time(|| engine::analysis::graph::graph_at(&s, step)).0);
+            for c in &a.candidates {
+                view = view.max(time(|| a.dp_view(&s, c, step)).0);
+            }
+        }
+        for (sample, t) in samples
+            .iter_mut()
+            .zip([calls, shapes, dp, reads, view, all])
+        {
+            sample.push(t);
+        }
+    }
+    row.analysis = samples.map(median);
     Ok(row)
 }
 
@@ -229,6 +260,11 @@ pub fn table(rows: &[Row]) -> String {
             ms(r.json),
             ms(engine),
         ));
+    }
+    s.push_str("\n| analyses (ms) | calls | shapes | DP detection | reads + cone max | view max | background total |\n|---|---|---|---|---|---|---|\n");
+    for r in rows {
+        let times = r.analysis.map(|t| format!("{:.3}", t.as_secs_f64() * 1e3));
+        s.push_str(&format!("| {} | {} |\n", r.name, times.join(" | ")));
     }
     s
 }

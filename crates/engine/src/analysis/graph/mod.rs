@@ -159,7 +159,7 @@ fn edge_scene(es: Vec<(i64, i64, Option<i64>)>, m: &VisualMemory, limit: usize) 
     }
     g
 }
-fn heap_scene(c: &GCell) -> Option<GraphScene> {
+pub fn read_heap(c: &GCell) -> Option<Vec<String>> {
     if c.container_kind.as_deref()?.to_lowercase() != "priority_queue"
         || c.placeholders
         || c.children.is_empty()
@@ -183,6 +183,10 @@ fn heap_scene(c: &GCell) -> Option<GraphScene> {
             return None;
         }
     }
+    Some(labels)
+}
+fn heap_scene(c: &GCell) -> Option<GraphScene> {
+    let labels = read_heap(c)?;
     let mut g = GraphScene::empty(GraphKind::Tree);
     g.nodes = labels
         .iter()
@@ -237,19 +241,21 @@ fn pointer_scene(shapes: &[super::shapes::ShapeModel]) -> Option<GraphScene> {
 
 pub fn has_graph_content(m: &VisualMemory, matrices: bool) -> bool {
     for c in containers(m) {
-        if read_weighted_adj_list(&c).is_some() || read_edge_list(&c).is_some() {
+        if matrices && read_edge_list(&c).is_some() {
             return true;
         }
         if matrices {
             if let Some(x) = read_matrix(&c) {
                 if x.iter().all(|r| r.iter().all(|v| v.parse::<i64>().is_ok()))
-                    || is_char_matrix(&c) && !x.first().unwrap_or(&vec![]).is_empty()
+                    || is_char_matrix(&c)
+                        && !x[0].is_empty()
+                        && x.iter().all(|row| row.len() == x[0].len())
                 {
                     return true;
                 }
             }
         }
-        if heap_scene(&c).is_some() {
+        if read_heap(&c).is_some() {
             return true;
         }
     }

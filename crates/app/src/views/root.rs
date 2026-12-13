@@ -5,7 +5,7 @@ use super::{
 use crate::{
     keymap::*,
     run::{reads_stdin, RunState},
-    state::AppState,
+    state::{AppState, View},
     theme::{button, dots, text, Theme as T},
 };
 use eframe::egui::*;
@@ -27,7 +27,7 @@ fn shortcuts(ctx: &Context, s: &mut AppState) {
         editable: ctx.wants_keyboard_input(),
         palette: s.palette.is_some(),
         help: s.help,
-        heap: false,
+        heap: s.panels.heap.is_some(),
         loading: s.run.busy(),
     };
     let mut actions = vec![];
@@ -50,6 +50,7 @@ fn shortcuts(ctx: &Context, s: &mut AppState) {
                 Key::Enter => "Enter",
                 Key::Home => "Home",
                 Key::End => "End",
+                Key::T => "t",
                 Key::K => "k",
                 Key::Questionmark => "?",
                 Key::Slash if m.shift => "?",
@@ -67,16 +68,23 @@ fn shortcuts(ctx: &Context, s: &mut AppState) {
             if key == "Enter" && c.loading {
                 c.loading = false
             }
-            let hit =
-                if c.trace && !c.help && !c.palette && m.shift && !m.alt && !m.ctrl && !m.mac_cmd {
-                    match key {
-                        "ArrowLeft" => Some(Action::PrevHit),
-                        "ArrowRight" => Some(Action::NextHit),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
+            let hit = if c.trace
+                && !c.heap
+                && !c.help
+                && !c.palette
+                && m.shift
+                && !m.alt
+                && !m.ctrl
+                && !m.mac_cmd
+            {
+                match key {
+                    "ArrowLeft" => Some(Action::PrevHit),
+                    "ArrowRight" => Some(Action::NextHit),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             if let Some(a) = hit.or_else(|| resolve_shortcut(&d, &c)) {
                 actions.push(a);
                 false
@@ -86,6 +94,19 @@ fn shortcuts(ctx: &Context, s: &mut AppState) {
         })
     });
     for a in actions {
+        if a == Action::Stop {
+            let p = &mut s.panels;
+            let closed = match p.view {
+                View::Calls | View::Log => p.calls.close_detail(),
+                View::Graph => p.graph.selected.take().is_some(),
+                View::Shapes => p.shapes.selected.take().is_some(),
+                View::Dp => p.dp.selected.take().is_some(),
+                _ => false,
+            };
+            if closed {
+                continue;
+            }
+        }
         s.act(a)
     }
 }
@@ -168,20 +189,146 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                     ub_pane::show(&mut pane(ui, rect, "diagnosis"), error);
                     top = rect.bottom() + 5.;
                 }
-                let rect = Rect::from_min_max(pos2(right.left(), top + 1.), right.max);
-                if let Some(frame) = s.frames.show(ctx, &session, step, rect.width(), font) {
-                    let clicked = memory_pane::paint(
-                        &mut pane(ui, rect, "memory"),
-                        &frame.model,
-                        &frame.geometry,
-                        &frame.changes,
-                        &frame.toggles,
-                        font,
-                    );
-                    s.rendered = true;
-                    if let Some(id) = clicked {
-                        s.frames.toggle(id);
-                        ctx.request_repaint()
+                let strip = Rect::from_min_size(
+                    pos2(right.left() + 8., top + 5.),
+                    vec2(right.width() - 16., 34.),
+                );
+                ScrollArea::horizontal().id_salt("views").show(
+                    &mut pane(ui, strip, "tabs"),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            for (view, title) in [
+                                (View::Memory, "Memory"),
+                                (View::Calls, "Call tree"),
+                                (View::Log, "Call log"),
+                                (View::Heap, "Heap"),
+                                (View::Shapes, "Shapes"),
+                                (View::Graph, "Graph"),
+                                (View::Dp, "DP"),
+                            ] {
+                                let (tab, _) = ui.allocate_exact_size(
+                                    vec2(title.len() as f32 * 7.5 + 14., 24.),
+                                    Sense::hover(),
+                                );
+                                if view == s.panels.view {
+                                    ui.painter().rect_filled(tab, 0., T::YELLOW);
+                                }
+                                if button(ui, tab, title) {
+                                    s.panels.view = view;
+                                }
+                            }
+                        });
+                    },
+                );
+                let rect = Rect::from_min_max(pos2(right.left(), strip.bottom()), right.max);
+                let mut body = pane(ui, rect.shrink(9.), "analysis");
+                let panels = &mut s.panels;
+                match panels.view {
+                    View::Memory | View::Heap => {
+                        if let Some(frame) = s.frames.show(ctx, &session, step, rect.width(), font)
+                        {
+                            s.rendered = true;
+                            if panels.view == View::Heap {
+                                super::heap_tree::show(
+                                    &mut body,
+                                    &frame.model,
+                                    &frame.changes,
+                                    None,
+                                );
+                            } else {
+                                let clicked = memory_pane::paint(
+                                    &mut pane(ui, rect, "memory"),
+                                    &frame.model,
+                                    &frame.geometry,
+                                    &frame.changes,
+                                    &frame.toggles,
+                                    font,
+                                    |id| {
+                                        if panels.ready {
+                                            s.chips.label(&session, id)
+                                        } else {
+                                            None
+                                        }
+                                    },
+                                );
+                                if let Some(id) = panels.heap.as_ref() {
+                                    if super::heap_tree::popup(
+                                        ctx,
+                                        &frame.model,
+                                        &frame.changes,
+                                        id,
+                                    ) {
+                                        panels.heap = None;
+                                    }
+                                }
+                                if let Some(i) = clicked {
+                                    let cell = frame.model.cells.cell(i);
+                                    let id = frame.model.cells.get(cell.id);
+                                    if frame.toggles.contains_key(&i) {
+                                        s.frames.toggle(i);
+                                    } else if cell.container_kind.is_some_and(|k| {
+                                        frame.model.cells.get(k) == "priority_queue"
+                                    }) {
+                                        panels.heap = Some(id.to_owned());
+                                    } else {
+                                        match s.chips.toggle(&session, id, s.automated) {
+                                            Ok(true) => {
+                                                panels.dp.table = Some(id.to_owned());
+                                                panels.dp.selected = None;
+                                                panels.view = View::Dp;
+                                            }
+                                            Ok(false) => {}
+                                            Err(e) => {
+                                                s.error = Some(format!(
+                                                    "Saving table preference failed · {e}"
+                                                ))
+                                            }
+                                        }
+                                    }
+                                    ctx.request_repaint()
+                                }
+                            }
+                        }
+                    }
+                    _ if !panels.ready => {
+                        body.monospace(if panels.work.as_ref().is_some_and(|w| w.failed) {
+                            "Analysis failed"
+                        } else {
+                            "Updating…"
+                        });
+                    }
+                    view => {
+                        s.rendered = true;
+                        match view {
+                            View::Calls | View::Log => super::call_tree::show(
+                                &mut body,
+                                &session,
+                                step,
+                                &mut panels.calls,
+                                view == View::Log,
+                            ),
+                            View::Shapes => super::shape_panel::show(
+                                &mut body,
+                                &session,
+                                step,
+                                &mut panels.shapes,
+                            ),
+                            View::Graph => super::graph_panel::show(
+                                &mut body,
+                                &session,
+                                step,
+                                &mut panels.graph,
+                            ),
+                            View::Dp => super::dp_panel::show(
+                                &mut body,
+                                &session,
+                                step,
+                                &mut panels.dp,
+                                &s.chips,
+                                s.automated,
+                            ),
+                            _ => unreachable!(),
+                        }
                     }
                 }
             } else {

@@ -87,8 +87,7 @@ fn states_labels_and_variable_inspection_follow_invocation() {
     let leaf = tree
         .nodes
         .iter()
-        .filter(|n| n.func_name == "fib" && n.children.is_empty())
-        .last()
+        .rfind(|n| n.func_name == "fib" && n.children.is_empty())
         .unwrap();
     assert!(matches!(node_state(leaf, 0), NodeState::Future));
     assert_eq!(

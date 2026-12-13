@@ -109,7 +109,8 @@ fn roots(m: &VisualMemory) -> Vec<u32> {
     v.extend(m.heap.start..m.heap.start + m.heap.len);
     v
 }
-fn find_maps(id: u32, m: &VisualMemory, out: &mut Vec<(String, String, Vec<(String, String)>)>) {
+type MapSnapshot = (String, String, Vec<(String, String)>);
+fn find_maps(id: u32, m: &VisualMemory, out: &mut Vec<MapSnapshot>) {
     let c = m.cells.cell(id);
     if c.container_kind
         .is_some_and(|k| matches!(m.cells.get(k), "map" | "unordered_map"))

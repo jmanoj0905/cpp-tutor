@@ -3,6 +3,9 @@ use std::collections::HashMap;
 pub type Coord = Vec<i64>;
 
 pub fn subscript_occurrences(text: &str, name: &str) -> Vec<Vec<String>> {
+    if name.is_empty() {
+        return vec![];
+    }
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -15,7 +18,7 @@ pub fn subscript_occurrences(text: &str, name: &str) -> Vec<Vec<String>> {
                     || bytes[i - 1] == b'.'))
         {
             let mut p = i + name.len();
-            while p < bytes.len() && bytes[p] == b' ' {
+            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
                 p += 1;
             }
             if p < bytes.len() && bytes[p] == b'[' {
@@ -24,7 +27,7 @@ pub fn subscript_occurrences(text: &str, name: &str) -> Vec<Vec<String>> {
                     if let Some(end) = match_bracket(text, p) {
                         indices.push(text[p + 1..end].trim().to_owned());
                         p = end + 1;
-                        while p < bytes.len() && bytes[p] == b' ' {
+                        while p < bytes.len() && bytes[p].is_ascii_whitespace() {
                             p += 1;
                         }
                     } else {
@@ -77,7 +80,7 @@ pub fn is_assignment_lhs(text: &str, name: &str) -> bool {
     }
     let bytes = t.as_bytes();
     let mut p = name.len();
-    while p < bytes.len() && bytes[p] == b' ' {
+    while p < bytes.len() && bytes[p].is_ascii_whitespace() {
         p += 1;
     }
     if p >= bytes.len() || bytes[p] != b'[' {
@@ -88,7 +91,7 @@ pub fn is_assignment_lhs(text: &str, name: &str) -> bool {
             return false;
         };
         p = close + 1;
-        while p < bytes.len() && bytes[p] == b' ' {
+        while p < bytes.len() && bytes[p].is_ascii_whitespace() {
             p += 1;
         }
     }

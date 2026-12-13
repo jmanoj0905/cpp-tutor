@@ -11,7 +11,14 @@ pub struct KeyedProjection {
 }
 pub fn project_keys(keys: &[String]) -> KeyedProjection {
     let mut p = KeyedProjection::default();
-    if !keys.is_empty() && keys.iter().all(|k| k.chars().all(|c| c.is_ascii_digit())) {
+    // Sparse IDs are valid map keys. Avoid turning one large key into
+    // billions of empty cells. The compact projection preserves key labels.
+    const MAX_CELLS: usize = 100_000;
+    if !keys.is_empty()
+        && keys.iter().all(|k| {
+            k.bytes().all(|c| c.is_ascii_digit()) && k.parse::<usize>().is_ok_and(|i| i < MAX_CELLS)
+        })
+    {
         let mut max = 0;
         for k in keys {
             if let Ok(n) = k.parse::<usize>() {
@@ -28,7 +35,21 @@ pub fn project_keys(keys: &[String]) -> KeyedProjection {
         .iter()
         .map(|k| parse_pair(k))
         .collect::<Option<Vec<_>>>();
-    if let Some(pairs) = pairs.filter(|_| !keys.is_empty()) {
+    if let Some(pairs) = pairs.filter(|pairs| {
+        let r = pairs
+            .iter()
+            .map(|p| p.0)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let c = pairs
+            .iter()
+            .map(|p| p.1)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        !keys.is_empty() && r.saturating_mul(c) <= MAX_CELLS
+    }) {
         let (mut rows, mut cols) = (0, 0);
         for (k, (r, c)) in keys.iter().zip(pairs) {
             rows = rows.max(r + 1);

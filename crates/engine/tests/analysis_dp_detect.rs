@@ -81,3 +81,179 @@ fn rehash_keeps_key_ids() {
     assert_eq!(before.coord_of_key["9"], after.coord_of_key["9"]);
     assert_eq!(before.coord_of_key["2"], after.coord_of_key["2"]);
 }
+
+#[test]
+fn sparse_keys_preserve_labels_without_a_dense_grid() {
+    for k in ["999999999", "(99999, 99999)"] {
+        let p = project_keys(&[k.to_owned()]);
+        assert_eq!(p.dims, [1]);
+        assert!(!p.numeric);
+        assert_eq!(p.label_at["0"], k);
+        assert_eq!(p.coord_of_key[k], [0]);
+    }
+}
+
+#[test]
+fn index_expressions_with_secondary_arrays_reject_invalid_coordinates() {
+    use engine::analysis::dp::{
+        eval_index_expr,
+        ArrayValue::{Array, Scalar},
+    };
+    let env = HashMap::from([("i".into(), 5), ("j".into(), 2), ("n".into(), 10)]);
+    let row = |xs: &[i64]| Array(xs.iter().copied().map(Scalar).collect());
+    let arrays = HashMap::from([
+        ("coins".into(), row(&[1, 3, 4])),
+        ("w".into(), row(&[1, 3, 4, 5])),
+        ("grid".into(), Array(vec![row(&[1, 2]), row(&[3, 4])])),
+    ]);
+    for (src, n) in [
+        ("i", 5),
+        ("i - 1", 4),
+        ("i-2", 3),
+        ("j + 1", 3),
+        ("2 * i", 10),
+        ("n / 3", 3),
+        ("-n / 3", -3),
+        ("n % 3", 1),
+        ("(i + j) * 2", 14),
+        ("-i + 6", 1),
+        ("7", 7),
+        ("coins[j]", 4),
+        ("n - coins[0]", 9),
+        ("i - coins[j - 1]", 2),
+        ("w[i - 4] * 2", 6),
+        ("grid[1][0]", 3),
+        ("grid[j - 2][j - 1]", 2),
+    ] {
+        assert_eq!(eval_index_expr(src, &env, &arrays), Some(n), "{src}");
+    }
+    for src in [
+        "k",
+        "f(i)",
+        "i++",
+        "arr[i]",
+        "i / 0",
+        "i % 0",
+        "(int)i",
+        "",
+        "i +",
+        "coins[9]",
+        "coins[j - 5]",
+        "coins[k]",
+        "coins",
+        "coins[0][0]",
+        "grid[0]",
+        "other[0]",
+    ] {
+        assert_eq!(eval_index_expr(src, &env, &arrays), None, "{src}");
+    }
+}
+
+#[test]
+fn read_set_preserves_source_order_and_skips_unknown_indices() {
+    use engine::analysis::dp::{count_subscripts, resolve_occurrences, subscript_occurrences};
+    let env = HashMap::from([("i".into(), 2), ("j".into(), 3)]);
+    let one = "dp[i] = dp[i - 1] + dp[i - 2];";
+    let two = "dp[i][j] = dp[i - 1][j] + dp[i][j - 1];";
+    assert_eq!(
+        subscript_occurrences(one, "dp"),
+        [["i"], ["i - 1"], ["i - 2"]]
+    );
+    assert_eq!(
+        subscript_occurrences(two, "dp"),
+        [["i", "j"], ["i - 1", "j"], ["i", "j - 1"]]
+    );
+    assert!(subscript_occurrences("memo2[i] = xdp[i];", "dp").is_empty());
+    assert_eq!(
+        subscript_occurrences("if (memo[n] != -1) return memo[n];", "memo"),
+        [["n"], ["n"]]
+    );
+    assert_eq!(
+        resolve_occurrences(two, "dp", &env, &HashMap::new()),
+        [[2, 3], [1, 3], [2, 2]]
+    );
+    assert_eq!(
+        resolve_occurrences("dp[i] = dp[f(i)] + dp[i - 1];", "dp", &env, &HashMap::new()),
+        [[2], [1]]
+    );
+    assert_eq!(count_subscripts(one, "dp"), 3);
+    assert_eq!(count_subscripts("a[i] = i * 2;", "a"), 1);
+}
+
+#[test]
+fn statements_stop_at_braces_comments_and_the_lookahead_limit() {
+    use engine::analysis::dp::statement_at_exec_line;
+    for (source, line, expected) in [
+        (
+            "  dp[i] = dp[i-1] + dp[i-2];",
+            1,
+            "dp[i] = dp[i-1] + dp[i-2];",
+        ),
+        (
+            "if (dp[n] != -1) {\n    return dp[n];\n}",
+            1,
+            "if (dp[n] != -1) {",
+        ),
+        (
+            "if (dp[n] != -1) {\n    return dp[n];\n}",
+            2,
+            "return dp[n];",
+        ),
+        (
+            "if (s[i] == s[j]\n    && dp[i+1][j-1]) {\n  dp[i][j] = true;\n}",
+            1,
+            "if (s[i] == s[j] && dp[i+1][j-1]) {",
+        ),
+        (
+            "printf(\"dp[%d) = \", i);\nnext();",
+            1,
+            "printf(\"dp[%d) = \", i);",
+        ),
+        (
+            "dp[i] = 1; // dp[i-1] + dp[i-2]\ndp[j] = 2;",
+            1,
+            "dp[i] = 1;",
+        ),
+        (
+            "dp[i] = dp[i-1]\n + dp[i-2];",
+            2,
+            "dp[i] = dp[i-1] + dp[i-2];",
+        ),
+        (
+            "dp[i] = min(\n dp[i-1],\n dp[i-2]\n);",
+            4,
+            "dp[i] = min( dp[i-1], dp[i-2] );",
+        ),
+        (
+            "if (coins[k] <= a && dp[a - coins[k]] + 1 < dp[a])\n  dp[a] = dp[a - coins[k]] + 1;",
+            2,
+            "dp[a] = dp[a - coins[k]] + 1;",
+        ),
+    ] {
+        let lines: Vec<_> = source.lines().map(str::to_owned).collect();
+        let statements = reassemble_statements(&lines);
+        assert_eq!(
+            statement_at_exec_line(&lines, &statements, line),
+            expected,
+            "{source}"
+        );
+    }
+    let lines: Vec<_> = "f(\n1,\n2,\n3,\n4,\n5,\n6,\n7,\n8,\n9,"
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let statements = reassemble_statements(&lines);
+    assert_eq!(statements.len(), 10);
+    assert_eq!(statements[0], "f( 1, 2, 3, 4, 5, 6, 7,");
+}
+
+#[test]
+fn keyed_projection_retains_first_write_order_for_negative_keys_and_handles_empty_maps() {
+    let p = project_keys(&["-1".into(), "8".into()]);
+    assert!(!p.numeric);
+    assert_eq!(p.dims, [2]);
+    assert_eq!(p.label_at["0"], "-1");
+    let p = project_keys(&[]);
+    assert_eq!(p.dims, [0]);
+    assert!(p.coord_of_key.is_empty());
+}

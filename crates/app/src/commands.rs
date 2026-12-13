@@ -40,6 +40,17 @@ pub fn commands(trace: bool, s: &Settings, query: &str) -> Vec<Command> {
         })
     };
     if trace {
+        for (id, title, key) in [
+            ("show-memory", "Memory", ""),
+            ("toggle-tree", "Call tree", "T"),
+            ("call-log", "Call log", ""),
+            ("show-shapes", "Lists, trees and tries", ""),
+            ("show-graph", "Graph and grid", ""),
+            ("show-dp", "DP tables", ""),
+            ("show-heap", "Priority queue tree", ""),
+        ] {
+            add(id, title, "", key, "Views");
+        }
         add("stop", "Stop trace", "", "Esc", "Actions");
         add("clear-bp", "Clear all breakpoints", "remove", "", "Actions");
         for (id, title, hint) in [

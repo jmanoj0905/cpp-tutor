@@ -22,3 +22,14 @@ recursion/nqueens 117 recursion-nqueens
 dp/compile-error 1 dp-compile-error
 graph/shortestPathDAG 240 graph-shortestPathDAG
 CASES
+
+while read -r fixture step view; do
+  "$app" --shot "$fixture" --step "$step" --view "$view" --out "$shots/native-$view.png"
+done <<'CASES'
+recursion/fib 20 calls
+recursion/fib 31 log
+shapes/list-reverse 22 shapes
+graph/dijkstra 61 graph
+stl/adaptor 6 heap
+dp/edit-distance 36 dp
+CASES

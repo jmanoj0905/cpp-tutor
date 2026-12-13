@@ -72,3 +72,24 @@ fn trie_follows_slot_sorted_nary_edges_and_width_is_text_based() {
     assert!(shape_node_width("0123456789") > 44.0);
     assert!(l.width >= 88.0 + S_H_GAP);
 }
+
+#[test]
+fn transient_back_edges_do_not_recurse_into_the_root() {
+    for kind in [ShapeKind::Tree, ShapeKind::Trie] {
+        let shape = ShapeModel {
+            kind,
+            groups: vec![vec!["a".into(), "b".into()]],
+            edges: [("a", "b"), ("b", "a")]
+                .map(|(from, to)| ShapeEdge {
+                    from_id: from.into(),
+                    to_id: to.into(),
+                    slot: 0,
+                    cycle_back: false,
+                })
+                .to_vec(),
+        };
+        let layout = layout_shape(&shape, |_| 44.);
+        assert_eq!(layout.pos.len(), 2);
+        assert!(layout.pos["a"].y < layout.pos["b"].y);
+    }
+}

@@ -10,7 +10,7 @@ pub fn reveal_active_on_next_paint(ctx: &egui::Context) {
 }
 
 /// Paint the memory model into a clipped, two-column scrollable canvas.
-/// Returns the arena index of a clicked string header toggle.
+/// Return the arena index of a clicked header action.
 pub fn paint(
     ui: &mut egui::Ui,
     mem: &VisualMemory,
@@ -18,6 +18,7 @@ pub fn paint(
     changed: &ChangedSet,
     toggles: &std::collections::HashMap<u32, Vec<String>>,
     font_px: f32,
+    chip: impl Fn(&str) -> Option<&'static str>,
 ) -> Option<u32> {
     let width = layout.content_size.0.max(ui.available_width());
     let height = layout.content_size.1.max(ui.available_height());
@@ -118,12 +119,17 @@ pub fn paint(
                     r.min,
                     Pos2::new(r.right(), canvas.top() + b.value_rect.bottom + 4.),
                 );
-                let value_right = r.right()
-                    - if toggles.contains_key(&b.cell) {
-                        39.
-                    } else {
-                        6.
-                    };
+                let action = if toggles.contains_key(&b.cell) {
+                    Some("↔")
+                } else if cell
+                    .container_kind
+                    .is_some_and(|k| mem.cells.get(k) == "priority_queue")
+                {
+                    Some("tree")
+                } else {
+                    chip(mem.cells.get(cell.id))
+                };
+                let value_right = r.right() - if action.is_some() { 39. } else { 6. };
                 let full_type = cell.ty.map(|ty| mem.cells.get(ty)).unwrap_or("");
                 if !full_type.is_empty() || b.clamped {
                     ui.interact(header, Id::new(("cell-details", b.cell)), Sense::hover())
@@ -162,7 +168,7 @@ pub fn paint(
                     + 5.0;
                 if let Some(ty) = cell.ty {
                     let ty = mem.cells.get(ty);
-                    if let Some(tr) = b.type_rect.filter(|_| !toggles.contains_key(&b.cell)) {
+                    if let Some(tr) = b.type_rect.filter(|_| action.is_none()) {
                         let rr = to_screen(tr);
                         dotted(&painter, rr, Theme::INK);
                         painter.text(
@@ -218,7 +224,7 @@ pub fn paint(
                     FontId::monospace(font_px),
                     value_color,
                 );
-                if toggles.contains_key(&b.cell) {
+                if let Some(action) = action {
                     let toggle = ERect::from_min_size(
                         Pos2::new(r.right() - 33.0, r.top() + 3.0),
                         Vec2::new(29.0, font_px + 4.0),
@@ -232,7 +238,7 @@ pub fn paint(
                     painter.text(
                         toggle.center(),
                         Align2::CENTER_CENTER,
-                        "↔",
+                        action,
                         FontId::monospace(font_px),
                         Theme::BLUE,
                     );

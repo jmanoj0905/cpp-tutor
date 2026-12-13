@@ -273,7 +273,7 @@ fn make_label(name: &str, args: &[CallArgument]) -> String {
 }
 
 fn live_at(node: &CallTreeNode, step: usize) -> bool {
-    node.enter_step <= step && node.exit_step.map_or(true, |exit| step <= exit)
+    node.enter_step <= step && node.exit_step.is_none_or(|exit| step <= exit)
 }
 
 pub fn node_state(n: &CallTreeNode, step: usize) -> NodeState {
@@ -347,7 +347,7 @@ pub fn inspect_variable(
     name: &str,
     step: usize,
 ) -> Option<InspectedVariable> {
-    if step >= s.rows() {
+    if step >= s.rows() || !live_at(n, step) {
         return None;
     }
     let frame_idx = frame_index(s, n, step)?;
@@ -397,12 +397,8 @@ fn own_cell(cell: &Cell, mem: &VisualMemory, name_override: &str, node_id: usize
     }
 }
 
-fn find_cell<'a>(mem: &'a VisualMemory, id: crate::model::Str) -> Option<&'a Cell> {
-    fn in_range<'a>(
-        mem: &'a VisualMemory,
-        range: CellRange,
-        id: crate::model::Str,
-    ) -> Option<&'a Cell> {
+fn find_cell(mem: &VisualMemory, id: crate::model::Str) -> Option<&Cell> {
+    fn in_range(mem: &VisualMemory, range: CellRange, id: crate::model::Str) -> Option<&Cell> {
         for cell in mem.cells.cells(range) {
             if cell.id == id {
                 return Some(cell);

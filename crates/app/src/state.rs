@@ -33,7 +33,79 @@ pub struct Palette {
     pub selection: usize,
     pub focus: bool,
 }
+/// A detached build can finish after the user stops. Dropping the receiver
+/// discards its result and never joins a worker on the UI thread.
+pub struct Background<T> {
+    rx: std::sync::mpsc::Receiver<T>,
+    value: Option<T>,
+    pub failed: bool,
+}
+impl<T: Send + 'static> Background<T> {
+    pub fn start(build: impl FnOnce() -> T + Send + 'static) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(build());
+        });
+        Self {
+            rx,
+            value: None,
+            failed: false,
+        }
+    }
+    pub fn poll(&mut self) -> Option<&T> {
+        if self.value.is_none() {
+            match self.rx.try_recv() {
+                Ok(v) => self.value = Some(v),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.failed = true,
+                Err(_) => {}
+            }
+        }
+        self.value.as_ref()
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum View {
+    #[default]
+    Memory,
+    Calls,
+    Log,
+    Shapes,
+    Graph,
+    Dp,
+    Heap,
+}
+#[derive(Default)]
+pub struct Panels {
+    pub view: View,
+    pub calls: crate::views::call_tree::State,
+    pub shapes: crate::views::shape_panel::State,
+    pub heap: Option<String>,
+    pub dp: crate::views::dp_panel::State,
+    pub graph: crate::views::graph_panel::State,
+    pub work: Option<Background<()>>,
+    pub ready: bool,
+}
+impl Panels {
+    fn start(session: std::sync::Arc<engine::Session>) -> Self {
+        Self {
+            work: Some(Background::start(move || {
+                session.call_tree();
+                session.shape_info();
+                session.graph_history();
+                let dp = session.dp();
+                for c in dp.dp_candidates() {
+                    dp.read_steps(&session, c);
+                    dp.cone(&session, c);
+                }
+            })),
+            ..Self::default()
+        }
+    }
+}
 pub struct AppState {
+    pub panels: Panels,
+    pub chips: crate::views::dp_panel::ChipStore,
     pub settings: Settings,
     pub source: String,
     pub lang: Lang,
@@ -79,6 +151,8 @@ impl AppState {
         let worker = Worker::new(ctx.clone());
         let _ = worker.tx.send(Job::Check);
         Self {
+            panels: Panels::default(),
+            chips: crate::views::dp_panel::ChipStore::open(automated),
             settings,
             worker,
             source: SAMPLE.into(),
@@ -134,6 +208,14 @@ impl AppState {
                 _ => {}
             }
         }
+        if let Some(work) = self.panels.work.as_mut() {
+            if work.poll().is_some() {
+                self.panels.ready = true;
+                self.panels.work = None;
+            } else if !work.failed {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
         if self.run.busy() {
             ctx.request_repaint_after(Duration::from_millis(60))
         }
@@ -175,11 +257,13 @@ impl AppState {
                     self.elapsed.stop(Instant::now());
                     self.generation.cancel();
                     let s = self.run.session().unwrap();
+                    self.panels = Panels::start(s.clone());
                     self.player = Player::new((0..s.rows()).map(|i| s.row(i).line));
                 }
                 Effect::EnterEdit => {
                     self.elapsed.stop(Instant::now());
                     self.generation.cancel();
+                    self.panels = Panels::default();
                     self.player = Player::default();
                     self.frames = Frames::default();
                     self.focus = true;
@@ -215,6 +299,14 @@ impl AppState {
                 self.help = !self.help;
                 self.focus = self.editable() && !self.help;
             }
+            ToggleTree => {
+                self.panels.view = if self.panels.view == View::Calls {
+                    View::Memory
+                } else {
+                    View::Calls
+                }
+            }
+            CloseHeap => self.panels.heap = None,
             Prev => self.player.prev(),
             Next => self.player.next(),
             First => self.player.first(),
@@ -238,6 +330,13 @@ impl AppState {
             "ln-rel" => self.settings.line_numbers = LineNumbers::Relative,
             "ln-abs" => self.settings.line_numbers = LineNumbers::Absolute,
             "clear-bp" => self.player.clear(),
+            "show-memory" => self.panels.view = View::Memory,
+            "toggle-tree" => self.act(Action::ToggleTree),
+            "show-graph" => self.panels.view = View::Graph,
+            "show-shapes" => self.panels.view = View::Shapes,
+            "show-heap" => self.panels.view = View::Heap,
+            "show-dp" => self.panels.view = View::Dp,
+            "call-log" => self.panels.view = View::Log,
             "help" => self.act(Action::ToggleHelp),
             "visualize" => self.act(Action::Visualize),
             "stop" => self.act(Action::Stop),

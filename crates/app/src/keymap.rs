@@ -37,6 +37,7 @@ pub enum Action {
 pub const SHORTCUT_TABLE: &[(&str, &str)] = &[
     ("Cmd + Enter", "Visualize or restart execution"),
     ("Left / Right", "Previous / next step (hold to scrub)"),
+    ("T", "Toggle memory and call tree"),
     ("Home / End", "First / last step"),
     ("Shift + Left / Right", "Previous / next breakpoint"),
     ("Click line number", "Toggle a breakpoint in playback"),

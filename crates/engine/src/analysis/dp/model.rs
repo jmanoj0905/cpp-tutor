@@ -250,7 +250,7 @@ pub(super) fn array_env(mem: &VisualMemory, s: &Session, step: usize) -> ArrayEn
     env
 }
 fn array_value(c: &Cell, m: &VisualMemory) -> Option<ArrayValue> {
-    if c.kind != Kind::Array && !c.container_kind.is_some_and(|k| m.cells.get(k) == "vector") {
+    if c.kind != Kind::Array && c.container_kind.is_none_or(|k| m.cells.get(k) != "vector") {
         return None;
     }
     let r = c.children?;

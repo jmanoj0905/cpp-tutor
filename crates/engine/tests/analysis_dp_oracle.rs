@@ -102,3 +102,35 @@ fn realloc_keeps_table_identity() {
         );
     }
 }
+
+#[test]
+#[ignore = "Docker recording"]
+fn rehash_does_not_emit_phantom_writes() {
+    if std::env::var_os("CPP_TUTOR_DOCKER").is_none() {
+        return;
+    }
+    let src = r#"#include <unordered_map>
+int main() {
+    std::unordered_map<int, int> dp;
+    dp[2] = 11;
+    dp[9] = 22;
+    dp.rehash(101);
+    dp[2] = 33;
+    return 0;
+}
+"#;
+    let rec = record_compat(src, Lang::Cpp, "").unwrap();
+    let s = Session::open(&rec).unwrap();
+    let lines = src.lines().map(str::to_owned).collect::<Vec<_>>();
+    let stmts = reassemble_statements(&lines);
+    let tracks = collect_keyed_writes(&s, &lines, &stmts);
+    assert_eq!(tracks, keyed::collect_keyed_writes(&s, &lines, &stmts));
+    let dp = tracks.values().find(|t| t.base.name == "dp").unwrap();
+    let writes: Vec<_> = dp
+        .base
+        .writes
+        .iter()
+        .map(|w| dp.key_order[w.coord[0] as usize].as_str())
+        .collect();
+    assert_eq!(writes, ["2", "9", "2"]);
+}

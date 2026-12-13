@@ -98,7 +98,7 @@ fn roots(mem: &VisualMemory) -> Vec<u32> {
         .map(|(i, _)| mem.globals.start + i as u32)
         .collect::<Vec<_>>();
     for f in &mem.frames {
-        out.extend((f.cells.start..f.cells.start + f.cells.len).into_iter())
+        out.extend(f.cells.start..f.cells.start + f.cells.len)
     }
     out.extend(mem.heap.start..mem.heap.start + mem.heap.len);
     out

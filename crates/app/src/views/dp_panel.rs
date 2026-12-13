@@ -92,6 +92,7 @@ pub struct State {
     pub table: Option<String>,
     pub selected: Option<Coord>,
     reads: bool,
+    order: bool,
 }
 fn rc(c: &[i64]) -> (usize, usize) {
     match c {
@@ -147,6 +148,7 @@ pub fn show(
         ui.separator();
         ui.selectable_value(&mut state.reads, false, "Writes");
         ui.selectable_value(&mut state.reads, true, "Reads");
+        ui.checkbox(&mut state.order, "Fill order");
     });
     let Some(c) = state.table.as_deref().and_then(|i| a.promote(i)) else {
         ui.monospace("No writes recorded.");
@@ -154,14 +156,15 @@ pub fn show(
     };
     let view = a.dp_view(s, &c, step);
     let (rows, cols) = match c.dims.as_slice() {
-        [r, c] => (*r as usize, *c as usize),
+        [r, c] => (*r, *c),
         [n] => (1, *n),
         _ => return,
     };
+    let order = fill_order(&view.cells);
     let heat = if state.reads {
         read_counts(&a.read_steps(s, &c), step)
     } else {
-        fill_order(&view.cells)
+        order.clone()
     };
     let max = heat.values().max().copied().unwrap_or(1) as f32;
     if automated && state.selected.is_none() {
@@ -175,10 +178,13 @@ pub fn show(
     let cone = a.cone(s, &c);
     let adjacent = state.selected.as_ref().and_then(|p| cone.get(&coord(p)));
     ui.monospace(format!(
-        "{} × {}   ·   {:?}   ·   {} reads   ·   {} hits",
+        "{} × {}   ·   {}   ·   {} reads   ·   {} hits",
         rows,
         cols,
-        c.mode,
+        match c.mode {
+            DpMode::TopDown => "top-down",
+            DpMode::BottomUp => "bottom-up",
+        },
         view.reads.len(),
         view.reads.iter().filter(|r| r.hit).count()
     ));
@@ -203,6 +209,26 @@ pub fn show(
                 }
             });
             if let Some(reason) = cell.write_step.and_then(|w| explain_write(s, &c, p, w)) {
+                if reason.operands.len() > 1 {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, op) in reason.operands.iter().enumerate() {
+                            let label = format!(
+                                "{} = {}",
+                                op.text,
+                                op.value
+                                    .map(|n| n.to_string())
+                                    .unwrap_or_else(|| "?".into())
+                            );
+                            ui.label(RichText::new(label).monospace().color(
+                                if reason.winner == Some(i) {
+                                    T::BLUE
+                                } else {
+                                    T::SOFT
+                                },
+                            ));
+                        }
+                    });
+                }
                 ui.monospace(format!(
                     "{} {} {}   →   {}",
                     reason.lhs, reason.assign, reason.rhs, reason.written
@@ -259,12 +285,17 @@ pub fn show(
                 );
             }
             if d >= DIGIT_MIN {
+                let label = if state.order {
+                    order.get(&k).map(usize::to_string).unwrap_or_default()
+                } else {
+                    cell.value.clone()
+                };
                 painter
                     .with_clip_rect(rect.intersect(painter.clip_rect()))
                     .text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        &cell.value,
+                        &label,
                         FontId::monospace(12.),
                         T::INK,
                     );

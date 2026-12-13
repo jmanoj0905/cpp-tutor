@@ -8,6 +8,9 @@ pub fn export(s: &Session) -> Json {
             .map(|step| {
                 graph_at(s, step)
                     .map(|mut scene| {
+                        scene.overlays.fingers.sort_by(|a, b| a.0.cmp(&b.0));
+                        scene.overlays.order.sort_by(|a, b| a.0.cmp(&b.0));
+                        scene.dist.sort_by(|a, b| a.0.cmp(&b.0));
                         scene.overlays.visited.sort();
                         scene.overlays.frontier.sort();
                         scene.overlays.detached.sort();

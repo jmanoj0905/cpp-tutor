@@ -93,7 +93,7 @@ pub fn candidate_kind(m: &VisualMemory, index: u32) -> Option<ShapeKind> {
     if c.kind != Kind::Struct {
         return None;
     }
-    let Some(r) = c.children else { return None };
+    let r = c.children?;
     let ty = c.ty.map(|t| base(m.cells.get(t))).unwrap_or("");
     let children = m.cells.cells(r);
     if children.iter().any(|a| {
@@ -501,13 +501,13 @@ fn build_shape(g: &Group, m: &VisualMemory, mut es: Vec<ShapeEdge>) -> ShapeMode
             .filter(|c| indeg.get(&c.id) == Some(&0))
             .map(|c| c.id.clone())
             .collect();
-        let mut todo = roots
+        let todo = roots
             .iter()
             .filter(|r| f.contains(*r))
             .chain(roots.iter())
             .cloned()
             .chain(g.cells.iter().map(|c| &c.id).cloned());
-        while let Some(root) = todo.next() {
+        for root in todo {
             if !seen.insert(root.clone()) {
                 continue;
             }
@@ -519,7 +519,7 @@ fn build_shape(g: &Group, m: &VisualMemory, mut es: Vec<ShapeEdge>) -> ShapeMode
                 }
                 order.push(id.clone());
                 if let Some(ks) = kids.get(&id) {
-                    for k in ks.iter().rev() {
+                    for k in ks {
                         if !seen.contains(k) {
                             stack.push(k.clone())
                         }

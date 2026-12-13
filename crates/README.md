@@ -50,9 +50,32 @@ cargo run -p cpp-tutor-cli -- gate --analyses --kind calls --only fib,fib18
 ```
 
 The gate checks each trace for `calls`, `shapes`, `graph`, `heap` and `dp`.
-Missing Rust ports report `FAIL(unimplemented)` and return exit code 1.
+Unclassified differences and failed comparisons return exit code 1.
 The report goes to `~/.cache/cpp-tutor/gate-report.md`. A compile error
 without a trace has no analysis reference.
+
+To isolate analysis logic from recorder differences, export both the visual
+and analysis references, then run the full gate with dumps enabled.
+
+```sh
+cargo run --release -p cpp-tutor-cli -- gate --analyses --dump
+(
+  cd frontend
+  ANALYSIS_REPLAY_DIR="$HOME/.cache/cpp-tutor/engine" \
+    npx vitest run tests/analysisReplay.test.ts
+)
+```
+
+The replay runs the web analyses on the desktop's decoded steps and compares
+their outputs with Rust. Run it even if the independent gate reports `DIFF`.
+A passing replay leaves the independent gate result unchanged. Under
+`~/.cache/cpp-tutor/engine/`, the inputs go into `analysis-inputs`, the Rust
+outputs into `analyses` and the web outputs into `ts-replay`.
+
+The release CLI's `bench` command also measures calls, shapes and graph
+history, DP detection, reads and cones, per-step views, and total background
+work. Analysis timings are medians across five fresh sessions per recording.
+The per-step column uses the slowest view in each session.
 
 Maps use sorted key-value pairs and sets use sorted arrays. For edge lists
 above 100,000 nodes the exporter stores an empty `nodes` array and an
@@ -118,8 +141,14 @@ scripts/review-app.sh
 for i in 1 2 3 4 5; do "$app" --launch-probe; done
 ```
 
+During playback, press T to switch between memory and the call tree.
+Use the tabs for the call log, shapes, graph and DP views. Click to inspect
+without seeking. Open a priority queue's heap tree from memory. DP and raw
+display choices persist in `~/Library/Application Support/cpp-tutor/dp-chips.json`.
+
 The screenshot command accepts a fixture name or source path. Steps start at
-one. The review script saves twelve 1440×900 PNGs under
+one. Use `--view calls|log|shapes|graph|heap|dp` to capture an analysis
+instead of the default memory view. The review script saves eighteen PNGs under
 `~/.cache/cpp-tutor/shots`. The benchmark replays every visible step of six
 fixtures after recording each in a warm container with cache reuse disabled.
 Default window size is 1280×800 points. The large window is 1440×900 points.

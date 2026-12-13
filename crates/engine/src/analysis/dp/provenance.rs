@@ -76,7 +76,7 @@ pub fn split_assignment(text: &str, name: &str) -> Option<(String, String)> {
                 let compound = i > 0 && b"+-*/%|&^".contains(&bytes[i - 1]);
                 let lhs = text[..if compound { i - 1 } else { i }].trim();
                 if !lhs_targets(lhs, name) {
-                    continue;
+                    return None;
                 }
                 let rhs = text[i + 1..].trim().trim_end_matches(';').trim().to_owned();
                 let assign = if compound {
@@ -93,33 +93,9 @@ pub fn split_assignment(text: &str, name: &str) -> Option<(String, String)> {
 }
 
 fn lhs_targets(lhs: &str, name: &str) -> bool {
-    let lhs = lhs.trim_end();
-    let Some(rest) = lhs.strip_prefix(name) else {
-        return false;
-    };
-    if rest
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-    {
-        return false;
-    }
-    let mut pos = name.len();
-    while lhs.as_bytes().get(pos) == Some(&b' ') {
-        pos += 1;
-    }
-    let mut saw = false;
-    while lhs.as_bytes().get(pos) == Some(&b'[') {
-        let Some(close) = match_bracket(lhs, pos) else {
-            return false;
-        };
-        pos = close + 1;
-        saw = true;
-        while lhs.as_bytes().get(pos) == Some(&b' ') {
-            pos += 1;
-        }
-    }
-    saw && pos == lhs.len()
+    // A loop header or a condition may precede the assignment on this
+    // source line. Only count whole identifiers, excluding member access.
+    lhs.trim_end().ends_with(']') && !subscript_occurrences(lhs, name).is_empty()
 }
 
 pub fn explain_write(

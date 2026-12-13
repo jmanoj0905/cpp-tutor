@@ -291,6 +291,38 @@ pub(super) fn run_case(case: &Case, cache: &Path, opts: &Options) -> Result<Case
             super::run_engine(&exe, &log, &case.source, rec.end_error.as_deref())?.golden
         };
         let actual = jsonv::parse(&observed)?;
+        if opts.dump {
+            // Separate, explicitly diagnostic inputs for running both ports on
+            // the same recorder. The original references are never overwritten.
+            let params = Json::Arr(
+                (0..session.as_ref().map_or(0, Session::rows))
+                    .map(|i| {
+                        let s = session.as_ref().unwrap();
+                        Json::Arr(
+                            (0..s.row(i).frames.len())
+                                .map(|depth| {
+                                    Json::Arr(
+                                        s.parameter_names(i, depth)
+                                            .into_iter()
+                                            .map(Json::Str)
+                                            .collect(),
+                                    )
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            );
+            let dir = cache.join("engine/analysis-inputs");
+            let input = Json::Obj(vec![
+                ("source".into(), Json::Str(case.source.clone())),
+                ("params".into(), params),
+                ("trace".into(), actual.clone()),
+            ]);
+            std::fs::create_dir_all(&dir)
+                .and_then(|_| std::fs::write(dir.join(&file), input.to_text()))
+                .map_err(|e| format!("analysis inputs: {e}"))?;
+        }
         let timeline = super::compare_goldens(&reference, &actual, true);
         if session.is_none() && timeline.verdict != Verdict::Ok {
             return Err("unexpected compile error in analysis recording".into());

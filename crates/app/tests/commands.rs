@@ -39,3 +39,20 @@ fn context_ranking_dynamic_jump_and_recents() {
         "✓"
     );
 }
+#[test]
+fn analysis_commands_are_trace_only() {
+    let settings = Settings::default();
+    for id in [
+        "toggle-tree",
+        "call-log",
+        "show-graph",
+        "show-dp",
+        "show-shapes",
+    ] {
+        assert!(
+            commands(true, &settings, "").iter().any(|c| c.id == id),
+            "{id}"
+        );
+        assert!(!commands(false, &settings, "").iter().any(|c| c.id == id));
+    }
+}
