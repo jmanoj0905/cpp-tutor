@@ -9,6 +9,7 @@ pub struct Analyses {
     graph: OnceLock<graph::History>,
     calls: OnceLock<calls::CallTree>,
     shapes: OnceLock<shapes::ShapeInfo>,
+    pub(crate) dp: OnceLock<dp::DpAnalysis>,
 }
 impl Session {
     pub fn graph_history(&self) -> &graph::History {
@@ -28,7 +29,7 @@ impl Session {
     }
 }
 pub mod calls;
+pub mod dp;
 pub mod graph;
 pub mod heap_tree;
 pub mod shapes;
-pub mod dp;

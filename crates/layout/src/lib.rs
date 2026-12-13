@@ -8,5 +8,6 @@ pub mod tree;
 pub use connectors::{bezier, edges, source_point, target_point, Edge, Point, Rect};
 pub use memory::{layout_memory, BoxLayout, MemoryLayout, SectionLayout};
 pub use metrics::{box_width, Metrics};
+pub mod dp;
 pub mod graph;
 pub mod heap_tree;

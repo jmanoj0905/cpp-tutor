@@ -1,6 +1,7 @@
 //! Compare the web app's whole-trace analyses with the selected engine ports.
 
 mod calls;
+mod dp;
 mod graph;
 mod heap;
 mod shapes;
@@ -45,7 +46,7 @@ impl Kind {
             Self::Calls => Some(calls::export),
             Self::Shapes => Some(shapes::export),
             Self::Graph => Some(graph::export),
-            Self::Dp => None,
+            Self::Dp => Some(dp::export),
         }
     }
 

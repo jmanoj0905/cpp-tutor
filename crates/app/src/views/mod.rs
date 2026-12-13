@@ -3,6 +3,7 @@ pub mod call_tree;
 pub mod code_pane;
 pub mod connectors;
 pub mod divider;
+pub mod dp_panel;
 pub mod editor_pane;
 mod files;
 pub mod graph_panel;
