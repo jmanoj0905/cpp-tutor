@@ -1,0 +1,24 @@
+#!/bin/bash
+# Capture from the app's own render target. Numbers are one-based visible
+# steps. Match source lines and events across the two recorders.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app="$HOME/.cache/cpp-tutor/dist/cpp-tutor.app/Contents/MacOS/cpp-tutor-app"
+shots="$HOME/.cache/cpp-tutor/shots"
+mkdir -p "$shots"
+while read -r fixture step name; do
+  "$app" --shot "$fixture" --step "$step" --out "$shots/$name.png"
+done <<'CASES'
+stl/adaptor 6 stl-adaptor
+stl/deque 5 stl-deque
+stl/node-containers 15 stl-node-containers
+stl/structlike 6 stl-structlike
+stl/vector-of-strings 7 stl-vector-of-strings
+stl/iterator 5 stl-iterator
+stl/vector-bool 8 stl-vector-bool
+stl/iterator 7 stl-iterator-8
+ub/invalid-read 4 ub-invalid-read-5
+recursion/nqueens 117 recursion-nqueens
+dp/compile-error 1 dp-compile-error
+graph/shortestPathDAG 240 graph-shortestPathDAG
+CASES

@@ -31,3 +31,69 @@ When the gate's class counts change on purpose, explain the change, then
 re-pin the table: a full `cargo run -p cpp-tutor-cli -- gate` writes the
 current table to `$HOME/.cache/cpp-tutor/gate-counts.txt`, which you copy to
 `crates/cli/tests/data/gate-counts.txt`.
+
+## macOS desktop
+
+The desktop window uses egui and wgpu with Metal. Install Rust, the Xcode
+command line tools and Docker Desktop or OrbStack. Start Docker, then run
+`scripts/run-app.sh` from the repository root. It builds the recorder image
+if missing, bundles an unsigned release build and opens it. To build only,
+use `scripts/bundle-app.sh`. The bundle is in
+`~/.cache/cpp-tutor/dist/cpp-tutor.app`.
+
+The `runner` crate compiles and records C17 or C++17 in Docker. Every
+program uses Docker in this version. No user program runs directly on the
+Mac. The runner starts one container in the background, disables its network,
+mounts a per-instance scratch directory and removes the container on normal
+exit. Repeated runs can reuse the recording. Completed runs under
+`~/.cache/cpp-tutor/runs` have a 500 MiB cache budget. The `engine` crate
+indexes the recording and `layout` computes geometry without a window.
+
+Open a file or paste code and select C or C++. Standard input is empty.
+Cmd+Enter starts or restarts a recording. Esc closes the top popup, cancels
+recording or returns from playback to the editor. The code stays read-only
+during playback. Select **Save** to export the editor contents.
+
+| Control | Action |
+| --- | --- |
+| Left / Right, Home / End | Step or go to either end |
+| Click a line number | Toggle a breakpoint. A hollow circle marks a line the program never reached |
+| Shift+Left / Shift+Right | Jump to a breakpoint, or step once if none remains in that direction |
+| Cmd+K or Cmd+Shift+K | Search commands, change font or line numbers, or enter a step number |
+| ? outside the editor | Show shortcuts |
+| Blue arrows on a string or string sequence | Toggle character view |
+| Drag the vertical divider | Resize the two panes |
+
+Settings and recent commands live in
+`~/Library/Application Support/cpp-tutor/settings.json`. The app records
+source and output in the local run cache. Avoid pasting secrets.
+
+### Review and measurements
+
+Run from the repository root after building the bundle. These commands open
+temporary Metal windows and close them automatically. Screenshots read the
+app's own render target and never capture other windows.
+
+```sh
+app="$HOME/.cache/cpp-tutor/dist/cpp-tutor.app/Contents/MacOS/cpp-tutor-app"
+"$app" --shot stl/iterator --step 5 --out /tmp/iterator.png
+scripts/review-app.sh
+"$app" --bench
+"$app" --bench --large-window
+"$app" --bench-grid
+for i in 1 2 3 4 5; do "$app" --launch-probe; done
+```
+
+The screenshot command accepts a fixture name or source path. Steps start at
+one. The review script saves twelve 1440×900 PNGs under
+`~/.cache/cpp-tutor/shots`. The benchmark replays every visible step of six
+fixtures after recording each in a warm container with cache reuse disabled.
+Default window size is 1280×800 points. The large window is 1440×900 points.
+The grid benchmark changes 10,000 visible digits per frame. It tests the
+renderer separately from the normal memory layout.
+
+Timings end at the last wgpu paint callback. They include waiting for a
+render target and exclude display scanout. The prepare time is measured
+before the render target is acquired. Launch starts at entry to main.
+Memory is a resident size sample after each replay. Benchmarks use default
+settings and leave the user's preferences unchanged.
