@@ -1,3 +1,5 @@
+pub mod call_log;
+pub mod call_tree;
 pub mod code_pane;
 pub mod connectors;
 pub mod divider;
@@ -5,6 +7,7 @@ pub mod editor_pane;
 mod files;
 mod help;
 pub mod memory_pane;
+pub mod node_detail;
 mod palette;
 pub mod root;
 pub mod stdout_pane;

@@ -2,6 +2,7 @@
 mod connectors;
 mod memory;
 mod metrics;
+pub mod tree;
 
 pub use connectors::{bezier, edges, source_point, target_point, Edge, Point, Rect};
 pub use memory::{layout_memory, BoxLayout, MemoryLayout, SectionLayout};

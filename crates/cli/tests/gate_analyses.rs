@@ -92,11 +92,7 @@ fn cli_filters_cases_and_writes_an_analysis_report() {
     let dir = cache.join("goldens/analyses");
     std::fs::create_dir_all(&dir).unwrap();
     for key in ["extras__fib18", "extras__dp_realloc"] {
-        std::fs::write(
-            dir.join(format!("{key}.json")),
-            r#"{"steps":[{"heapTrees":[]}]}"#,
-        )
-        .unwrap();
+        std::fs::write(dir.join(format!("{key}.json")), r#"{"steps":[{}]}"#).unwrap();
     }
     let output = Command::new(env!("CARGO_BIN_EXE_cpp-tutor"))
         .args([
@@ -105,17 +101,42 @@ fn cli_filters_cases_and_writes_an_analysis_report() {
             "--only",
             "fib18,extras__dp_realloc",
             "--kind",
-            "heap",
+            "graph",
         ])
         .env("HOME", &home)
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(stdout.matches("FAIL(unimplemented)").count(), 2, "{stdout}");
+    assert_eq!(stdout.matches("invalid golden").count(), 2, "{stdout}");
     let report = std::fs::read_to_string(cache.join("gate-report.md")).unwrap();
     assert!(report.contains("extras__fib18") && report.contains("extras__dp_realloc"));
-    assert!(report.contains("heap") && !report.contains("extras__spin"));
+    assert!(report.contains("graph") && !report.contains("extras__spin"));
     assert!(!cache.join("gate-counts.txt").exists());
     std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn classified_step_gaps_do_not_shift_every_later_scene() {
+    use cpp_tutor_cli::gate::{analyses::compare_aligned, StepCompare};
+    let mut alignment = StepCompare {
+        pairs: vec![(0, 0), (2, 1)],
+        ..Default::default()
+    };
+    let old = json(r#"{"steps":[{"heapTrees":[]},{"heapTrees":[]},{"heapTrees":[{"rows":1}]}]}"#);
+    let new = json(r#"[[],[{"rows":1}]]"#);
+    assert_eq!(
+        compare_aligned(Kind::Heap, &old, new.clone(), &alignment).verdict,
+        Verdict::Ok
+    );
+    let changed = json(r#"[[],[{"rows":2}]]"#);
+    assert_eq!(
+        compare_aligned(Kind::Heap, &old, changed, &alignment).verdict,
+        Verdict::Diff
+    );
+    alignment.pairs.push((3, 2));
+    assert_eq!(
+        compare_aligned(Kind::Heap, &old, new, &alignment).verdict,
+        Verdict::Fail
+    );
 }

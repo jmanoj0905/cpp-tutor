@@ -453,6 +453,8 @@ dependencies = [
  "engine",
  "jsonv",
  "runner",
+ "serde",
+ "serde_json",
  "tracelog",
 ]
 
@@ -730,6 +732,7 @@ dependencies = [
  "jsonv",
  "object",
  "runner",
+ "serde",
  "smallvec",
  "tracelog",
  "yoke",

@@ -195,6 +195,62 @@ impl Session {
         &self.rows[i]
     }
 
+    /// DWARF formal parameters for a visible frame, in declaration order.
+    /// Uses the frame's source raw step so a call row observes the callee's
+    /// entry location after `fix_call_frames`.
+    pub fn parameter_names(&self, step: usize, depth: usize) -> Vec<String> {
+        let Some(frame) = self.rows.get(step).and_then(|row| row.frames.get(depth)) else {
+            return Vec::new();
+        };
+        let Some(func) = frame.func else {
+            return Vec::new();
+        };
+        let row = &self.rows[step];
+        let raw = row.frame_source.get(depth).copied().unwrap_or(row.raw) as usize;
+        let pc = self.trace.get().step(raw).ip;
+        self.program
+            .model
+            .vars_in_scope(func, pc)
+            .filter(|var| var.is_param)
+            .map(|var| self.program.model.name(var.name).to_owned())
+            .collect()
+    }
+
+    /// Fast path for fully defined int parameters. Other types, missing
+    /// locations and partially initialized slots use the full visual decoder.
+    pub(crate) fn integer_parameters(
+        &self,
+        step: usize,
+        depth: usize,
+        names: &[String],
+    ) -> Option<Vec<i32>> {
+        use crate::{frames::frames_at, memory::Access};
+        let row = self.row(step);
+        let raw = row.frame_source.get(depth).copied().unwrap_or(row.raw) as usize;
+        let trace = self.trace.get();
+        let mem = trace.seek(raw);
+        let model = &self.program.model;
+        let stack = frames_at(trace, model, &self.program.syms, &self.sites, raw, &mem);
+        let frame = stack.get(depth)?;
+        if frame.frame_id != row.frames[depth].frame_id {
+            return None;
+        }
+        names
+            .iter()
+            .map(|name| {
+                let v = frame
+                    .vars
+                    .iter()
+                    .find(|v| v.var.is_param && v.name == name)?;
+                if model.type_name(v.var.ty) != "int" {
+                    return None;
+                }
+                let mut bytes = [0u8; 4];
+                (mem.read(v.addr?, &mut bytes) == Access::Ok).then(|| i32::from_le_bytes(bytes))
+            })
+            .collect()
+    }
+
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
     }
