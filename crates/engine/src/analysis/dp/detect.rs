@@ -1,0 +1,140 @@
+use super::{
+    collect_keyed_writes, collect_writes, project_keys, reassemble_statements, DpWrite,
+    TrackedTable,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+pub const MIN_WRITE_STEPS: usize = 2;
+pub const MIN_SELF_REF_STEPS: usize = 1;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DpMode {
+    BottomUp,
+    TopDown,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DpCandidate {
+    pub cell_id: String,
+    pub name: String,
+    pub dims: Vec<usize>,
+    pub mode: DpMode,
+    pub writes: Vec<DpWrite>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keyed: Option<KeyedInfo>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyedInfo {
+    pub projection: super::KeyedProjection,
+    pub key_order: Vec<String>,
+}
+pub fn collect_tables(s: &crate::session::Session, code: &str) -> HashMap<String, TrackedTable> {
+    let lines = code.lines().map(str::to_owned).collect::<Vec<_>>();
+    let stmts = reassemble_statements(&lines);
+    let mut t = collect_writes(s, &lines, &stmts);
+    for (id, k) in collect_keyed_writes(s, &lines, &stmts) {
+        t.insert(id, k.base);
+    }
+    t
+}
+pub fn score_candidate(t: &TrackedTable) -> Option<DpCandidate> {
+    if t.write_steps.len() < MIN_WRITE_STEPS
+        || t.self_ref_steps.len() < MIN_SELF_REF_STEPS
+        || t.self_ref_funcs.len() != 1
+    {
+        return None;
+    }
+    let mode = if t.write_depths.len() == 1 {
+        DpMode::BottomUp
+    } else {
+        DpMode::TopDown
+    };
+    let keyed = if t.keyed {
+        let projection = project_keys(&t.key_order);
+        let writes = t
+            .writes
+            .iter()
+            .map(|w| DpWrite {
+                step: w.step,
+                coord: t
+                    .key_order
+                    .get(w.coord[0] as usize)
+                    .and_then(|k| projection.coord_of_key.get(k))
+                    .cloned()
+                    .unwrap_or_else(|| w.coord.clone()),
+            })
+            .collect();
+        Some((projection, writes))
+    } else {
+        None
+    };
+    let (dims, writes, keyed) = if let Some((p, w)) = keyed {
+        (
+            p.dims.clone(),
+            w,
+            Some(KeyedInfo {
+                projection: p,
+                key_order: t.key_order.clone(),
+            }),
+        )
+    } else {
+        (t.max_dims.clone(), t.writes.clone(), None)
+    };
+    Some(DpCandidate {
+        cell_id: t.cell_id.clone(),
+        name: t.name.clone(),
+        dims,
+        mode,
+        writes,
+        keyed,
+    })
+}
+pub fn promote_to_dp(tables: &HashMap<String, TrackedTable>, cell_id: &str) -> Option<DpCandidate> {
+    let t = tables.get(cell_id)?;
+    if t.writes.is_empty() {
+        return None;
+    }
+    let mut c = score_candidate(t).unwrap_or_else(|| {
+        let mode = if t.write_depths.len() > 1 {
+            DpMode::TopDown
+        } else {
+            DpMode::BottomUp
+        };
+        DpCandidate {
+            cell_id: t.cell_id.clone(),
+            name: t.name.clone(),
+            dims: t.max_dims.clone(),
+            mode,
+            writes: t.writes.clone(),
+            keyed: None,
+        }
+    });
+    if t.keyed && c.keyed.is_none() {
+        let p = project_keys(&t.key_order);
+        c = DpCandidate {
+            cell_id: c.cell_id,
+            name: c.name,
+            dims: p.dims.clone(),
+            mode: c.mode,
+            writes: t
+                .writes
+                .iter()
+                .map(|w| DpWrite {
+                    step: w.step,
+                    coord: t
+                        .key_order
+                        .get(w.coord[0] as usize)
+                        .and_then(|k| p.coord_of_key.get(k))
+                        .cloned()
+                        .unwrap_or_else(|| w.coord.clone()),
+                })
+                .collect(),
+            keyed: Some(KeyedInfo {
+                projection: p,
+                key_order: t.key_order.clone(),
+            }),
+        };
+    }
+    Some(c)
+}
