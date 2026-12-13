@@ -1,0 +1,69 @@
+use runner::{preflight, EnvStatus};
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Mutex};
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct FakeDocker {
+    dir: PathBuf,
+}
+impl FakeDocker {
+    fn new(script: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "runner-docker-test-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("docker");
+        fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        Self { dir }
+    }
+    fn set(&self) {
+        std::env::set_var("RUNNER_DOCKER_BIN", self.dir.join("docker"));
+    }
+}
+impl Drop for FakeDocker {
+    fn drop(&mut self) {
+        std::env::remove_var("RUNNER_DOCKER_BIN");
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn preflight_reports_docker_missing() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("RUNNER_DOCKER_BIN", "/definitely/missing/docker");
+    assert_eq!(preflight(), EnvStatus::DockerMissing);
+    std::env::remove_var("RUNNER_DOCKER_BIN");
+}
+
+#[test]
+fn preflight_reports_daemon_down() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = FakeDocker::new("if [ \"$1\" = --version ]; then exit 0; fi\nexit 1");
+    fake.set();
+    assert_eq!(preflight(), EnvStatus::DaemonDown);
+}
+
+#[test]
+fn preflight_reports_image_missing() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = FakeDocker::new("case \"$*\" in 'info --format {{.ServerVersion}}') echo 25;; 'image inspect -f {{.Id}} cpp-tutor-recorder:dev') exit 1;; esac");
+    fake.set();
+    assert_eq!(
+        preflight(),
+        EnvStatus::ImageMissing {
+            tag: "cpp-tutor-recorder:dev".into()
+        }
+    );
+}
+
+#[test]
+fn preflight_ready() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = FakeDocker::new("case \"$*\" in 'info --format {{.ServerVersion}}') echo 25;; 'image inspect -f {{.Id}} cpp-tutor-recorder:dev') echo sha256:test;; esac");
+    fake.set();
+    assert_eq!(preflight(), EnvStatus::Ready);
+}
