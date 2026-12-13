@@ -134,23 +134,10 @@ fn int_member(cx: &DecodeCx, i: CellId, name: &str) -> Option<f64> {
     js_parse_int(cx.arena.get(cx.arena.cell(m).display_value))
 }
 
-/// `wordValue`: `BigInt(displayValue)` (decimal digits, optional sign,
-/// surrounding whitespace; empty is 0).
-fn word_value(s: &str) -> Option<i128> {
-    let t = s.trim();
-    if t.is_empty() {
-        return Some(0);
-    }
-    let (neg, d) = match t.as_bytes()[0] {
-        b'-' => (true, &t[1..]),
-        b'+' => (false, &t[1..]),
-        _ => (false, t),
-    };
-    if d.is_empty() || !d.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let v: i128 = d.parse().ok()?;
-    Some(if neg { -v } else { v })
+/// A valid bit is independent of undefined neighbours in the same byte.
+fn packed_bool(data: u64, valid: u64, bit: u32) -> Option<bool> {
+    let mask = 1u64 << bit;
+    (valid & mask != 0).then_some(data & mask != 0)
 }
 
 pub fn vector_bool(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
@@ -167,6 +154,9 @@ pub fn vector_bool(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
     ) else {
         return false;
     };
+    if !(0.0..64.0).contains(&so) || !(0.0..64.0).contains(&fo) {
+        return false;
+    }
     let bool_s = cx.arena.intern("bool");
     let empty = |cx: &mut DecodeCx| {
         let dv = cx.arena.intern("vector<bool> \u{b7} 0");
@@ -226,25 +216,28 @@ pub fn vector_bool(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
         cx.arena.intern("false"),
         cx.arena.intern("?"),
     );
-    // One word's value at a time (consecutive bits share it).
-    let mut cur: Option<(u32, Option<i128>)> = None;
+    // Read each libstdc++ word once. A scalar's display string has already
+    // lost low bits above 2^53. The log preserves both data and validity.
+    let mut data = 0;
+    let mut valid = 0;
     for i in 0..n {
         let b = so as u64 + i as u64;
-        let w = (b / 64) as u32;
-        let word = match cur {
-            Some((k, v)) if k == w => v,
-            _ => {
-                let v = if w < words.len {
-                    let c = cx.arena.cell(words.start + w);
-                    word_value(cx.arena.get(c.display_value))
-                } else {
-                    None
+        let bit = (b % 64) as u32;
+        if i == 0 || bit == 0 {
+            let w = b / 64;
+            valid = 0;
+            if w < u64::from(words.len) {
+                let mut bytes = [0; 8];
+                let Some(addr) = s.checked_add(w * 8) else {
+                    return false;
                 };
-                cur = Some((w, v));
-                v
+                cx.mem.read(addr, &mut bytes);
+                data = u64::from_le_bytes(bytes);
+                cx.mem.read_vbits(addr, &mut bytes);
+                valid = u64::from_le_bytes(bytes);
             }
-        };
-        let set = word.map(|v| (v >> (b % 64)) & 1 == 1);
+        }
+        let set = packed_bool(data, valid, bit);
         let name = index_str(cx.arena, i as usize);
         let id = index_id(cx, pid, i as usize);
         let c = cx.arena.cell_mut(r.start + i);
@@ -527,4 +520,19 @@ pub fn string(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
     }
     set_container(cx, at, "string", r, Some(n), Some(char_s), dv);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::packed_bool;
+
+    #[test]
+    fn packed_bools_use_each_bits_validity() {
+        let data = (1u64 << 63) | 0b101;
+        let valid = (1u64 << 63) | 0b011;
+        assert_eq!(packed_bool(data, valid, 0), Some(true));
+        assert_eq!(packed_bool(data, valid, 1), Some(false));
+        assert_eq!(packed_bool(data, valid, 2), None);
+        assert_eq!(packed_bool(data, valid, 63), Some(true));
+    }
 }

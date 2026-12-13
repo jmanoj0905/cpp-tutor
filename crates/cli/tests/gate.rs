@@ -596,6 +596,40 @@ mod mem_classes {
         assert!(!is_ctor("fib(int)"));
     }
 
+    #[test]
+    fn v7_only_corrects_the_rounded_words_and_checks_the_second_word() {
+        let row = |line, rounded, clear: Option<usize>, other| {
+            let bits = (0..70)
+                .map(|i| {
+                    let bit = if rounded {
+                        matches!(i, 7 | 8)
+                    } else {
+                        Some(i) != clear
+                    };
+                    format!(r#"{{"type":"bool","displayValue":"{bit}","rawValue":{bit}}}"#)
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let big = format!(
+                r#"{{"name":"big","containerKind":"vector","elementType":"bool","children":[{bits}]}}"#
+            );
+            step(
+                line,
+                "step_line",
+                &[("main", M, vec![big, cell(M, "n", "0x1234", other)])],
+                &[],
+                &[],
+            )
+        };
+        for (line, cleared) in [(7, None), (8, Some(65))] {
+            let old = [row(line, true, None, "1")];
+            let check = |clear, other| classify(&old, &[row(line, false, clear, other)], 0, 0, &[]);
+            assert_eq!(check(cleared, "1").unwrap()[0].name(), "V7");
+            assert_eq!(check(Some(64), "1"), None);
+            assert_eq!(check(cleared, "2"), None);
+        }
+    }
+
     /// V1: a constructor frame with no old cells loses its new cells, the
     /// heap block only `this` reaches, and the link; anything else stays.
     #[test]

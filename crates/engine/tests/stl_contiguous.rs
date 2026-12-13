@@ -283,15 +283,13 @@ fn vector_bool_bits() {
     let b = local(m, "bits");
     assert_eq!(s(b, "displayValue"), "vector<bool> \u{b7} 3");
     assert_eq!(s(b, "elementType"), "bool");
-    // `vector<bool>(3, true)` fills whole words with ones: 2^64 - 1, which
-    // today's display rounds to 18446744073709552000 (JavaScript's
-    // String()), and `BigInt` of that has bits 0..6 clear. Today shows
-    // false, so the engine does too.
-    assert_eq!(dvs(b), ["false", "false", "false"]);
+    // The backing word is u64::MAX. Rounding it through a display
+    // number would clear the low bits, including all three visible bits.
+    assert_eq!(dvs(b), ["true", "true", "true"]);
     let k = &kids(b)[2];
     assert_eq!(s(k, "id"), format!("{}-2", s(b, "id")));
     assert_eq!(k.get("address"), Some(&Json::Null));
-    assert_eq!(k.get("rawValue"), Some(&Json::Bool(false)));
+    assert_eq!(k.get("rawValue"), Some(&Json::Bool(true)));
 }
 
 #[test]

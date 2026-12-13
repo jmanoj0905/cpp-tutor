@@ -171,9 +171,8 @@ impl StepRec {
     }
 }
 
-/// Classes of step-sequence differences (old pipeline vs engine). Every one
-/// is pending the user's approval (`pending-user-approval.md`); the gate
-/// counts them as classified, not `DIFF`. The old frame ids came from
+/// Phase 2 step-sequence differences (old pipeline vs engine). The accepted
+/// counts are pinned per case. The old frame ids came from
 /// Valgrind's stale guest registers, so these are
 /// artefacts of the old sequence that the new log cannot reproduce. Each
 /// class's exact rule is documented where it is detected
@@ -901,7 +900,7 @@ struct Ctx {
     null_is_placeholder: bool,
 }
 
-/// V6 (pending approval): members of a raw `C_STRUCT` whose `C_DATA`
+/// V6: members of a raw `C_STRUCT` whose `C_DATA`
 /// number differs only in bytes Memcheck had undefined. The witness is a
 /// sibling `["C_ARRAY", same address, …]` of one-byte cells (a union such
 /// as `std::string`'s `{ char _M_local_buf[16]; size_type
@@ -1146,8 +1145,7 @@ fn compare_verdict(imp: Vec<String>, mut diff: Vec<String>) -> MemVerdict {
 
 /// Classes of memory differences on an aligned pair (old pipeline vs
 /// engine). Like the step classes, each names an old-pipeline mechanism and
-/// is pending the user's approval; the gate counts such pairs as classified,
-/// not `DIFF`. Each rule is narrow and documented on [`classify_memory`].
+/// has per-case counts pinned by the Phase 2 gate. Each rule is narrow and documented on [`classify_memory`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MemClass {
     /// S5 in memory: the engine's single `main` prologue row is the old
@@ -1213,10 +1211,12 @@ pub enum MemClass {
     /// printer claimed it with that pointer's type before its owner did;
     /// the engine claims only addresses inside a block. See [`v9`].
     V9,
+    /// Precision loss in the old vector<bool> display. See [`v7`].
+    V7,
 }
 
 impl MemClass {
-    pub const ALL: [MemClass; 14] = [
+    pub const ALL: [MemClass; 15] = [
         MemClass::S5,
         MemClass::S6,
         MemClass::V1,
@@ -1226,6 +1226,7 @@ impl MemClass {
         MemClass::V4,
         MemClass::V5,
         MemClass::V6,
+        MemClass::V7,
         MemClass::V2d,
         MemClass::V3c,
         MemClass::V8,
@@ -1244,6 +1245,7 @@ impl MemClass {
             MemClass::V5 => "V5",
             MemClass::V3b => "V3b",
             MemClass::V6 => "V6",
+            MemClass::V7 => "V7",
             MemClass::V2d => "V2d",
             MemClass::V3c => "V3c",
             MemClass::V8 => "V8",
@@ -1667,6 +1669,45 @@ fn target_addrs(j: &Json, out: &mut HashSet<i128>) {
     }
 }
 
+/// The two words of `big` in stl/vector-bool.cpp are MAX and MAX
+/// (MAX - 2 after line 7). JS renders all of these as 18446744073709552000,
+/// leaving just bits 7 and 8 set in the low 64 bits. Check the entire old
+/// pattern and independently derive all 70 expected bits from the source.
+/// Comparing the corrected copy still checks ids, metadata and every other cell.
+fn v7(step: &Json, old: &Json, new: &Json) -> Option<()> {
+    let line = step.get("line")?.as_f64()?;
+    if str_of(step, "event") != "step_line" || !matches!(line, 7.0 | 8.0 | 9.0 | 10.0) {
+        return None;
+    }
+    let [frame] = arr(old, "frames") else {
+        return None;
+    };
+    if str_of(frame, "name") != "main" {
+        return None;
+    }
+    let index = arr(frame, "cells").iter().position(|c| {
+        str_of(c, "name") == "big"
+            && str_of(c, "containerKind") == "vector"
+            && str_of(c, "elementType") == "bool"
+            && arr(c, "children").len() == 70
+    })?;
+    let mut corrected = old.clone();
+    let frame = arr_mut(&mut corrected, "frames")?.first_mut()?;
+    let big = arr_mut(frame, "cells")?.get_mut(index)?;
+    for (i, child) in arr_mut(big, "children")?.iter_mut().enumerate() {
+        let rounded = matches!(i, 7 | 8);
+        if child.get("rawValue") != Some(&Json::Bool(rounded))
+            || str_of(child, "displayValue") != rounded.to_string()
+        {
+            return None;
+        }
+        let expected = line == 7.0 || i != 65;
+        *child.get_mut("rawValue")? = Json::Bool(expected);
+        *child.get_mut("displayValue")? = Json::Str(expected.to_string());
+    }
+    same(&corrected, new).then_some(())
+}
+
 /// **V9** (see [`classify_memory`]).
 fn v9(a: usize, o: &Json, n: &Json, f: &MemFacts) -> bool {
     let Some(prev) = a.checked_sub(1).and_then(|i| f.old.get(i)).map(mem) else {
@@ -1806,6 +1847,7 @@ fn same(o: &Json, n: &Json) -> bool {
 ///   engine's, `E` not empty; new row `b - 1` is the same function at the
 ///   same depth and its innermost names equal old row `a`'s (the old PC was
 ///   the previous step's); without `E` the memories are equal.
+/// - **V7**: exact packed booleans after rounding in the old display (see [`v7`]).
 /// - **V9**: every differing top-level cell has the same name and address
 ///   on both sides; old shows it as a container whose children sit at one
 ///   stride from its first child, and some old reference cell targets the
@@ -2026,6 +2068,10 @@ pub fn classify_memory(a: usize, b: usize, f: &MemFacts) -> Option<Vec<MemClass>
     // V3d
     if v3d(b, &o, &n, f) {
         cls.push(MemClass::V3d);
+        return Some(cls);
+    }
+    if v7(&f.old[a], &o, &n).is_some() {
+        cls.push(MemClass::V7);
         return Some(cls);
     }
     // V9
@@ -2882,9 +2928,8 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
     let _ = writeln!(s, "{}\n", summary(outcomes));
     let _ = writeln!(
         s,
-        "**Every step class below (S1-S9, S3b, S4b) is pending the user's approval** \
-         (`pending-user-approval.md`). The gate counts classified rows as accepted only \
-         so that unexplained rows stand out; the rule for each class is documented in \
+        "The Phase 2 baseline is pinned in `crates/cli/tests/data/gate-counts.txt`. \
+         Review any change to its per-case counts. The classification rules are in \
          `crates/cli/src/gate.rs`.\n"
     );
     let _ = writeln!(s, "## Per case\n");
@@ -2923,7 +2968,7 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
                 .unwrap_or("-".into()),
         );
     }
-    let _ = writeln!(s, "\n## Every S3, S3b, S4 and S4b row (pending approval)\n");
+    let _ = writeln!(s, "\n## Every S3, S3b, S4 and S4b row\n");
     for k in [StepClass::S3, StepClass::S3b, StepClass::S4, StepClass::S4b] {
         let rows: Vec<String> = outcomes
             .iter()
@@ -2950,7 +2995,7 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
         }
         let _ = writeln!(s);
     }
-    let _ = writeln!(s, "\n## Examples per class (all pending approval)\n");
+    let _ = writeln!(s, "\n## Examples per class\n");
     for k in StepClass::ALL {
         let _ = writeln!(s, "### {}\n", k.name());
         let mut shown = 0;
@@ -2977,10 +3022,9 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
     }
     let _ = writeln!(
         s,
-        "## Memory classes (every pair; all pending approval)\n\n\
+        "## Memory classes (every pair)\n\n\
          Rules: `classify_memory` in `crates/cli/src/gate.rs`. S5m and S6m are the \
-         S5 and S6 mechanisms seen in memory; V1–V4 are listed in \
-         `pending-user-approval.md`.\n"
+         S5 and S6 mechanisms seen in memory.\n"
     );
     for k in MemClass::ALL {
         let rows: Vec<String> = outcomes

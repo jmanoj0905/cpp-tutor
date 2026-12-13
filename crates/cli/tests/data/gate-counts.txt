@@ -65,7 +65,7 @@ stl__sso-string STEP-CLASSIFIED(S5,S5m) old=9 new=8 steps[S5=1] mem[S5m=1] uncla
 stl__string-array STEP-CLASSIFIED(S5,S5m) old=7 new=6 steps[S5=1] mem[S5m=1] unclassified=0 mem_diffs=0 improvements=0
 stl__structlike STEP-CLASSIFIED(S5,S5m) old=8 new=7 steps[S5=1] mem[S5m=1] unclassified=0 mem_diffs=0 improvements=0
 stl__tree STEP-CLASSIFIED(S5,S5m,V2d)+IMPROVEMENT old=9 new=8 steps[S5=1] mem[S5m=1,V2d=1] unclassified=0 mem_diffs=0 improvements=1
-stl__vector-bool STEP-CLASSIFIED(S5,S5m) old=10 new=9 steps[S5=1] mem[S5m=1] unclassified=0 mem_diffs=0 improvements=0
+stl__vector-bool STEP-CLASSIFIED(S5,S5m,V7) old=10 new=9 steps[S5=1] mem[S5m=1,V7=4] unclassified=0 mem_diffs=0 improvements=0
 stl__vector-of-strings STEP-CLASSIFIED(S5,S5m) old=9 new=8 steps[S5=1] mem[S5m=1] unclassified=0 mem_diffs=0 improvements=0
 stl__vector-vector-bool STEP-CLASSIFIED(S5,S5m) old=7 new=6 steps[S5=1] mem[S5m=1] unclassified=0 mem_diffs=0 improvements=0
 ub__invalid-free STEP-CLASSIFIED(V2) old=5 new=5 steps[] mem[V2=1] unclassified=0 mem_diffs=0 improvements=0
