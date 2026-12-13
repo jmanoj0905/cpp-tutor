@@ -270,6 +270,9 @@ fn allocation_state_tracks_free_and_realloc() {
     let log = w.into_inner();
     let t = Trace::index(&log).unwrap();
     assert_eq!(t.len(), 4);
+    assert_eq!(t.dirty_lines(2), &[b]);
+    assert_eq!(t.allocations_between(1, 2).count(), 2);
+    assert_eq!(t.allocations_between(2, 2).count(), 0);
 
     let v0 = t.seek(0);
     assert!(v0.allocation_at(a).is_none());

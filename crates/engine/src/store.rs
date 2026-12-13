@@ -109,7 +109,8 @@ pub struct Trace<'a> {
     flags: Vec<u8>,
     /// Byte offset of the step's line payload in `log`, and its line count.
     delta_start: Vec<usize>,
-    delta_len: Vec<u32>,
+    dirty_start: Vec<usize>,
+    dirty: Vec<u64>,
     /// `len() + 2` entries: events(i) = events[event_start[i]..event_start[i + 1]].
     event_start: Vec<u32>,
     events: Vec<Event<'a>>,
@@ -144,7 +145,8 @@ impl<'a> Trace<'a> {
             ret_reg: Vec::with_capacity(guess),
             flags: Vec::with_capacity(guess),
             delta_start: Vec::with_capacity(guess),
-            delta_len: Vec::with_capacity(guess),
+            dirty_start: vec![0],
+            dirty: Vec::new(),
             event_start: vec![0],
             events: Vec::new(),
             stdout: Vec::new(),
@@ -183,7 +185,16 @@ impl<'a> Trace<'a> {
                     t.ret_reg.push(ret_reg);
                     t.flags.push(flags);
                     t.delta_start.push(lines.as_ptr() as usize - log_base);
-                    t.delta_len.push(n_lines);
+                    t.dirty.extend(
+                        lines
+                            .chunks_exact(LINE_REC_SIZE)
+                            .map(|rec| u64::from_le_bytes(rec[..8].try_into().unwrap())),
+                    );
+                    debug_assert_eq!(
+                        t.dirty.len() - t.dirty_start.last().unwrap(),
+                        n_lines as usize
+                    );
+                    t.dirty_start.push(t.dirty.len());
                     t.event_start.push(t.events.len() as u32);
                     t.stdout_end.push(t.stdout.len());
                     if t.ip.len() == 1 {
@@ -285,6 +296,20 @@ impl<'a> Trace<'a> {
         &self.events[self.event_start[i] as usize..self.event_start[i + 1] as usize]
     }
 
+    /// Cache-line base addresses written at one raw step.
+    pub fn dirty_lines(&self, raw: usize) -> &[u64] {
+        &self.dirty[self.dirty_start[raw]..self.dirty_start[raw + 1]]
+    }
+
+    /// Heap lifetime events after a and up to and including b.
+    pub fn allocations_between(&self, a: usize, b: usize) -> impl Iterator<Item = &Event<'a>> {
+        let start = self.event_start[a + 1] as usize;
+        let end = self.event_start[b + 1] as usize;
+        self.events[start..end]
+            .iter()
+            .filter(|e| matches!(e, Event::Alloc { .. } | Event::Free { .. }))
+    }
+
     /// Records after the last STEP (and before END, if any).
     pub fn trailing_events(&self) -> &[Event<'a>] {
         self.events(self.len())
@@ -327,7 +352,7 @@ impl<'a> Trace<'a> {
             }
             if s < self.len() {
                 let start = self.delta_start[s];
-                let n = self.delta_len[s] as usize * LINE_REC_SIZE;
+                let n = self.dirty_lines(s).len() * LINE_REC_SIZE;
                 apply_lines(&mut mem, &self.log[start..start + n]);
             }
         }

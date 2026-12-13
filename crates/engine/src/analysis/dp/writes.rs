@@ -9,7 +9,7 @@ pub struct DpWrite {
     pub step: usize,
     pub coord: Coord,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrackedTable {
     pub cell_id: String,
     pub name: String,
@@ -43,12 +43,22 @@ pub fn collect_writes(
     let mut tracked = HashMap::new();
     let mut last_value: HashMap<String, String> = HashMap::new();
     let mut arena = crate::model::CellArena::default();
+    let mut watch = super::delta::Watch::default();
+    let mut arrays = HashMap::new();
     for step in 0..s.rows() {
-        let mem = s.model_at(step, &mut arena);
         let mut leaves = HashMap::new();
-        let mut arrays = HashMap::new();
-        for root in roots(&mem) {
-            visit_array(root, &mem, &mut leaves, &mut arrays);
+        if !watch.read_changes(s, step, &mut leaves) {
+            let mem = s.model_at(step, &mut arena);
+            arrays.clear();
+            leaves.clear();
+            for root in roots(&mem) {
+                visit_array(root, &mem, &mut leaves, &mut arrays);
+            }
+            watch.refresh(&mem, Some(&leaves));
+            arena = mem.into_arena();
+        }
+        if leaves.is_empty() {
+            continue;
         }
         let mut written: HashMap<String, Vec<Coord>> = HashMap::new();
         for (id, (array_id, coord, value)) in leaves {
@@ -104,7 +114,6 @@ pub fn collect_writes(
                 }
             }
         }
-        arena = mem.into_arena();
     }
     tracked
 }

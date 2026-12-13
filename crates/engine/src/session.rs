@@ -301,6 +301,46 @@ impl Session {
             )
     }
 
+    pub(crate) fn trace(&self) -> &Trace<'_> {
+        self.trace.get()
+    }
+
+    /// A new frame, a snapped prologue or a lexical scope transition can
+    /// expose new tables even when the backing bytes did not change.
+    pub(crate) fn same_scope(&self, i: usize) -> bool {
+        let (a, b) = (self.row(i - 1), self.row(i));
+        if a.frames.len() != b.frames.len() || a.raw > b.raw {
+            return false;
+        }
+        let model = &self.program.model;
+        a.frames
+            .iter()
+            .zip(&b.frames)
+            .enumerate()
+            .all(|(depth, (x, y))| {
+                if x.frame_id != y.frame_id || x.func != y.func {
+                    return false;
+                }
+                let Some(func) = x.func else { return false };
+                let ar = a.frame_source.get(depth).copied().unwrap_or(a.raw);
+                let br = b.frame_source.get(depth).copied().unwrap_or(b.raw);
+                if ar == br {
+                    return true;
+                }
+                if ar != a.raw || br != b.raw {
+                    return false;
+                }
+                let first = self.trace().step(ar as usize);
+                let next = self.trace().step(br as usize);
+                first.sp == next.sp
+                    && first.fp == next.fp
+                    && model
+                        .vars_in_scope(func, first.ip)
+                        .map(std::ptr::from_ref)
+                        .eq(model.vars_in_scope(func, next.ip).map(std::ptr::from_ref))
+            })
+    }
+
     pub fn source(&self) -> &str {
         &self.source
     }

@@ -1,5 +1,6 @@
 //! Dynamic-programming table discovery and views.
 mod cone;
+mod delta;
 mod detect;
 mod expr;
 mod keyed_table;

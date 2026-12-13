@@ -5,7 +5,7 @@ use crate::analysis::dp::{
 use crate::model::{Cell, Kind, VisualMemory};
 use crate::session::Session;
 use std::collections::{HashMap, HashSet};
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeyedTrack {
     pub base: TrackedTable,
     pub key_order: Vec<String>,
@@ -44,8 +44,13 @@ pub fn collect_keyed_writes(
     let mut tracked = HashMap::new();
     let (mut last, mut seen) = (HashMap::<String, String>::new(), HashSet::new());
     let mut arena = crate::model::CellArena::default();
+    let mut watch = super::delta::Watch::default();
     for step in 0..s.rows() {
+        if watch.read_changes(s, step, &mut HashMap::new()) {
+            continue;
+        }
         let mem = s.model_at(step, &mut arena);
+        watch.refresh(&mem, None);
         let mut cells = Vec::new();
         for root in roots(&mem) {
             find_maps(root, &mem, &mut cells)
