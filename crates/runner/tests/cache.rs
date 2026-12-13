@@ -66,3 +66,32 @@ fn repeated_hits_refresh_the_lru_order() {
     assert!(!root.join("0000000000000002").exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn scanning_while_another_runner_installs_a_recording() {
+    let root = root();
+    let tmp = root.join("0000000000000004.tmp-41-1");
+    let installed = root.join("0000000000000004");
+    fs::create_dir_all(&tmp).unwrap();
+    fs::write(tmp.join("status"), "ok").unwrap();
+    for i in 0..16 {
+        fs::write(tmp.join(format!("file{i}")), b"x").unwrap()
+    }
+    let paths = (tmp.clone(), installed.clone());
+    let moving = std::thread::spawn(move || {
+        for _ in 0..300 {
+            fs::rename(&paths.0, &paths.1).unwrap();
+            fs::rename(&paths.1, &paths.0).unwrap();
+        }
+    });
+    let mut scan = Ok(());
+    for _ in 0..150 {
+        scan = enforce_cap(&root, u64::MAX);
+        if scan.is_err() {
+            break;
+        }
+    }
+    moving.join().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    scan.unwrap();
+}
