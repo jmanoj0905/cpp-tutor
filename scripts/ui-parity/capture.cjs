@@ -289,6 +289,20 @@ async function captureCase(browser, origin, c, outDir, mapSrc, opts) {
         await page.mouse.click(x + nw / 2, y + nh / 2);
         // Park the pointer on the topbar's left padding, which has no hover style.
         await page.mouse.move(0, 0);
+      } else if (action.drag !== undefined) {
+        // Press on the node's centre, move by (dx, dy) in small steps, release:
+        // how a divider is dragged.
+        const { id, dx = 0, dy = 0 } = action.drag;
+        const nodes = await stableNodes(page, mapSrc, data.code, walkOpts);
+        const node = nodes.find((n) => n.id === id);
+        if (!node) fail(`${c.id}: no node ${id} to drag`);
+        const [x, y, nw, nh] = node.rect;
+        const [cx, cy] = [x + nw / 2, y + nh / 2];
+        await page.mouse.move(cx, cy);
+        await page.mouse.down();
+        await page.mouse.move(cx + dx, cy + dy, { steps: 10 });
+        await page.mouse.up();
+        await page.mouse.move(0, 0);
       } else {
         fail(`${c.id}: unknown action ${JSON.stringify(action)}`);
       }

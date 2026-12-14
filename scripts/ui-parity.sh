@@ -10,7 +10,8 @@
 #
 # Output in $HOME/.cache/cpp-tutor/ui-parity/:
 #   desktop/<case>.{png,json}   report.html (+ heat/)
-# Exits with ui-diff's status: 1 while any difference is unclassified.
+# Exits with ui-diff's status: 1 while any difference is unclassified (a case
+# whose dump failed is one).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/cpp-tutor/target}"
@@ -37,10 +38,18 @@ rm -rf "$cache/desktop"
 mkdir -p "$cache/desktop"
 cases=$(python3 -c 'import json, sys; print("\n".join(c["id"] for c in json.load(open(sys.argv[1]))))' \
   tests/ui-parity/cases.json)
+# A dump fails when the desktop cannot reach the case's state yet (a click
+# on an id it does not draw). That case is then listed as failed here and
+# reported by ui-diff as present only on the web side, an unclassified
+# difference, so the run still exits 1.
+failed=()
 for id in $cases; do
   "$app" --dump-scene "$id" --out "$cache/desktop" 2>&1 | grep -E '^(DUMP|ERROR)' || true
-  [[ -f $cache/desktop/$id.json ]] || { echo "dump of $id failed" >&2; exit 2; }
+  [[ -f $cache/desktop/$id.json ]] || failed+=("$id")
 done
+if [[ ${#failed[@]} -gt 0 ]]; then
+  echo "DUMP FAILED for ${#failed[@]} case(s): ${failed[*]}" >&2
+fi
 
 status=0
 "$CARGO_TARGET_DIR/release/cpp-tutor" ui-diff "$cache/web" "$cache/desktop" \

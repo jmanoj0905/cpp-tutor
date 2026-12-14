@@ -151,3 +151,79 @@ fn scene_rects_independent_of_scale() {
         }
     }
 }
+
+/// Runs `--dump-scene` against a cases file of its own: the app reads
+/// `tests/ui-parity/cases.json` from its working directory.
+fn dump_with_cases(dir: &Path, cases: &str, case: &str) -> (bool, String, Option<Scene>) {
+    std::fs::create_dir_all(dir.join("tests/ui-parity")).unwrap();
+    std::fs::write(dir.join("tests/ui-parity/cases.json"), cases).unwrap();
+    let out = dir.join("out");
+    let run = Command::new(env!("CARGO_BIN_EXE_cpp-tutor-app"))
+        .current_dir(dir)
+        .args(["--dump-scene", case, "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+    let scene = std::fs::read_to_string(out.join(format!("{case}.json")))
+        .ok()
+        .map(|j| serde_json::from_str(&j).unwrap());
+    (run.status.success(), stderr, scene)
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn dump_applies_state_actions_and_fails_on_unknown_ids() {
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let dir = std::env::temp_dir().join(format!("cpp-tutor-actions-{}", std::process::id()));
+    let case = |id: &str, state: &str| {
+        format!(
+            r#"{{"id":"{id}","fixture":"stl/vector-bool","at":{{"line":10,"event":"step_line","occurrence":1}},"window":[1440,900],"fontSize":"M","state":{state}}}"#
+        )
+    };
+    let cases = format!(
+        "[{},{},{},{}]",
+        case("plain", "[]"),
+        case("dragged", r#"[{"drag":{"id":"divider","dx":-200,"dy":0}}]"#),
+        case("acted", r#"[{"click":"code.line[7]"},{"key":"Home"}]"#),
+        case("unknown", r#"[{"click":"no.such[node]"}]"#),
+    );
+    let (ok, err, plain) = dump_with_cases(&dir, &cases, "plain");
+    assert!(ok, "{err}");
+    let (ok, err, acted) = dump_with_cases(&dir, &cases, "acted");
+    assert!(ok, "{err}");
+    let (ok, err, dragged) = dump_with_cases(&dir, &cases, "dragged");
+    assert!(ok, "{err}");
+    let (ok, err, unknown) = dump_with_cases(&dir, &cases, "unknown");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (plain, acted) = (plain.unwrap(), acted.unwrap());
+    let has = |s: &Scene, id: &str| s.nodes.iter().any(|n| n.id == id);
+    let counter = |s: &Scene| {
+        s.nodes
+            .iter()
+            .find(|n| n.id == "vcr.counter")
+            .and_then(|n| n.text.clone())
+            .unwrap()
+    };
+    // The click set a breakpoint on line 7, the key went to the first step.
+    assert!(!has(&plain, "code.breakpoint[7]"));
+    assert!(has(&acted, "code.breakpoint[7]"));
+    assert!(
+        !counter(&plain).starts_with("Step 1 of"),
+        "{}",
+        counter(&plain)
+    );
+    assert!(
+        counter(&acted).starts_with("Step 1 of"),
+        "{}",
+        counter(&acted)
+    );
+    // The drag moved the split divider left.
+    let x = |s: &Scene| s.nodes.iter().find(|n| n.id == "divider").unwrap().rect[0];
+    let moved = x(&plain) - x(&dragged.unwrap());
+    assert!(moved > 150., "divider moved {moved} pt");
+    // A click on an id the scene does not have fails the dump, loudly.
+    assert!(!ok, "a click on an unknown id must fail the dump");
+    assert!(unknown.is_none(), "no scene is written for a failed dump");
+    assert!(err.contains("no node no.such[node] to click"), "{err}");
+}

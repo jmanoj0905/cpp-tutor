@@ -541,6 +541,18 @@ struct AtFile {
 struct ActionFile {
     key: Option<String>,
     click: Option<String>,
+    drag: Option<DragFile>,
+}
+/// `{"drag": {"id", "dx", "dy"}}`: press on the node's centre, move by
+/// (dx, dy) points, release (a divider drag).
+#[derive(serde::Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct DragFile {
+    id: String,
+    #[serde(default)]
+    dx: f32,
+    #[serde(default)]
+    dy: f32,
 }
 #[derive(Debug, Clone, Copy)]
 struct At {
@@ -710,8 +722,8 @@ impl Automation {
         if let Some(action) = d.case.state.get(d.action).cloned() {
             d.action += 1;
             d.frames = 0;
-            match (action.key, action.click) {
-                (Some(spec), None) => {
+            match (action.key, action.click, action.drag) {
+                (Some(spec), None, None) => {
                     let (key, modifiers) = chord(&spec)?;
                     let event = |pressed| Event::Key {
                         key,
@@ -723,7 +735,7 @@ impl Automation {
                     self.inject.push_back(vec![event(true)]);
                     self.inject.push_back(vec![event(false)]);
                 }
-                (None, Some(id)) => {
+                (None, Some(id), None) => {
                     let Some(node) = nodes.iter().find(|n| n.id == id) else {
                         return Err(format!("no node {id} to click"));
                     };
@@ -741,7 +753,29 @@ impl Automation {
                     // Park the pointer where nothing has a hover style.
                     self.inject.push_back(vec![Event::PointerMoved(Pos2::ZERO)]);
                 }
-                _ => return Err("a state action is {key} or {click}".into()),
+                (None, None, Some(drag)) => {
+                    let Some(node) = nodes.iter().find(|n| n.id == drag.id) else {
+                        return Err(format!("no node {} to drag", drag.id));
+                    };
+                    let [x, y, w, h] = node.rect;
+                    let from = pos2(x + w / 2., y + h / 2.);
+                    let button = |pos, pressed| Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    };
+                    self.inject.push_back(vec![Event::PointerMoved(from)]);
+                    self.inject.push_back(vec![button(from, true)]);
+                    let mut to = from;
+                    for i in 1..=10 {
+                        to = from + vec2(drag.dx, drag.dy) * (i as f32 / 10.);
+                        self.inject.push_back(vec![Event::PointerMoved(to)]);
+                    }
+                    self.inject.push_back(vec![button(to, false)]);
+                    self.inject.push_back(vec![Event::PointerMoved(Pos2::ZERO)]);
+                }
+                _ => return Err("a state action is exactly one of {key}, {click} or {drag}".into()),
             }
             d.last = nodes;
             return Ok(());

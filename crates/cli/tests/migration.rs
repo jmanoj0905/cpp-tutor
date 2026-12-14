@@ -99,7 +99,7 @@ fn compare_user_calls_and_output_to_web() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 76);
+    assert_eq!(compared, 77);
 }
 
 // Check the entire capped history, including events reached only by the
