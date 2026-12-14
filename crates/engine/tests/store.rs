@@ -471,3 +471,75 @@ fn freed_bytes_stay_unmapped_under_shared_dirty_lines() {
         "live block keeps its line bytes"
     );
 }
+
+#[test]
+fn phase_two_recording_still_indexes() {
+    use std::io::Read;
+    let mut log = Vec::new();
+    flate2::read::GzDecoder::new(&include_bytes!("data/loops_returns.tlog.gz")[..])
+        .read_to_end(&mut log)
+        .unwrap();
+    let reader = tracelog::LogReader::new(&log).unwrap();
+    assert_eq!(reader.header().version, 1);
+    assert!(reader.header().has_vbits());
+    let trace = Trace::index(&log).unwrap();
+    assert_eq!(trace.len(), 42);
+    assert!(!trace.truncated());
+}
+
+#[test]
+fn compact_lines_replay_across_checkpoints_and_preserve_mapping() {
+    let mut w =
+        LogWriter::new_with_flags(Vec::new(), Arch::Arm64, "x", tracelog::format::HDR_NO_VBITS)
+            .unwrap();
+    w.alloc(0x2000, 16, 0).unwrap();
+    w.alloc(0x4000, 8, 0).unwrap();
+    for i in 0..=CHECKPOINT_EVERY + 1 {
+        if i == 1 {
+            w.free(0x2000, 0).unwrap();
+        }
+        if i == CHECKPOINT_EVERY {
+            w.alloc(0x2000, 16, 0).unwrap();
+        }
+        let lines = [0x2000, 0x2040]
+            .into_iter()
+            .map(|line_addr| DirtyLine {
+                line_addr,
+                data: [i as u8; 64],
+                vbits: [0; 64],
+            })
+            .collect();
+        w.step(&step(i as u64, lines)).unwrap();
+    }
+    w.end(0).unwrap();
+    let log = w.into_inner();
+    let trace = Trace::index(&log).unwrap();
+    assert!(!trace.truncated());
+    for i in [
+        CHECKPOINT_EVERY + 1,
+        0,
+        CHECKPOINT_EVERY - 1,
+        1,
+        CHECKPOINT_EVERY,
+    ] {
+        assert_eq!(trace.dirty_lines(i), &[0x2000, 0x2040]);
+        let view = trace.seek(i);
+        let mut bytes = [0; 4];
+        assert_eq!(view.read(0x2040, &mut bytes), Access::Ok);
+        assert_eq!(bytes, [i as u8; 4]);
+        assert_eq!(view.vbits(0x2040, 64), Init::Defined);
+        assert_eq!(
+            view.vbits(0x2000, 16),
+            if (1..CHECKPOINT_EVERY).contains(&i) {
+                Init::Undefined
+            } else {
+                Init::Defined
+            }
+        );
+        assert_eq!(view.vbits(0x4000, 8), Init::Defined);
+        assert_eq!(view.read(0x4000, &mut bytes), Access::Ok);
+        view.read_vbits(0x4006, &mut bytes);
+        assert_eq!(bytes, [255, 255, 0, 0]);
+        assert_eq!(view.vbits(0x4006, 4), Init::Partial);
+    }
+}

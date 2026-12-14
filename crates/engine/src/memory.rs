@@ -354,6 +354,7 @@ enum Src<'p> {
 /// Client memory as of one step. Borrows the checkpoint it was built from.
 pub struct MemoryView<'t> {
     pub(crate) mem: Mem<'t>,
+    pub(crate) has_vbits: bool,
 }
 
 impl<'t> MemoryView<'t> {
@@ -367,7 +368,7 @@ impl<'t> MemoryView<'t> {
                     if !p.is_mapped(off + k) {
                         out[pos + k] = 0;
                         unmapped = true;
-                    } else {
+                    } else if self.has_vbits {
                         let v = p.vbits[off + k];
                         all_def &= v == 0xff;
                         all_undef &= v == 0;
@@ -376,7 +377,7 @@ impl<'t> MemoryView<'t> {
             }
             Src::Alloc => {
                 out[pos..pos + n].fill(0);
-                all_def = false;
+                all_def &= !self.has_vbits;
             }
             Src::Unmapped => {
                 out[pos..pos + n].fill(0);
@@ -394,18 +395,27 @@ impl<'t> MemoryView<'t> {
         }
     }
 
+    // An allocation can be mapped before any dirty line covers it. A log
+    // without validity data treats these bytes like all other mapped bytes.
+    fn validity(&self, p: &Page, offset: usize) -> u8 {
+        if !p.is_mapped(offset) {
+            0
+        } else if self.has_vbits {
+            p.vbits[offset]
+        } else {
+            0xff
+        }
+    }
+
     /// Raw V-bit bytes for `[addr, addr + out.len())`; `0x00` where unmapped.
     pub fn read_vbits(&self, addr: u64, out: &mut [u8]) {
         self.mem.visit(addr, out.len(), |pos, n, src| match src {
             Src::Page(p, off) => {
                 for k in 0..n {
-                    out[pos + k] = if p.is_mapped(off + k) {
-                        p.vbits[off + k]
-                    } else {
-                        0
-                    };
+                    out[pos + k] = self.validity(p, off + k);
                 }
             }
+            Src::Alloc if !self.has_vbits => out[pos..pos + n].fill(0xff),
             Src::Alloc | Src::Unmapped => out[pos..pos + n].fill(0),
         });
     }
@@ -417,12 +427,13 @@ impl<'t> MemoryView<'t> {
         self.mem.visit(addr, len, |_, n, src| match src {
             Src::Page(p, off) => {
                 for k in off..off + n {
-                    let v = if p.is_mapped(k) { p.vbits[k] } else { 0 };
+                    let v = self.validity(p, k);
                     any_def |= v == 0xff;
                     any_undef |= v != 0xff;
                     any_def |= v != 0 && v != 0xff;
                 }
             }
+            Src::Alloc if !self.has_vbits => any_def = true,
             Src::Alloc | Src::Unmapped => any_undef = true,
         });
         match (any_def, any_undef) {

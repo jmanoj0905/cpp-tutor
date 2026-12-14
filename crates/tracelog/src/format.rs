@@ -1,10 +1,21 @@
 //! Constants and plain types shared by the reader and writer. See FORMAT.md.
 
 pub const MAGIC: [u8; 4] = *b"CPTL";
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
+/// No validity bytes are present in any STEP of this log.
+pub const HDR_NO_VBITS: u8 = 1 << 0;
 pub const LINE_SIZE: usize = 64;
 /// Bytes per dirty line in a STEP payload: u64 LE address + data + vbits.
-pub const LINE_REC_SIZE: usize = 8 + LINE_SIZE + LINE_SIZE;
+pub const LINE_REC_SIZE: usize = LINE_REC_SIZE_NO_VBITS + LINE_SIZE;
+pub const LINE_REC_SIZE_NO_VBITS: usize = 8 + LINE_SIZE;
+
+pub const fn line_record_size(has_vbits: bool) -> usize {
+    if has_vbits {
+        LINE_REC_SIZE
+    } else {
+        LINE_REC_SIZE_NO_VBITS
+    }
+}
 
 pub const TAG_STEP: u8 = 1;
 pub const TAG_ALLOC: u8 = 2;
@@ -33,11 +44,18 @@ impl Arch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header<'a> {
     pub version: u16,
+    pub flags: u8,
     pub arch: Arch,
     pub line_size: u8,
     /// Runtime base of the main executable (PIE load bias; 0 for a non-PIE).
     pub load_base: u64,
     pub exe_path: &'a str,
+}
+
+impl Header<'_> {
+    pub fn has_vbits(&self) -> bool {
+        self.flags & HDR_NO_VBITS == 0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

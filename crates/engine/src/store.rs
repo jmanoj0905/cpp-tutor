@@ -20,8 +20,8 @@
 use crate::memory::{AllocMap, Mem, MemoryView, PageVec};
 use std::fmt;
 use std::sync::Arc;
-use tracelog::format::LINE_REC_SIZE;
-use tracelog::{Arch, LogError, LogReader, Record};
+use tracelog::format::line_record_size;
+use tracelog::{Arch, LineIter, LogError, LogReader, Record};
 
 pub const CHECKPOINT_EVERY: usize = 64;
 
@@ -97,6 +97,7 @@ struct Checkpoint {
 #[derive(yoke::Yokeable)]
 pub struct Trace<'a> {
     log: &'a [u8],
+    has_vbits: bool,
     arch: Arch,
     exe_path: &'a str,
     load_base: u64,
@@ -135,6 +136,7 @@ impl<'a> Trace<'a> {
         let guess = log.len() / 256;
         let mut t = Trace {
             log,
+            has_vbits: hdr.has_vbits(),
             arch: hdr.arch,
             exe_path: hdr.exe_path,
             load_base: hdr.load_base,
@@ -177,7 +179,12 @@ impl<'a> Trace<'a> {
                     n_lines,
                     lines,
                 } => {
-                    apply_lines(&mut mem, lines);
+                    for (addr, data, vbits) in
+                        LineIter::new(lines, n_lines).expect("validated STEP")
+                    {
+                        mem.write_line(addr, data, vbits);
+                        t.dirty.push(addr);
+                    }
                     t.ip.push(ip);
                     t.sp.push(sp);
                     t.fp.push(fp);
@@ -185,15 +192,6 @@ impl<'a> Trace<'a> {
                     t.ret_reg.push(ret_reg);
                     t.flags.push(flags);
                     t.delta_start.push(lines.as_ptr() as usize - log_base);
-                    t.dirty.extend(
-                        lines
-                            .chunks_exact(LINE_REC_SIZE)
-                            .map(|rec| u64::from_le_bytes(rec[..8].try_into().unwrap())),
-                    );
-                    debug_assert_eq!(
-                        t.dirty.len() - t.dirty_start.last().unwrap(),
-                        n_lines as usize
-                    );
                     t.dirty_start.push(t.dirty.len());
                     t.event_start.push(t.events.len() as u32);
                     t.stdout_end.push(t.stdout.len());
@@ -352,18 +350,18 @@ impl<'a> Trace<'a> {
             }
             if s < self.len() {
                 let start = self.delta_start[s];
-                let n = self.dirty_lines(s).len() * LINE_REC_SIZE;
-                apply_lines(&mut mem, &self.log[start..start + n]);
+                let count = self.dirty_lines(s).len();
+                let end = start + count * line_record_size(self.has_vbits);
+                let lines =
+                    LineIter::new(&self.log[start..end], count as u32).expect("indexed STEP");
+                for (addr, data, vbits) in lines {
+                    mem.write_line(addr, data, vbits);
+                }
             }
         }
-        MemoryView { mem }
-    }
-}
-
-#[inline]
-fn apply_lines(mem: &mut Mem, lines: &[u8]) {
-    for rec in lines.chunks_exact(LINE_REC_SIZE) {
-        let addr = u64::from_le_bytes(rec[..8].try_into().unwrap());
-        mem.write_line(addr, &rec[8..72], &rec[72..136]);
+        MemoryView {
+            mem,
+            has_vbits: self.has_vbits,
+        }
     }
 }

@@ -5,6 +5,7 @@ use std::fmt;
 pub enum LogError {
     BadMagic,
     UnsupportedVersion(u16),
+    BadHeaderFlags(u8),
     BadArch(u8),
     BadLineSize(u8),
     BadUtf8,
@@ -14,7 +15,16 @@ pub enum LogError {
 
 impl fmt::Display for LogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::UnsupportedVersion(v) => write!(
+                f,
+                "unsupported tracelog version {v} (expected 1 or {VERSION})"
+            ),
+            Self::BadHeaderFlags(flags) => {
+                write!(f, "unsupported tracelog header flags {flags:#04x}")
+            }
+            _ => write!(f, "{self:?}"),
+        }
     }
 }
 impl std::error::Error for LogError {}
@@ -29,7 +39,7 @@ pub enum Record<'a> {
         ret_reg: u64,
         flags: u8,
         n_lines: u32,
-        /// `n_lines` * 136 raw bytes; iterate with [`LineIter`].
+        /// `n_lines` records of 136 or 72 bytes each; iterate with [`LineIter`].
         lines: &'a [u8],
     },
     Alloc {
@@ -62,15 +72,27 @@ pub enum Record<'a> {
 pub struct LineIter<'a> {
     buf: &'a [u8],
     left: u32,
+    stride: usize,
 }
 
 impl<'a> LineIter<'a> {
     /// Returns None unless `buf` is exactly `n_lines` whole line records.
-    pub(crate) fn new(buf: &'a [u8], n_lines: u32) -> Option<Self> {
-        if buf.len() as u64 != n_lines as u64 * LINE_REC_SIZE as u64 {
+    pub fn new(buf: &'a [u8], n_lines: u32) -> Option<Self> {
+        // The reader already delimited the payload using the header. A detached
+        // record retains its count and byte length, which determine its layout.
+        let fits = |width: usize| (n_lines as usize).checked_mul(width) == Some(buf.len());
+        let stride = if fits(LINE_REC_SIZE) {
+            LINE_REC_SIZE
+        } else if fits(LINE_REC_SIZE_NO_VBITS) {
+            LINE_REC_SIZE_NO_VBITS
+        } else {
             return None;
-        }
-        Some(LineIter { buf, left: n_lines })
+        };
+        Some(LineIter {
+            buf,
+            left: n_lines,
+            stride,
+        })
     }
 }
 
@@ -91,10 +113,16 @@ impl<'a> Iterator for LineIter<'a> {
             return None;
         }
         self.left -= 1;
-        let (rec, rest) = self.buf.split_at(LINE_REC_SIZE);
+        let (rec, rest) = self.buf.split_at(self.stride);
         self.buf = rest;
         let addr = u64::from_le_bytes(rec[..8].try_into().unwrap());
-        Some((addr, &rec[8..8 + LINE_SIZE], &rec[8 + LINE_SIZE..]))
+        let (data, vbits) = rec[8..].split_at(LINE_SIZE);
+        let vbits = if vbits.is_empty() {
+            &[0xff; LINE_SIZE]
+        } else {
+            vbits
+        };
+        Some((addr, data, vbits))
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
         (self.left as usize, Some(self.left as usize))
@@ -154,7 +182,7 @@ impl<'a> LogReader<'a> {
         }
         let v = c.bytes(2).ok_or(LogError::TruncatedHeader)?;
         let version = u16::from_le_bytes([v[0], v[1]]);
-        if version != VERSION {
+        if !matches!(version, 1 | VERSION) {
             return Err(LogError::UnsupportedVersion(version));
         }
         let a = c.u8().ok_or(LogError::TruncatedHeader)?;
@@ -163,6 +191,14 @@ impl<'a> LogReader<'a> {
         if line_size as usize != LINE_SIZE {
             return Err(LogError::BadLineSize(line_size));
         }
+        let flags = if version == 1 {
+            0
+        } else {
+            c.u8().ok_or(LogError::TruncatedHeader)?
+        };
+        if flags & !HDR_NO_VBITS != 0 {
+            return Err(LogError::BadHeaderFlags(flags));
+        }
         let load_base = c.varint().ok_or(LogError::TruncatedHeader)?;
         let n = c.varint().ok_or(LogError::TruncatedHeader)? as usize;
         let p = c.bytes(n).ok_or(LogError::TruncatedHeader)?;
@@ -170,6 +206,7 @@ impl<'a> LogReader<'a> {
         Ok(LogReader {
             header: Header {
                 version,
+                flags,
                 arch,
                 line_size,
                 load_base,
@@ -185,6 +222,7 @@ impl<'a> LogReader<'a> {
 
     pub fn records(&self) -> RecordIter<'a> {
         RecordIter {
+            stride: line_record_size(self.header.has_vbits()),
             c: Cur {
                 b: self.body,
                 pos: 0,
@@ -196,6 +234,7 @@ impl<'a> LogReader<'a> {
 }
 
 pub struct RecordIter<'a> {
+    stride: usize,
     c: Cur<'a>,
     truncated: bool,
     done: bool,
@@ -227,7 +266,7 @@ impl<'a> RecordIter<'a> {
                 }
                 let n = c.varint()?;
                 let n_lines = u32::try_from(n).ok()?;
-                let lines = c.bytes(usize::try_from(n).ok()?.checked_mul(LINE_REC_SIZE)?)?;
+                let lines = c.bytes(usize::try_from(n).ok()?.checked_mul(self.stride)?)?;
                 Record::Step {
                     ip,
                     sp,

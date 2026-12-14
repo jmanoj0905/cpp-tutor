@@ -186,7 +186,7 @@ fn every_prefix_is_a_prefix_of_the_full_read() {
 #[test]
 fn truncated_flag_matches_record_boundaries() {
     let buf = full_log();
-    let hdr = 4 + 2 + 1 + 1 + 3 + 1 + 2; // magic, ver, arch, line, load base 0x108000, len, "/x"
+    let hdr = 4 + 2 + 1 + 1 + 1 + 3 + 1 + 2; // magic, ver, arch, line, flags, load base 0x108000, len, "/x"
     let mut boundaries = vec![hdr];
     // record sizes found by reading prefixes: a boundary is where truncated()==false
     for n in hdr..=buf.len() {

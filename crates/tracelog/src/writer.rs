@@ -3,6 +3,7 @@ use std::io::{self, Write};
 
 pub struct LogWriter<W: Write> {
     w: W,
+    has_vbits: bool,
 }
 
 fn varint(buf: &mut Vec<u8>, mut v: u64) {
@@ -18,21 +19,46 @@ fn varint(buf: &mut Vec<u8>, mut v: u64) {
 }
 
 impl<W: Write> LogWriter<W> {
-    pub fn new(mut w: W, arch: Arch, load_base: u64, exe_path: &str) -> io::Result<Self> {
+    pub fn new(w: W, arch: Arch, load_base: u64, exe_path: &str) -> io::Result<Self> {
+        Self::new_with_base_and_flags(w, arch, load_base, exe_path, 0)
+    }
+
+    /// Write a v2 log for a zero-based executable.
+    pub fn new_with_flags(w: W, arch: Arch, exe_path: &str, flags: u8) -> io::Result<Self> {
+        Self::new_with_base_and_flags(w, arch, 0, exe_path, flags)
+    }
+
+    pub fn new_with_base_and_flags(
+        mut w: W,
+        arch: Arch,
+        load_base: u64,
+        exe_path: &str,
+        flags: u8,
+    ) -> io::Result<Self> {
+        if flags & !HDR_NO_VBITS != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reserved tracelog header flags",
+            ));
+        }
         let mut h = Vec::new();
         h.extend_from_slice(&MAGIC);
         h.extend_from_slice(&VERSION.to_le_bytes());
         h.push(arch as u8);
         h.push(LINE_SIZE as u8);
+        h.push(flags);
         varint(&mut h, load_base);
         varint(&mut h, exe_path.len() as u64);
         h.extend_from_slice(exe_path.as_bytes());
         w.write_all(&h)?;
-        Ok(LogWriter { w })
+        Ok(LogWriter {
+            w,
+            has_vbits: flags & HDR_NO_VBITS == 0,
+        })
     }
 
     pub fn step(&mut self, s: &StepRec) -> io::Result<()> {
-        let mut b = Vec::with_capacity(64 + s.lines.len() * LINE_REC_SIZE);
+        let mut b = Vec::with_capacity(64 + s.lines.len() * line_record_size(self.has_vbits));
         b.push(TAG_STEP);
         varint(&mut b, s.ip);
         varint(&mut b, s.sp);
@@ -44,7 +70,9 @@ impl<W: Write> LogWriter<W> {
         for l in &s.lines {
             b.extend_from_slice(&l.line_addr.to_le_bytes());
             b.extend_from_slice(&l.data);
-            b.extend_from_slice(&l.vbits);
+            if self.has_vbits {
+                b.extend_from_slice(&l.vbits);
+            }
         }
         self.w.write_all(&b)
     }

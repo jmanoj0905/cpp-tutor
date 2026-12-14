@@ -1,10 +1,9 @@
-# tracelog binary format, version 1
+# tracelog binary format, versions 1 and 2
 
-Normative contract between the Valgrind recorder (C writer) and the engine
-(Rust reader). A log is one header followed by zero or more records, to end of
-file. There is no record count and no trailer; a clean log ends with an `END`
-record, but a log cut anywhere (watchdog kill, crash, `MAX_STEPS`) is still
-valid up to its last complete record.
+A log consists of one header followed by zero or more records. There is
+no record count or trailer. A clean log ends with an `END` record. A log
+cut anywhere (watchdog kill, crash, `MAX_STEPS`) remains valid through its
+last complete record.
 
 ## Primitive encodings
 
@@ -25,14 +24,23 @@ valid up to its last complete record.
 | field      | encoding | value                                        |
 |------------|----------|----------------------------------------------|
 | magic      | 4 bytes  | `43 50 54 4C` (`"CPTL"`)                     |
-| version    | u16 LE   | `1`                                          |
+| version    | u16 LE   | `1` or `2`                                   |
 | arch       | u8       | `1` = amd64, `2` = arm64                     |
 | line size  | u8       | `64` (bytes per dirty line)                  |
+| header flags | u8     | Version 2 only. Bit 0 is `HDR_NO_VBITS`. All other bits must be zero. |
 | load base  | varint   | runtime base of the main executable's mapping (see "Load base" below) |
 | exe path   | string   | path of the traced executable (varint len + UTF-8) |
 
-A reader must reject a wrong magic (`BadMagic`), a version it does not know,
-and a line size other than 64.
+Version 1 has no flags byte. The Docker recorder still writes version 1.
+Its load base immediately follows the line size and its lines always carry
+V-bits. The Rust writer emits version 2 and includes V-bits by default.
+Reject bad magic, unknown versions, reserved flags and line sizes other than 64.
+
+When `HDR_NO_VBITS` is set, every mapped byte is treated as defined for
+replay, including live allocations before their first write. This is a
+display convention. The recording cannot diagnose uninitialized reads.
+Unmapped and freed bytes remain inaccessible. A range spanning mapped
+and unmapped bytes has partial validity.
 
 ## Records
 
@@ -50,15 +58,16 @@ or alignment.
 | ret_reg | varint        | return-value register (rax / x0) |
 | flags   | varint (<= 255) | bit 0 (`1`) = first instruction of a superblock; bit 1 (`2`) = this step is a return; all other bits are reserved and must be 0 |
 | n_lines | varint        | number of dirty lines that follow |
-| lines   | n_lines x 136 bytes | see below |
+| lines   | n_lines x 136 or 72 bytes | see below |
 
-Each dirty line is exactly **136 bytes**, concatenated with no separators:
+Dirty lines are consecutive, with no padding. Each is **136 bytes** with
+V-bits or **72 bytes** when `HDR_NO_VBITS` is set.
 
 | offset | size | content |
 |--------|------|---------|
 | 0      | 8    | `line_addr`: **fixed u64 little-endian** (NOT a varint), 64-byte aligned address of the line |
 | 8      | 64   | data bytes of the line after this step |
-| 72     | 64   | validity bits (V-bits) for those bytes, one byte per data byte (`0xff` = fully defined, `0x00` = undefined) |
+| 72     | 64   | Omitted with `HDR_NO_VBITS`. Otherwise validity bits (V-bits) for those bytes, one byte per data byte (`0xff` = fully defined, `0x00` = undefined) |
 
 The address is fixed-width on purpose: it makes the whole line payload a flat
 array of equal-size records, so the reader borrows it as a single slice and
@@ -124,7 +133,7 @@ order, everything up to and including STEP `i`:
 - **Events before lines.** The ALLOC/FREE events between STEP `i - 1` and
   STEP `i` apply first, then STEP `i`'s dirty lines. A line holds the state
   at its step, after every event before it.
-- **ALLOC** marks `[addr, addr + size)` *undefined* (validity `0x00`) and
+- **ALLOC** marks `[addr, addr + size)` as mapped (undefined with V-bits) and
   records the block. A fresh malloc/new block's bytes do not change, only
   their validity, so the recorder does not dirty them: the event alone says
   so.
@@ -134,7 +143,7 @@ order, everything up to and including STEP `i`:
   written host-side, so those lines are dirtied and arrive in the next STEP
   with their real bytes and validity. calloc's zeroing is dirtied the same
   way.
-- **Dirty lines** overwrite the line's 64 data bytes and 64 validity bytes.
+- **Dirty lines** overwrite the line's 64 data bytes and any recorded validity bytes.
   Unaddressable bytes read as validity `0x00`; a line that is not readable
   by the client at all is logged with zero data and zero validity.
 - **Popped stack keeps its pre-pop validity** (the "Dying stack" rule). When
