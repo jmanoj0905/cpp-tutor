@@ -133,13 +133,14 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                     "banner",
                 );
                 let font = FontSpec::ui_mono(&banner);
-                let shown = banner.label(RichText::new(&msg).monospace().color(T::RED));
+                let (msg, kept) = s.scene.keep(msg);
+                let shown = banner.label(RichText::new(msg).monospace().color(T::RED));
                 s.scene
                     .node(|| "env".into(), bar, NodeStyle::new().fill(T::ERROR));
                 s.scene.node(
                     || "env.text".into(),
                     shown.rect,
-                    NodeStyle::new().text(&msg, font, T::RED),
+                    NodeStyle::new().text(kept.as_deref().unwrap_or(""), font, T::RED),
                 );
                 if scene::button(
                     ui,
@@ -429,11 +430,12 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 if let Some(msg) = msg {
                     let title = s.run.stage().to_uppercase();
                     rec.node(id("error"), body.max_rect(), NodeStyle::new());
-                    let shown = body.label(RichText::new(&title).monospace().color(T::RED));
+                    let (title, kept) = rec.keep(title);
+                    let shown = body.label(RichText::new(title).monospace().color(T::RED));
                     rec.node(
                         id("error.title"),
                         shown.rect,
-                        NodeStyle::new().text(&title, mono, T::RED),
+                        NodeStyle::new().text(kept.as_deref().unwrap_or(""), mono, T::RED),
                     );
                     body.add_space(10.);
                     ScrollArea::both().show(&mut body, |ui| {
@@ -457,11 +459,12 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                         s.elapsed.at(Instant::now()).as_secs_f32()
                     );
                     rec.node(id("status"), body.max_rect(), NodeStyle::new());
-                    let shown = body.label(RichText::new(&stage).monospace().color(T::BLUE));
+                    let (stage, kept) = rec.keep(stage);
+                    let shown = body.label(RichText::new(stage).monospace().color(T::BLUE));
                     rec.node(
                         id("status.title"),
                         shown.rect,
-                        NodeStyle::new().text(&stage, mono, T::BLUE),
+                        NodeStyle::new().text(kept.as_deref().unwrap_or(""), mono, T::BLUE),
                     );
                     let hint = "Press Esc to cancel.";
                     let shown = body.label(hint);

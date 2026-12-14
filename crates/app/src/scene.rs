@@ -1,7 +1,7 @@
 //! Records what the views draw as a UI parity scene (`layout::scene`), for
 //! `--dump-scene` and `cpp-tutor ui-diff`. Off by default: then `node` is one
 //! branch, its id closure never runs and nothing allocates.
-use eframe::egui::{Color32, Rect, TextStyle, Ui};
+use eframe::egui::{Color32, Galley, Pos2, Rect, TextStyle, Ui};
 use layout::scene::{Border, BorderStyle, Edge, Font, Node};
 
 /// One border edge as drawn.
@@ -309,4 +309,32 @@ pub fn button(
     };
     rec.node(id, r, style);
     response.clicked()
+}
+
+/// The drawn extent of glyphs `chars` (char indices) of a one-row galley
+/// painted at `origin`: from the first glyph's left to the last one's
+/// advance, the full row height.
+pub fn glyph_span(origin: Pos2, galley: &Galley, chars: std::ops::Range<usize>) -> Rect {
+    let full = Rect::from_min_size(origin, galley.size());
+    let Some(row) = galley.rows.first() else {
+        return full;
+    };
+    let glyphs = &row.glyphs[chars.start.min(row.glyphs.len())..chars.end.min(row.glyphs.len())];
+    match (glyphs.first(), glyphs.last()) {
+        (Some(a), Some(b)) => Rect::from_x_y_ranges(
+            origin.x + row.pos.x + a.pos.x..=origin.x + row.pos.x + b.pos.x + b.advance_width,
+            full.y_range(),
+        ),
+        _ => Rect::from_min_size(origin, eframe::egui::Vec2::ZERO),
+    }
+}
+
+impl SceneRecorder {
+    /// Hands back `s` for a label to consume, plus a copy to record when
+    /// recording: no clone when off.
+    #[inline]
+    pub fn keep(&self, s: String) -> (String, Option<String>) {
+        let kept = self.recording().then(|| s.clone());
+        (s, kept)
+    }
 }

@@ -87,6 +87,9 @@ pub struct Automation {
     dump: Option<Dump>,
     /// Input events to inject, one entry per frame (`raw_input_hook`).
     inject: VecDeque<Vec<Event>>,
+    /// The injected pointer is in the window (parked or mid-click), so a
+    /// real pointer event must not end it with `PointerGone`.
+    parked: bool,
 }
 fn fixture(name: &str) -> PathBuf {
     if Path::new(name).is_file() {
@@ -162,6 +165,7 @@ impl Automation {
         Self {
             dump,
             inject: VecDeque::new(),
+            parked: false,
             mode,
             start,
             settle: 0,
@@ -665,7 +669,18 @@ fn chord(spec: &str) -> Result<(Key, Modifiers), String> {
 impl Automation {
     /// Feeds queued input to egui's raw input, one frame's worth per frame.
     pub fn raw_input(&mut self, raw: &mut RawInput) {
+        if matches!(self.mode, Mode::Dump { .. }) {
+            // A dump sees only its own input: real pointer, key and text
+            // events (a mouse moving over the window) would add hover state.
+            let before = raw.events.len();
+            raw.events.retain(|e| !is_user_input(e));
+            raw.modifiers = Modifiers::NONE;
+            if raw.events.len() != before && self.inject.is_empty() && !self.parked {
+                raw.events.push(Event::PointerGone)
+            }
+        }
         if let Some(events) = self.inject.pop_front() {
+            self.parked |= events.iter().any(|e| matches!(e, Event::PointerMoved(_)));
             raw.events.extend(events)
         }
     }
@@ -738,4 +753,25 @@ impl Automation {
         d.last = nodes;
         Ok(())
     }
+}
+
+/// An event from the user's mouse, trackpad or keyboard.
+fn is_user_input(e: &Event) -> bool {
+    matches!(
+        e,
+        Event::PointerMoved(_)
+            | Event::MouseMoved(_)
+            | Event::PointerButton { .. }
+            | Event::PointerGone
+            | Event::MouseWheel { .. }
+            | Event::Key { .. }
+            | Event::Text(_)
+            | Event::Ime(_)
+            | Event::Copy
+            | Event::Cut
+            | Event::Paste(_)
+            | Event::Zoom(_)
+            | Event::Rotate(_)
+            | Event::Touch { .. }
+    )
 }

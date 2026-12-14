@@ -1,6 +1,6 @@
 use crate::{
     keymap::Action,
-    scene::{self, FontSpec, Line, NodeStyle},
+    scene::{self, glyph_span, FontSpec, Line, NodeStyle},
     state::AppState,
     theme::{dots, Theme as T},
 };
@@ -150,17 +150,33 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             s.elapsed.at(std::time::Instant::now()).as_secs_f32()
         )
     };
-    let at = p.text(
-        pos2(r.center().x, r.top() + 77.),
-        Align2::CENTER_CENTER,
-        &label,
-        FontId::monospace(12.),
-        T::SOFT,
-    );
-    // One text: the step counter and the elapsed time.
-    s.scene.node(
-        || "vcr.counter".into(),
-        at,
-        NodeStyle::new().text(&label, FontSpec::mono(12.), T::SOFT),
-    );
+    // `Painter::text`, unrolled to keep the galley for the scene.
+    let galley = p.layout_no_wrap(label, FontId::monospace(12.), T::SOFT);
+    let at = Align2::CENTER_CENTER.anchor_size(pos2(r.center().x, r.top() + 77.), galley.size());
+    if s.scene.recording() {
+        // One drawn text, recorded as the site's two: the step counter and,
+        // after the `·`, the elapsed time.
+        let text = galley.text();
+        let (counter, elapsed) = match text.split_once('·') {
+            Some((a, b)) => (a.trim_end(), Some(b.trim_start())),
+            None => (text, None),
+        };
+        let font = FontSpec::mono(12.);
+        let n = counter.chars().count();
+        s.scene.node(
+            || "vcr.counter".into(),
+            glyph_span(at.min, &galley, 0..n),
+            NodeStyle::new().text(counter, font, T::SOFT),
+        );
+        if let Some(elapsed) = elapsed {
+            let total = text.chars().count();
+            let start = total - elapsed.chars().count();
+            s.scene.node(
+                || "vcr.elapsed".into(),
+                glyph_span(at.min, &galley, start..total),
+                NodeStyle::new().text(elapsed, font, T::SOFT),
+            );
+        }
+    }
+    p.galley(at.min, galley, T::SOFT);
 }
