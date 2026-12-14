@@ -81,6 +81,12 @@ COPY --from=builder /opt/valgrind/inst /opt/valgrind/inst
 COPY record.sh agent.sh /recorder/
 # agent.sh: the warm container's resident job loop (see the script).
 RUN chmod 0755 /recorder/record.sh /recorder/agent.sh && useradd -m recorder
+# Precompiled first headers: the set covering >= 90% of the corpus's
+# programs (scripts/first-includes.sh). record.sh builds them with its own
+# compile flags; see the top of record.sh for how GCC picks them up.
+RUN CPP_TUTOR_CXX_STD=c++17 /recorder/record.sh pch cpp \
+      iostream vector cstdio utility string queue memory list \
+ && du -sh /opt/pch
 # A UTF-8 locale makes GCC quote names as ‘x’, as the old tracer's messages do.
 ENV CPP_TUTOR_CXX_STD=c++17 CPP_TUTOR_C_STD=c17 LANG=C.UTF-8
 USER recorder

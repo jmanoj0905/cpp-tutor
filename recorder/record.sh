@@ -3,6 +3,14 @@
 # patched Memcheck, writing the tracelog to /work/run.tlog.
 #
 #   record.sh c|cpp        (stdin is passed through to the program)
+#   record.sh pch c|cpp <header>...
+#                          image build only: precompile each header into
+#                          /opt/pch/<std>/<header>.gch with the same flags
+#
+# Precompiled headers: GCC uses /opt/pch/<std>/<h>.gch only for a program's
+# first #include, and only when the flags match, so a program still sees
+# exactly the names it includes. CPP_TUTOR_COMPILE_TRACE=1 adds -H (which
+# lists the headers and PCHs used) to gcc.stderr.
 #
 # Outputs in /work:
 #   usercode.exe        the executable (kept: the engine reads its DWARF)
@@ -16,8 +24,30 @@
 # 2 compile error, 3 Valgrind itself failed (no log header, or an internal
 # error in valgrind.log), 64 usage error.
 set -u
+# Every compile's flags, PCH builds included (a .gch needs them to match).
+# Same flags as the old tracer (run_cpp_backend.py).
+FLAGS="-ggdb -gdwarf-2 -O0 -fno-omit-frame-pointer"
+MODE=record
+if [ "${1:-}" = pch ]; then MODE=pch; shift; fi
 LANG_ARG="${1:-}"
 VG="${CPP_TUTOR_VALGRIND:-/opt/valgrind/inst/bin/valgrind}"
+if [ "$MODE" = pch ]; then
+  case "$LANG_ARG" in
+    c)   CC=gcc; STD="-std=${CPP_TUTOR_C_STD:-c17}";   X=c-header ;;
+    cpp) CC=g++; STD="-std=${CPP_TUTOR_CXX_STD:-c++17}"; X=c++-header ;;
+    *)   echo "usage: record.sh pch c|cpp <header>..." >&2; exit 64 ;;
+  esac
+  shift
+  DIR="/opt/pch/${STD#-std=}"
+  TMP=$(mktemp -d) && mkdir -p "$DIR" || exit 1
+  for h in "$@"; do
+    printf '#include <%s>\n' "$h" > "$TMP/pch.h"
+    # shellcheck disable=SC2086
+    "$CC" "$STD" $FLAGS -x "$X" -o "$DIR/$h.gch" "$TMP/pch.h" || exit 1
+  done
+  rm -rf "$TMP"
+  exit 0
+fi
 cd /work || exit 64
 stamp() { echo "$1 $(date +%s%N)" >> /work/timings; }
 
@@ -30,9 +60,12 @@ esac
 rm -f usercode.exe run.tlog valgrind.log program.stdout program.stderr gcc.stderr timings
 stamp start
 
-# Same flags as the old tracer (run_cpp_backend.py).
-if ! "$CC" "$STD" -ggdb -gdwarf-2 -O0 -fno-omit-frame-pointer \
-      -o usercode.exe "$SRC" 2> gcc.stderr; then
+PCH=""
+[ -d "/opt/pch/${STD#-std=}" ] && PCH="-I/opt/pch/${STD#-std=} -Winvalid-pch"
+TRACE=""
+[ "${CPP_TUTOR_COMPILE_TRACE:-}" = 1 ] && TRACE=-H
+# shellcheck disable=SC2086 # word splitting of the flag lists is intended
+if ! "$CC" "$STD" $FLAGS $PCH $TRACE -o usercode.exe "$SRC" 2> gcc.stderr; then
   stamp compile_end
   exit 2
 fi
