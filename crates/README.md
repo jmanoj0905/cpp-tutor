@@ -29,6 +29,14 @@ The default gate compares step sequences and memory. It also writes `gate-counts
 
 The test helpers in `tests/reference/` run in an exported copy of the web release. Under the comparison directory, `engine/analysis-inputs` holds decoded steps, `engine/analyses` holds the Rust results and `engine/ts-replay` holds the web results. No test helper is packaged in the app.
 
+`bench --stages [--warm|--cold] [--runs n] [file...]` times each stage of a
+recording (median and p95 over `--runs`, default 5), from the record request
+to `first_model`. It runs the six timing fixtures plus `fib18` and
+`dp_realloc`. `--warm` (the default) records each run as a cache miss in one
+warm container, after a discarded warm-up run. `--cold` starts a fresh
+container for every sample. `record.sh` writes the guest stages to the run
+dir's `timings` file.
+
 The release CLI's `bench` command also measures calls, shapes and graph
 history, DP detection, reads and cones, per-step views, and total background
 work. Analysis timings are medians across five fresh sessions per recording.
@@ -78,6 +86,12 @@ during playback. Select **Save** to export the editor contents.
 | Blue arrows on a string or string sequence | Toggle character view |
 | Drag a divider | Resize the two panes or change the height of stdout |
 
+**Record ahead while typing** (on by default; toggle it from the command
+palette): after a pause in typing (`recordAheadDelayMs`, default 400) the app
+records the editor's contents in the background, so Visualize usually opens
+a cached run or adopts one still recording. Nothing changes on screen until
+Visualize. A background run stops after 15 s unless Visualize adopts it.
+
 Settings and recent commands live in
 `~/Library/Application Support/cpp-tutor/settings.json`. The app records
 source and output in the local run cache. Avoid pasting secrets.
@@ -95,6 +109,7 @@ scripts/review-app.sh
 "$app" --bench
 "$app" --bench --large-window
 "$app" --bench-grid
+"$app" --bench --record-ahead
 for i in 1 2 3 4 5; do "$app" --launch-probe; done
 ```
 
@@ -109,6 +124,11 @@ instead of the default memory view. The review script saves eighteen PNGs under
 `~/.cache/cpp-tutor/shots`. The benchmark replays every visible step of six
 fixtures after recording each in a warm container with cache reuse disabled.
 Default window size is 1280×800 points. The large window is 1440×900 points.
+`--bench` also prints a `STAGES` line per fixture (`indexed_ms`,
+`first_paint_ms`). `--bench --record-ahead [--record-ahead-delay ms]` types
+each fixture with a unique comment, so every run is a cache miss, idles 1 s,
+then presses Visualize. Its `first_paint_ms` is the time from Visualize to
+step 1 when the user paused first.
 The grid benchmark changes 10,000 visible digits per frame. It tests the
 renderer separately from the normal memory layout.
 
