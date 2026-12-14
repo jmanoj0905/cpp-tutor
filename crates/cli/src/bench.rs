@@ -283,3 +283,151 @@ pub fn run(repo: &Path, files: &[PathBuf], runs: usize) -> Result<String, String
     }
     Ok(table(&rows))
 }
+
+/// Extra programs `bench --stages` times besides [`FIXTURES`]: a deep
+/// recursion and a reallocating DP table.
+pub const STAGE_EXTRAS: [&str; 2] = [
+    "tests/equivalence/fib18.cpp",
+    "tests/equivalence/dp_realloc.cpp",
+];
+
+/// Stage names of one `bench --stages` sample, in timeline order.
+pub const STAGES: [&str; 8] = [
+    "exec_start",
+    "compile_end",
+    "valgrind_start",
+    "record_end",
+    "exec_end",
+    "copied",
+    "indexed",
+    "first_model",
+];
+
+/// One timed run: each stage's time since the record request, in order
+/// of [`STAGES`] (`None` for a guest stage the run didn't report).
+fn stage_sample(
+    warm: &runner::WarmContainer,
+    src: &str,
+    lang: Lang,
+) -> Result<[Option<Duration>; 8], String> {
+    let req = runner::RecordRequest {
+        src: src.to_string(),
+        lang,
+        stdin: String::new(),
+    };
+    let rec = warm
+        .record_uncached(&req, &runner::CancelToken::new(), &|_| {})
+        .map_err(|e| e.to_string())?;
+    let st = rec.stages.ok_or("no stage times")?;
+    let (open, session) = time(|| engine::Session::open(&rec));
+    let session = session.map_err(|e| e.to_string());
+    let indexed = st.copied + open;
+    let first_model = session.map(|s| {
+        let mut arena = CellArena::default();
+        indexed + time(|| s.model_at(0, &mut arena)).0
+    });
+    let _ = std::fs::remove_dir_all(&rec.dir);
+    Ok([
+        Some(st.exec_start),
+        st.compile_end,
+        st.valgrind_start,
+        st.record_end,
+        Some(st.exec_end),
+        Some(st.copied),
+        Some(indexed),
+        Some(first_model?),
+    ])
+}
+
+fn p95(mut v: Vec<Duration>) -> Duration {
+    v.sort();
+    v[(v.len() * 95).div_ceil(100) - 1]
+}
+
+/// `cpp-tutor bench --stages`: per program, the median and p95 time from
+/// the record request to the end of each stage, over `runs` uncached
+/// recordings. `cold` starts a fresh warm container for every sample (the
+/// first run after launch); otherwise one container serves every sample
+/// after a discarded warm-up run (a cache miss in a running app).
+pub fn stages(repo: &Path, files: &[PathBuf], runs: usize, cold: bool) -> Result<String, String> {
+    let files: Vec<PathBuf> = if files.is_empty() {
+        FIXTURES
+            .iter()
+            .chain(STAGE_EXTRAS.iter())
+            .map(|f| repo.join(f))
+            .collect()
+    } else {
+        files.to_vec()
+    };
+    let start = || runner::WarmContainer::start().map_err(|e| e.to_string());
+    let mut shared = None;
+    let mut out = format!(
+        "{} stages, ms since the record request, median / p95 of {runs}\n\n| program | {} |\n|---|{}\n",
+        if cold { "cold" } else { "warm" },
+        STAGES.join(" | "),
+        "---|".repeat(STAGES.len())
+    );
+    let mut all: Vec<Vec<Duration>> = vec![Vec::new(); STAGES.len()];
+    for f in &files {
+        eprintln!("bench --stages: {}", f.display());
+        let src = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let lang = Lang::from_path(f);
+        let mut cols: Vec<Vec<Duration>> = vec![Vec::new(); STAGES.len()];
+        for _ in 0..runs.max(1) {
+            let sample = if cold {
+                stage_sample(&start()?, &src, lang)?
+            } else {
+                if shared.is_none() {
+                    let w = start()?;
+                    stage_sample(&w, &src, lang)?; // warm-up, discarded
+                    shared = Some(w);
+                }
+                stage_sample(shared.as_ref().unwrap(), &src, lang)?
+            };
+            for (col, t) in cols.iter_mut().zip(sample) {
+                col.extend(t);
+            }
+        }
+        let name = f
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let cells: Vec<String> = cols
+            .iter()
+            .map(|c| {
+                if c.is_empty() {
+                    "-".into()
+                } else {
+                    format!("{:.0} / {:.0}", ms_f(median(c.clone())), ms_f(p95(c.clone())))
+                }
+            })
+            .collect();
+        out.push_str(&format!("| {name} | {} |\n", cells.join(" | ")));
+        if FIXTURES.iter().any(|x| f.ends_with(x)) || !files.is_empty() {
+            for (a, c) in all.iter_mut().zip(&cols) {
+                if !c.is_empty() {
+                    a.push(median(c.clone()));
+                }
+            }
+        }
+    }
+    let cells: Vec<String> = all
+        .iter()
+        .map(|c| {
+            if c.is_empty() {
+                "-".into()
+            } else {
+                format!("{:.0}", ms_f(median(c.clone())))
+            }
+        })
+        .collect();
+    out.push_str(&format!(
+        "| **median of the six fixtures' medians** | {} |\n",
+        cells.join(" | ")
+    ));
+    Ok(out)
+}
+
+fn ms_f(d: Duration) -> f64 {
+    d.as_secs_f64() * 1e3
+}

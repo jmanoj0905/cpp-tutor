@@ -40,6 +40,7 @@ fn recording() -> Recording {
         log,
         compile_error: None,
         end_error: None,
+        stages: None,
     }
 }
 

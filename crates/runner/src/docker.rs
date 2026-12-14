@@ -1,5 +1,5 @@
 use crate::{
-    recording_at, CancelToken, Limits, Phase, RecordError, RecordRequest, Recording, LOG_BUDGET,
+    parse_timings, recording_at, CancelToken, Limits, Phase, RecordError, RecordRequest, Recording, StageTimes, LOG_BUDGET,
     WALL_TIMEOUT,
 };
 use std::{
@@ -115,6 +115,7 @@ impl WarmContainer {
         progress: &dyn Fn(Phase),
         use_cache: bool,
     ) -> Result<Recording, RecordError> {
+        let asked = Instant::now();
         let _guard = self.run_lock.lock().unwrap_or_else(|e| e.into_inner());
         if cancel.is_cancelled() {
             return Err(RecordError::Cancelled);
@@ -144,6 +145,7 @@ impl WarmContainer {
         fs::create_dir(&target)?;
         fs::write(target.join(req.lang.file_name()), &req.src)?;
         progress(Phase::Compiling);
+        let exec_start = asked.elapsed();
         let mut child = match Command::new("docker")
             .args([
                 "exec",
@@ -211,6 +213,7 @@ impl WarmContainer {
             }
             thread::sleep(Duration::from_millis(25));
         };
+        let exec_end = asked.elapsed();
         if let Some(feeder) = feeder.take() {
             let _ = feeder.join();
         }
@@ -234,6 +237,7 @@ impl WarmContainer {
             "program.stdout",
             "program.stderr",
             "gcc.stderr",
+            "timings",
         ] {
             let from = self.scratch.join(fname);
             if fs::symlink_metadata(&from)
@@ -243,6 +247,12 @@ impl WarmContainer {
                 fs::copy(from, target.join(fname))?;
             }
         }
+        let stages = StageTimes::from_host_and_guest(
+            exec_start,
+            exec_end,
+            asked.elapsed(),
+            &parse_timings(&fs::read_to_string(target.join("timings")).unwrap_or_default()),
+        );
         self.clear_scratch()?;
         if cancel.is_cancelled() {
             let _ = fs::remove_dir_all(&target);
@@ -276,11 +286,11 @@ impl WarmContainer {
             }
             super::enforce_cap(&self.runs, super::DEFAULT_CACHE_CAP)?;
             progress(Phase::Done);
-            return recording_at(final_dir, req.lang);
+            return with_stages(recording_at(final_dir, req.lang), stages);
         }
         super::enforce_cap(&self.runs, super::DEFAULT_CACHE_CAP)?;
         progress(Phase::Done);
-        recording_at(target, req.lang)
+        with_stages(recording_at(target, req.lang), stages)
     }
 
     fn clear_scratch(&self) -> std::io::Result<()> {
@@ -294,6 +304,16 @@ impl WarmContainer {
         }
         Ok(())
     }
+}
+
+fn with_stages(
+    rec: Result<Recording, RecordError>,
+    stages: StageTimes,
+) -> Result<Recording, RecordError> {
+    rec.map(|r| Recording {
+        stages: Some(stages),
+        ..r
+    })
 }
 
 fn kill_guest_processes(name: &str) {

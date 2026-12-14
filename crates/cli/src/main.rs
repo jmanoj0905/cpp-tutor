@@ -6,6 +6,8 @@
 //!   cpp-tutor show <file> [--step n] [--stdin <s>]
 //!                                           print one visible step's visual JSON
 //!   cpp-tutor bench [--runs n] [file...]    time the old and new pipelines
+//!   cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]
+//!                                           per-stage run timeline
 //!                                           (default: the six timing fixtures)
 
 use cpp_tutor_cli::record::{record, Lang};
@@ -16,7 +18,8 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>]\n       \
                      cpp-tutor gate [--group g]... [--only a,b] [--steps-only | --analyses [--kind calls|shapes|graph|heap|dp]] [--dump] [--jobs n]\n       \
                      cpp-tutor show <file> [--step n] [--stdin <s>]\n       \
-                     cpp-tutor bench [--runs n] [file...]";
+                     cpp-tutor bench [--runs n] [file...]\n       \
+                     cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -207,16 +210,25 @@ fn cmd_show(args: &[String]) -> ExitCode {
 }
 
 fn cmd_bench(args: &[String]) -> ExitCode {
-    let (mut files, mut runs) = (Vec::new(), 3usize);
+    let (mut files, mut runs) = (Vec::new(), None::<usize>);
+    let (mut stages, mut cold) = (false, false);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--stages" => {
+                stages = true;
+                i += 1;
+            }
+            "--cold" | "--warm" => {
+                cold = args[i] == "--cold";
+                i += 1;
+            }
             "--runs" => {
                 let Some(n) = args.get(i + 1).and_then(|v| v.parse().ok()) else {
                     eprintln!("--runs needs a number\n{USAGE}");
                     return ExitCode::from(64);
                 };
-                runs = n;
+                runs = Some(n);
                 i += 2;
             }
             a if !a.starts_with("--") => {
@@ -230,7 +242,12 @@ fn cmd_bench(args: &[String]) -> ExitCode {
         }
     }
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    match bench::run(&repo, &files, runs) {
+    let result = if stages {
+        bench::stages(&repo, &files, runs.unwrap_or(5), cold)
+    } else {
+        bench::run(&repo, &files, runs.unwrap_or(3))
+    };
+    match result {
         Ok(t) => {
             print!("{t}");
             ExitCode::SUCCESS

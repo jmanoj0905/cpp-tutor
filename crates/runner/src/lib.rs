@@ -88,6 +88,78 @@ pub struct Recording {
     /// that died of a fatal signal (uncaught exception, `abort()`, failed
     /// `assert`, segfault): see [`end_of_trace_error`].
     pub end_error: Option<String>,
+    /// Per-stage timeline of the run that produced this recording; `None`
+    /// for a cache hit or a path that doesn't time its stages.
+    pub stages: Option<StageTimes>,
+}
+
+/// When each stage of one run finished, relative to the instant the
+/// runner was asked to record. Guest stages (`compile_end`,
+/// `valgrind_start`, `record_end`) come from `record.sh`'s `timings` file,
+/// placed on the host clock by centring the guest's `start..record_end`
+/// span inside the host's `exec_start..exec_end`; `None` when the guest
+/// didn't reach that stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StageTimes {
+    pub exec_start: Duration,
+    pub compile_end: Option<Duration>,
+    pub valgrind_start: Option<Duration>,
+    pub record_end: Option<Duration>,
+    pub exec_end: Duration,
+    pub copied: Duration,
+}
+
+impl StageTimes {
+    /// Aligns the guest's `timings` lines with the host stamps.
+    pub fn from_host_and_guest(
+        exec_start: Duration,
+        exec_end: Duration,
+        copied: Duration,
+        guest: &[(String, u128)],
+    ) -> StageTimes {
+        let at = |name: &str| guest.iter().find(|(n, _)| n == name).map(|&(_, ns)| ns);
+        let mut st = StageTimes {
+            exec_start,
+            exec_end,
+            copied,
+            ..StageTimes::default()
+        };
+        let Some(start) = at("start") else {
+            return st;
+        };
+        let last = ["record_end", "valgrind_start", "compile_end"]
+            .iter()
+            .find_map(|n| at(n))
+            .unwrap_or(start);
+        let guest_total = Duration::from_nanos(last.saturating_sub(start) as u64);
+        let span = exec_end.saturating_sub(exec_start);
+        let origin = exec_start + span.saturating_sub(guest_total) / 2;
+        let place = |name: &str| {
+            at(name).map(|ns| {
+                (origin + Duration::from_nanos(ns.saturating_sub(start) as u64))
+                    .clamp(exec_start, exec_end)
+            })
+        };
+        st.compile_end = place("compile_end");
+        st.valgrind_start = place("valgrind_start");
+        st.record_end = place("record_end");
+        st
+    }
+}
+
+/// Parses `record.sh`'s `timings` file: one `<stage> <ns>` per line.
+/// Lines of any other shape are skipped.
+pub fn parse_timings(text: &str) -> Vec<(String, u128)> {
+    text.lines()
+        .filter_map(|line| {
+            let mut it = line.split_whitespace();
+            let (name, ns) = (it.next()?, it.next()?);
+            if it.next().is_some() {
+                return None;
+            }
+            Some((name.to_string(), ns.parse().ok()?))
+        })
+        .collect()
 }
 
 impl Recording {
@@ -217,6 +289,7 @@ fn recording_at(dir: PathBuf, lang: Lang) -> Result<Recording, RecordError> {
         dir,
         compile_error,
         end_error,
+        stages: None,
     })
 }
 

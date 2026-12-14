@@ -122,6 +122,8 @@ pub struct AppState {
     pub error: Option<String>,
     pub cold: bool,
     pub recorded: Option<Instant>,
+    /// When the worker finished opening the session (index + first model).
+    pub indexed: Option<Instant>,
     pub started: Option<Instant>,
     pub rendered: bool,
     pub automated: bool,
@@ -170,6 +172,7 @@ impl AppState {
             error: None,
             cold: false,
             recorded: None,
+            indexed: None,
             started: None,
             rendered: false,
             automated,
@@ -204,6 +207,9 @@ impl AppState {
                     if matches!(event, RunEvent::Recorded(_)) {
                         self.recorded = Some(t)
                     }
+                    if matches!(event, RunEvent::Indexed(_)) {
+                        self.indexed = Some(t)
+                    }
                     self.dispatch(event);
                 }
                 _ => {}
@@ -233,6 +239,7 @@ impl AppState {
                 Effect::StartRecord(req) => {
                     self.error = None;
                     self.recorded = None;
+                    self.indexed = None;
                     self.focus = false;
                     self.frames = Frames::default();
                     let t = Instant::now();

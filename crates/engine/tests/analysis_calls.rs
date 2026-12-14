@@ -49,6 +49,7 @@ fn session() -> Session {
         log,
         compile_error: None,
         end_error: None,
+        stages: None,
     })
     .unwrap()
 }

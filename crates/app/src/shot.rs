@@ -274,10 +274,18 @@ impl Automation {
                         let mut prep: Vec<_> = data.iter().skip(1).map(|v| v.2).collect();
                         prep.sort_by(f64::total_cmp);
                         let p95 = (sorted.len() * 95).div_ceil(100) - 1;
+                        let since = |t: Instant| (t - s.started.unwrap()).as_secs_f64() * 1000.;
+                        // Step 1's model is built inside the first painted
+                        // frame, so `first_paint` includes it; `bench --stages`
+                        // times `first_model` on its own.
+                        let indexed = s.indexed.map_or(f64::NAN, since);
                         eprintln!(
                             "BENCH {} steps={} recorder_ms={:.2} first_extra_ms={:.2} p95_ms={:.3} max_ms={:.3} rss_mib={:.1} prepare_p95_ms={:.3}",
-                            FIXTURES[*i],data.len(),(record-s.started.unwrap()).as_secs_f64()*1000.,
+                            FIXTURES[*i],data.len(),since(record),
                             (first-record).as_secs_f64()*1000.,sorted[p95],sorted.last().unwrap(),rss_mb(),prep[p95]);
+                        eprintln!(
+                            "STAGES {} indexed_ms={indexed:.2} first_paint_ms={:.2}",
+                            FIXTURES[*i], since(first));
                         data.clear();
                         *i += 1;
                         s.act(Action::Stop);
