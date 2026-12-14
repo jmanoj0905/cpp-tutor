@@ -142,3 +142,46 @@ fn run_report_writes_page_and_heat_maps_and_keeps_exit_status() {
     assert_eq!(heat.get_pixel(0, 0)[3], 40);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn overlay_sizes_images_against_the_web_image() {
+    let dir = tmp("overlay");
+    let c = case(&dir, "a");
+    for (p, w, h) in [(&c.web_png, 100, 50), (&c.desktop_png, 50, 50), (&c.heat_png, 50, 50)] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        RgbaImage::new(w, h).save(p).unwrap();
+    }
+    let out = dir.join("out/report.html");
+    write_report(&out, &[c]).unwrap();
+    let html = std::fs::read_to_string(&out).unwrap();
+    assert!(html.contains("alt=\"desktop\" style=\"width:50%;opacity:0.5\""), "{html}");
+    assert!(html.contains("alt=\"heat map\" style=\"width:50%\""), "{html}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn header_totals_match_the_cli_and_one_sided_cases_get_a_section() {
+    let root = tmp("onesided");
+    let (web, desk) = (root.join("web"), root.join("desktop"));
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::create_dir_all(&desk).unwrap();
+    let put = |dir: &Path, name: &str| {
+        let s = Scene { case: name.into(), window: [4.0, 4.0], scale: 2.0, nodes: vec![node("a", [0.0; 4])] };
+        std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string(&s).unwrap()).unwrap();
+    };
+    put(&web, "same");
+    put(&desk, "same");
+    put(&web, "lonely");
+    RgbaImage::new(2, 2).save(web.join("lonely.png")).unwrap();
+    let out = root.join("report.html");
+    let opts = Options { web_dir: &web, desktop_dir: &desk, allowed: None, only: vec![] };
+    let (cli, ok) = run_report(&opts, Some(&out)).unwrap();
+    assert!(!ok);
+    assert!(cli.contains("1 unclassified, 0 classified"), "{cli}");
+    let html = std::fs::read_to_string(&out).unwrap();
+    assert!(html.contains("1 unclassified</span>, 0 classified"), "{html}");
+    assert!(html.contains("data-case=\"lonely\""));
+    assert!(html.contains("src=\"web/lonely.png\""));
+    assert!(html.contains("no desktop screenshot"));
+    std::fs::remove_dir_all(&root).unwrap();
+}

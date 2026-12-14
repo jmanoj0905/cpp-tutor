@@ -102,6 +102,11 @@ fn relative(base: &Path, target: &Path) -> String {
     parts.join("/").replace(' ', "%20")
 }
 
+fn fmt_pct(v: f64) -> String {
+    let s = format!("{v:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 fn kind_name(k: DiffKind) -> &'static str {
     match k {
         DiffKind::Missing => "missing",
@@ -187,15 +192,23 @@ pub fn write_report_with(out: &Path, cases: &[CaseReport], summary: &Summary) ->
         s.push_str(&shot("desktop", &c.desktop_png, &base, "desktop"));
         s.push_str("</figure>");
         if has_both {
+            // Overlaid images are sized against the web image's natural size so
+            // screenshots of different sizes line up at the top-left corner.
+            let pct = |p: &Path| match (image::image_dimensions(p), image::image_dimensions(&c.web_png)) {
+                (Ok((w, _)), Ok((ww, _))) if ww > 0 => format!("width:{}%", fmt_pct(w as f64 / ww as f64 * 100.0)),
+                _ => "width:100%".to_string(),
+            };
             s.push_str(&format!(
-                "<figure><figcaption>overlay</figcaption><div class=\"shot overlay\"><img src=\"{}\" alt=\"web\"><img class=\"top\" src=\"{}\" alt=\"desktop\" style=\"opacity:0.5\">",
+                "<figure><figcaption>overlay</figcaption><div class=\"shot overlay\"><img src=\"{}\" alt=\"web\"><img class=\"top\" src=\"{}\" alt=\"desktop\" style=\"{};opacity:0.5\">",
                 esc(&relative(&base, &c.web_png)),
-                esc(&relative(&base, &c.desktop_png))
+                esc(&relative(&base, &c.desktop_png)),
+                pct(&c.desktop_png)
             ));
             if heat {
                 s.push_str(&format!(
-                    "<img class=\"heat\" src=\"{}\" alt=\"heat map\" hidden>",
-                    esc(&relative(&base, &c.heat_png))
+                    "<img class=\"heat\" src=\"{}\" alt=\"heat map\" style=\"{}\" hidden>",
+                    esc(&relative(&base, &c.heat_png)),
+                    pct(&c.heat_png)
                 ));
             }
             s.push_str("</div><div class=\"tools\"><label>onion skin <input type=\"range\" class=\"onion\" min=\"0\" max=\"100\" value=\"50\"></label>");
@@ -236,12 +249,12 @@ pub fn write_report_with(out: &Path, cases: &[CaseReport], summary: &Summary) ->
 }
 
 const CSS: &str = r#"
-:root{--bg:#fff;--ink:#000;--soft:#555;--red:#c0392b;--blue:#2452cc;--yellow:#fff3a3;--mono:"JetBrains Mono",ui-monospace,monospace}
+:root{--bg:#fff;--ink:#111;--soft:#555;--red:#d6322a;--blue:#2452cc;--yellow:#f2b100;--mono:"JetBrains Mono",ui-monospace,monospace}
 *{box-sizing:border-box}
 body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:12px/1.5 var(--mono)}
 h1,h2{font-size:14px;margin:0 0 8px}small{color:var(--soft);font-weight:400}
 header,.case{border:1px dotted #000;padding:12px;margin-bottom:16px;background:#fff}
-.case.current{background:var(--yellow)}
+.case.current{border-left:6px solid var(--yellow)}
 .bad{color:var(--red);font-weight:700}
 .note{border:1px dotted #000;padding:6px 10px;margin-top:8px}.note ul{margin:4px 0 0;padding-left:18px}
 .panes{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;align-items:start}

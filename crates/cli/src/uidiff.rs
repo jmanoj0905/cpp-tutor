@@ -397,6 +397,17 @@ fn load_dir(dir: &Path) -> Result<BTreeMap<String, Scene>, String> {
     Ok(out)
 }
 
+/// The diff standing for a case that exists on one side only.
+fn whole_case(case: &str, on_web: bool) -> Diff {
+    Diff {
+        case: case.into(),
+        id: "(whole case)".into(),
+        kind: if on_web { DiffKind::Missing } else { DiffKind::Extra },
+        web: if on_web { "present" } else { "absent" }.into(),
+        desktop: if on_web { "absent" } else { "present" }.into(),
+    }
+}
+
 /// Options for [`run`].
 pub struct Options<'a> {
     pub web_dir: &'a Path,
@@ -429,6 +440,7 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
     let mut one_sided = 0;
     let mut one_sided_notes = Vec::new();
     let mut case_nodes: Vec<(String, f32, Vec<Node>, Vec<Node>)> = Vec::new();
+    let mut one_sided_diffs: Vec<(String, Diff, f32, Vec<Node>, bool)> = Vec::new();
     for case in cases {
         match (web.get(case), desktop.get(case)) {
             (Some(w), Some(d)) => {
@@ -440,15 +452,18 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
                 scenes.push(w);
                 scenes.push(d);
             }
-            (Some(_), None) => {
+            (Some(w), None) => {
                 one_sided += 1;
+                one_sided_diffs.push((case.clone(), whole_case(case, true), w.scale, w.nodes.clone(), true));
                 one_sided_notes.push(format!("{case}: only on the web side"));
                 lines.push(format!(
                     "unclassified {case}: case present only on the web side"
                 ));
             }
-            _ => {
+            (None, d) => {
+                let d = d.expect("case came from one of the two maps");
                 one_sided += 1;
+                one_sided_diffs.push((case.clone(), whole_case(case, false), d.scale, d.nodes.clone(), false));
                 one_sided_notes.push(format!("{case}: only on the desktop side"));
                 lines.push(format!(
                     "unclassified {case}: case present only on the desktop side"
@@ -481,13 +496,21 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
         ));
     }
     if let Some(out) = report {
+        let mut case_scales: BTreeMap<String, f32> = BTreeMap::new();
+        for (case, _, scale, _, _) in &one_sided_diffs {
+            case_scales.insert(case.clone(), *scale);
+        }
         let summary = Summary {
             stale: r.stale.iter().map(|&i| entry(i)).collect(),
             too_broad: r.too_broad.iter().map(|&i| entry(i)).collect(),
             one_sided: one_sided_notes,
-            scales: case_nodes.iter().map(|c| (c.0.clone(), c.1)).collect(),
+            scales: case_nodes
+                .iter()
+                .map(|c| (c.0.clone(), c.1))
+                .chain(case_scales)
+                .collect(),
         };
-        let reports: Vec<CaseReport> = case_nodes
+        let mut reports: Vec<CaseReport> = case_nodes
             .into_iter()
             .map(|(case, _, nodes_web, nodes_desktop)| {
                 let mine = |d: &&Diff| d.case == case;
@@ -518,6 +541,18 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
                 }
             })
             .collect();
+        for (case, diff, _, nodes, on_web) in one_sided_diffs {
+            reports.push(CaseReport {
+                web_png: opts.web_dir.join(format!("{case}.png")),
+                desktop_png: opts.desktop_dir.join(format!("{case}.png")),
+                heat_png: out.parent().unwrap_or(Path::new("")).join("heat").join(format!("{case}.png")),
+                case,
+                diffs: vec![(diff, None)],
+                nodes_web: if on_web { nodes.clone() } else { Vec::new() },
+                nodes_desktop: if on_web { Vec::new() } else { nodes },
+            });
+        }
+        reports.sort_by(|a, b| a.case.cmp(&b.case));
         make_heat_maps(&reports);
         write_report_with(out, &reports, &summary)
             .map_err(|e| format!("{}: {e}", out.display()))?;
