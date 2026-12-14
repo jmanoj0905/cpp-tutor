@@ -143,7 +143,8 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
             }
             let (mut left, right) = divider::show(ui, area, s);
             if s.trace() {
-                let bar = Rect::from_min_max(pos2(left.left(), left.bottom() - 92.), left.max);
+                let bar =
+                    Rect::from_min_max(pos2(left.left(), left.bottom() - vcr::height(s)), left.max);
                 left.max.y = bar.top();
                 vcr::show(&mut pane(ui, bar, "vcr"), s)
             } else if reads_stdin(&s.source) {
@@ -160,19 +161,36 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
             if let Some(session) = s.run.session().cloned() {
                 let step = s.player.index;
                 let font = s.settings.font_size.px();
-                let output =
-                    Rect::from_min_size(right.min + vec2(12., 10.), vec2(right.width() - 24., 69.));
+                let output = Rect::from_min_size(
+                    right.min + vec2(12., 10.),
+                    vec2(
+                        right.width() - 24.,
+                        stdout_pane::height(s.panels.stdout_fraction, right.height()),
+                    ),
+                );
                 stdout_pane::show(
                     &mut pane(ui, output, "stdout-pane"),
                     session.stdout_at(step),
                     font,
                 );
                 let mut top = output.bottom() + 8.;
-                dots(
-                    ui.painter(),
-                    pos2(right.left(), top),
-                    pos2(right.right(), top),
-                );
+                let grip =
+                    Rect::from_center_size(pos2(right.center().x, top), vec2(right.width(), 9.));
+                let drag = ui
+                    .interact(grip, Id::new("stdout-divider"), Sense::drag())
+                    .on_hover_cursor(CursorIcon::ResizeVertical);
+                if drag.dragged() {
+                    if let Some(at) = drag.interact_pointer_pos() {
+                        s.panels.stdout_fraction =
+                            Some((at.y - output.top() - 8.) / right.height());
+                    }
+                }
+                if drag.hovered() || drag.dragged() {
+                    ui.painter()
+                        .hline(right.x_range(), top, Stroke::new(2., T::BLUE));
+                } else {
+                    dots(ui.painter(), grip.left_center(), grip.right_center());
+                }
                 if let Some(label) = session.label() {
                     let rect = Rect::from_min_size(
                         pos2(right.left() + 8., top + 4.),

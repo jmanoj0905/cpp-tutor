@@ -19,6 +19,13 @@ impl Player {
         }
         p
     }
+    /// Breakpoints belong to the source. Hit positions belong to one recording.
+    pub fn set_trace(&mut self, lines: impl IntoIterator<Item = i32>) {
+        let breakpoints = std::mem::take(&mut self.breakpoints);
+        *self = Self::new(lines);
+        self.breakpoints = breakpoints;
+        self.rebuild_hits();
+    }
     pub fn goto(&mut self, i: usize) {
         self.index = i.min(self.len.saturating_sub(1))
     }
@@ -60,6 +67,9 @@ impl Player {
         if !self.breakpoints.remove(&line) {
             self.breakpoints.insert(line);
         }
+        self.rebuild_hits();
+    }
+    fn rebuild_hits(&mut self) {
         self.hits.clear();
         for line in &self.breakpoints {
             if let Some(h) = self.by_line.get(line) {

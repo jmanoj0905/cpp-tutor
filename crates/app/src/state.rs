@@ -77,6 +77,7 @@ pub enum View {
 }
 #[derive(Default)]
 pub struct Panels {
+    pub stdout_fraction: Option<f32>,
     pub view: View,
     pub calls: crate::views::call_tree::State,
     pub shapes: crate::views::shape_panel::State,
@@ -258,13 +259,13 @@ impl AppState {
                     self.generation.cancel();
                     let s = self.run.session().unwrap();
                     self.panels = Panels::start(s.clone());
-                    self.player = Player::new((0..s.rows()).map(|i| s.row(i).line));
+                    self.player.set_trace((0..s.rows()).map(|i| s.row(i).line));
                 }
                 Effect::EnterEdit => {
                     self.elapsed.stop(Instant::now());
                     self.generation.cancel();
                     self.panels = Panels::default();
-                    self.player = Player::default();
+                    self.player.set_trace(std::iter::empty());
                     self.frames = Frames::default();
                     self.focus = true;
                     if matches!(self.run, RunState::Failed(_)) {
@@ -308,10 +309,9 @@ impl AppState {
             }
             CloseHeap => self.panels.heap = None,
             Prev => self.player.prev(),
-            Next => self.player.next(),
+            Next | NextHit => self.player.next_breakpoint(),
             First => self.player.first(),
             Last => self.player.last(),
-            NextHit => self.player.next_breakpoint(),
             PrevHit => self.player.prev_breakpoint(),
             _ => {}
         }

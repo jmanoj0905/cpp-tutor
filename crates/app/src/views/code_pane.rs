@@ -37,6 +37,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             let row = |i: i32| {
                 Rect::from_min_size(o + vec2(0., 8. + dy * (i - 1) as f32), vec2(width, dy))
             };
+            let previous = state
+                .player
+                .index
+                .checked_sub(1)
+                .and_then(|i| state.run.session().map(|s| s.row(i).line));
             if let Some(l) = line.filter(|&l| l > 0) {
                 let r = row(l);
                 ui.painter()
@@ -56,14 +61,23 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 let bp = state.player.breakpoints.contains(&i);
                 if trace {
                     let hit = ui
-                        .interact(
-                            Rect::from_min_size(r.min, vec2(gutter - 3., dy)),
-                            ui.id().with(i),
-                            Sense::click(),
-                        )
+                        .interact(r, ui.id().with(i), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);
                     if hit.clicked() {
                         selected = Some(i)
+                    }
+                    let marker = pos2(o.x + 23., r.center().y);
+                    if Some(i) == line || Some(i) == previous {
+                        let color = if Some(i) == line { T::RED } else { T::GREEN };
+                        ui.painter().add(Shape::convex_polygon(
+                            vec![
+                                marker + vec2(-3., -5.),
+                                marker + vec2(4., 0.),
+                                marker + vec2(-3., 5.),
+                            ],
+                            color,
+                            Stroke::NONE,
+                        ));
                     }
                     if bp || hit.hovered() {
                         let c = pos2(o.x + 12., r.center().y);

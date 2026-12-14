@@ -1,5 +1,12 @@
 use crate::theme::Theme;
 use eframe::egui::*;
+pub fn height(fraction: Option<f32>, available: f32) -> f32 {
+    // Leave room for diagnostics, the view switcher and the visualizer
+    // even after shrinking a window with a manually enlarged stdout pane.
+    fraction
+        .map_or(69., |v| available * v)
+        .clamp(44., (available - 260.).max(44.))
+}
 pub fn show(ui: &mut Ui, output: &str, size: f32) {
     ui.label(
         RichText::new("STDOUT")

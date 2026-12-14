@@ -88,3 +88,60 @@ fn visualize_step_close_overlays_stop_and_compile_error() {
         s.source = include_str!("../../../frontend/tests/fixtures/dp/compile-error.cpp").into();
     }
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn next_honors_breakpoints_across_reruns_and_clear() {
+    use cpp_tutor_app::run::RunEvent;
+    let ctx = Context::default();
+    let mut state = AppState::new(&ctx, true);
+    let mut editor = Editor::default();
+    let recording = runner::record_compat(&state.source, state.lang, "").unwrap();
+    let session = std::sync::Arc::new(engine::Session::open(&recording).unwrap());
+    let target = (2..session.rows())
+        .find(|i| session.row(*i).line != session.row(1).line)
+        .unwrap();
+    for run in 0..2 {
+        state.run = RunState::Indexing;
+        state.dispatch(RunEvent::Indexed(Ok(session.clone())));
+        if run == 0 {
+            state.player.toggle_breakpoint(session.row(target).line);
+            state.player.toggle_breakpoint(1);
+        }
+        paint(&ctx, &mut state, &mut editor, vec![]);
+        paint(
+            &ctx,
+            &mut state,
+            &mut editor,
+            vec![key(Key::ArrowRight, false)],
+        );
+        assert_eq!(state.player.index, target, "run {run}");
+        assert_eq!(state.player.dead_breakpoint_lines(), [1]);
+        if run == 1 {
+            state.command("clear-bp", None);
+            state.player.first();
+            state.command("next", None);
+            assert_eq!(state.player.index, 1);
+            assert!(state.player.breakpoints.is_empty());
+        }
+        state.dispatch(RunEvent::Esc);
+    }
+}
+
+#[test]
+fn paste_and_undo_preserve_the_entire_editor_buffer() {
+    let ctx = Context::default();
+    let mut s = AppState::new(&ctx, true);
+    let mut editor = Editor::default();
+    let original = s.source.clone();
+    paint(&ctx, &mut s, &mut editor, vec![]);
+    paint(&ctx, &mut s, &mut editor, vec![key(Key::A, true)]);
+    let input = RawInput {
+        events: vec![Event::Paste("int main() { return 0; }".into())],
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| root::show(ctx, &mut s, &mut editor));
+    assert_eq!(s.source, "int main() { return 0; }");
+    paint(&ctx, &mut s, &mut editor, vec![key(Key::Z, true)]);
+    assert_eq!(s.source, original);
+}

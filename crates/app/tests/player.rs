@@ -59,3 +59,12 @@ fn elapsed_resets_and_freezes() {
     timer.start(later);
     assert_eq!(timer.at(later).as_secs(), 0);
 }
+
+#[test]
+fn resizable_stdout_reserves_space_for_the_trace() {
+    use cpp_tutor_app::views::stdout_pane::height;
+    assert_eq!(height(None, 600.), 69.);
+    assert_eq!(height(Some(0.4), 600.), 240.);
+    assert!(height(Some(1.), 435.) <= 175.);
+    assert!(height(Some(-1.), 600.) >= 40.);
+}

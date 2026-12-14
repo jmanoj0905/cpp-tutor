@@ -4,6 +4,13 @@ use crate::{
     theme::{button, dots, Theme as T},
 };
 use eframe::egui::*;
+pub fn height(s: &AppState) -> f32 {
+    if s.player.breakpoints.is_empty() {
+        92.
+    } else {
+        126.
+    }
+}
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let r = ui.max_rect();
     let p = ui.painter().clone();
@@ -20,6 +27,44 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         )
     }
     dots(&p, track.left_center(), track.right_center());
+    if (2..=60).contains(&n) {
+        for i in 0..n {
+            let x = track.left() + track.width() * i as f32 / (n - 1) as f32;
+            p.vline(
+                x,
+                track.center().y - 2. ..=track.center().y + 2.,
+                Stroke::new(1., T::QUIET),
+            );
+        }
+    }
+    if !s.player.breakpoints.is_empty() {
+        let clear = Rect::from_min_size(pos2(r.left() + 8., r.top() + 94.), vec2(66., 24.));
+        let dead = s.player.dead_breakpoint_lines();
+        let message = if dead.is_empty() {
+            format!("{} marked", s.player.breakpoints.len())
+        } else {
+            format!(
+                "Unreached {}",
+                dead.iter()
+                    .map(i32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        let notice = Rect::from_min_max(clear.right_top() + vec2(7., 0.), r.max);
+        crate::theme::text(
+            &ui.painter_at(notice),
+            notice.left_center(),
+            &message,
+            11.,
+            if dead.is_empty() { T::SOFT } else { T::RED },
+        );
+        ui.interact(notice, Id::new("breakpoint-status"), Sense::hover())
+            .on_hover_text(message);
+        if button(ui, clear, "Clear") {
+            s.player.clear();
+        }
+    }
     for &i in s.player.hits() {
         let x = track.left() + track.width() * i as f32 / (n - 1).max(1) as f32;
         p.vline(

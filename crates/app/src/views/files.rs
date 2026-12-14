@@ -25,6 +25,7 @@ pub fn choose(s: &mut AppState, save: bool) {
             fs::write(&path, &s.source)?
         } else {
             s.source = fs::read_to_string(&path)?;
+            s.player.clear();
             s.lang = Lang::from_path(&path);
             s.run = RunState::Idle;
         }
