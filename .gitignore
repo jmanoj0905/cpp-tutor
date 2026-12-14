@@ -16,3 +16,6 @@ __pycache__/
 extension/out/
 extension/*.vsix
 backend/uv.lock
+/backend/.pytest_cache/
+/backend/*.egg-info/
+/backend/build/

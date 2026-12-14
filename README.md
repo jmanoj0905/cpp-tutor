@@ -39,7 +39,7 @@ The previous React, FastAPI and Docker application, hosted deployment files and 
 
 ```sh
 git fetch origin legacy-web
-git worktree add --detach ../cpp-tutor-web origin/legacy-web
+git worktree add --detach ../cpp-tutor-web FETCH_HEAD
 cd ../cpp-tutor-web
 git submodule update --init --recursive
 ./run.sh
