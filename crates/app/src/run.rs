@@ -111,6 +111,17 @@ pub fn speculation_allowed(run: &RunState) -> bool {
     )
 }
 
+/// What a cancelled speculation leaves behind: its id, so ids never
+/// repeat (replies are routed by id), and no key, so the same source can
+/// be speculated again.
+fn cancelled(s: &Speculation) -> Option<Speculation> {
+    Some(Speculation {
+        key: String::new(),
+        id: s.id,
+        done: true,
+    })
+}
+
 /// The speculation half of a transition. `image` is the recorder image id,
 /// for keying a Visualize request; pure.
 pub fn reduce_spec(
@@ -143,7 +154,7 @@ pub fn reduce_spec(
         }
         // A new edit makes an unfinished speculation stale.
         RunEvent::Edited => match spec {
-            Some(s) if !s.done => (None, vec![CancelSpeculate(s.id)]),
+            Some(s) if !s.done => (cancelled(s), vec![CancelSpeculate(s.id)]),
             _ => (spec.clone(), vec![]),
         },
         RunEvent::SpecFinished { id, .. } => match spec {
@@ -167,7 +178,7 @@ pub fn reduce_spec(
                 }),
                 vec![Adopt(s.id)],
             ),
-            Some(s) if !s.done => (None, vec![CancelSpeculate(s.id)]),
+            Some(s) if !s.done => (cancelled(s), vec![CancelSpeculate(s.id)]),
             _ => (spec.clone(), vec![]),
         },
         _ => (spec.clone(), vec![]),

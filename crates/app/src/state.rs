@@ -307,7 +307,12 @@ impl AppState {
         if let Some((_, token, _)) = self.spec_job.take() {
             token.cancel()
         }
-        self.spec = None;
+        // Keep the id (never reused), drop the key.
+        self.spec = self.spec.take().map(|s| Speculation {
+            key: String::new(),
+            done: true,
+            ..s
+        });
         self.last_edit = None;
     }
     fn begin_run(&mut self) {
@@ -371,6 +376,7 @@ impl AppState {
                     ));
                 }
                 Effect::EnterTrace => {
+                    self.adopted = None;
                     self.elapsed.stop(Instant::now());
                     self.generation.cancel();
                     let s = self.run.session().unwrap();
@@ -378,6 +384,7 @@ impl AppState {
                     self.player.set_trace((0..s.rows()).map(|i| s.row(i).line));
                 }
                 Effect::EnterEdit => {
+                    self.adopted = None;
                     self.elapsed.stop(Instant::now());
                     self.generation.cancel();
                     self.panels = Panels::default();
