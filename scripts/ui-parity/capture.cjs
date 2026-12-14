@@ -335,7 +335,10 @@ async function main() {
   try {
     let tokens = null;
     for (const c of cases) {
-      const r = await captureCase(browser, origin, c, opts.out, mapSrc, opts);
+      const r = await captureCase(browser, origin, c, opts.out, mapSrc, opts).catch((err) => {
+        if (err.capture) throw err;
+        fail(`${c.id}: capture crashed: ${err && err.stack ? err.stack : err}`);
+      });
       tokens = tokens || r.tokens;
       console.log(`${c.id}: ${r.nodes} nodes`);
     }
@@ -348,6 +351,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err.capture ? err.message : err);
+  console.error(err && err.capture ? err.message : `capture failed unexpectedly: ${err && err.stack ? err.stack : err}`);
   process.exit(1);
 });

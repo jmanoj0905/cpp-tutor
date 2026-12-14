@@ -146,10 +146,16 @@ function uiParityWalk(opts) {
   function connector(el) {
     const svg = el.ownerSVGElement;
     const container = svg && svg.parentElement;
-    if (!container) return null;
+    if (!container) {
+      errors.push(`connector ${describe(el)}: not inside an svg with a container`);
+      return null;
+    }
     const origin = container.getBoundingClientRect();
     const nums = (el.getAttribute('d') || '').match(/-?\d+(\.\d+)?(e-?\d+)?/g);
-    if (!nums || nums.length < 4) return null;
+    if (!nums || nums.length < 4) {
+      errors.push(`connector ${describe(el)}: path d="${el.getAttribute('d') || ''}" has no start and end point`);
+      return null;
+    }
     const [sx, sy] = [Number(nums[0]), Number(nums[1])];
     const [tx, ty] = [Number(nums[nums.length - 2]), Number(nums[nums.length - 1])];
     const rel = (n) => {
@@ -364,10 +370,13 @@ function uiParityWalk(opts) {
     }
     const cs = getComputedStyle(el);
     const node = { id, rect: [round(r.left), round(r.top), round(r.width), round(r.height)] };
+    // Computed once: the id function above already pushed any connector error.
+    const conn = rule.connector ? connector(el) : null;
+    if (rule.connector && !conn) continue;
     if (rule.connector || rule.stroke) {
       const dashed = cs.strokeDasharray && cs.strokeDasharray !== 'none';
       node.border = { style: dashed ? 'dashed' : 'solid', width: round(parseFloat(cs.strokeWidth) || 0), color: hex(cs.stroke) };
-      if (rule.connector) node.text = connector(el).text;
+      if (conn) node.text = conn.text;
     } else {
       if (!transparent(cs.backgroundColor)) node.fill = hex(cs.backgroundColor);
       const b = border(cs);
