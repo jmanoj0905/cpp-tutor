@@ -178,3 +178,48 @@ fn return_row_keeps_uninitialised_locals() {
         assert_eq!(s(local(v), "displayValue"), "3", "{v}");
     }
 }
+
+#[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn function_local_static_retains_scope_across_loop_calls() {
+    require_docker();
+    // Regression from the last web release. Exercise the desktop session
+    // rather than inspecting the C++ program's final output alone.
+    let code = r#"#include <cstdio>
+int tick() {
+  static int calls = 0;
+  ++calls;
+  return calls;
+}
+int main() {
+  int sum = 0;
+  for (int i = 0; i < 3; ++i) {
+    sum += tick();
+  }
+  printf("%d\n", sum);
+  return 0;
+}
+"#;
+    let rec = record(code, Lang::Cpp, "").unwrap();
+    let session = engine::Session::open(&rec).unwrap();
+    assert_eq!(session.stdout_at(session.rows() - 1), "6\n");
+    let mut arena = CellArena::default();
+    let mut values = Vec::new();
+    for i in 0..session.rows() {
+        let mem = session.model_at(i, &mut arena);
+        for frame in &mem.frames {
+            for cell in mem.cells.cells(frame.cells) {
+                if mem.cells.get(cell.name).starts_with("calls (static ") {
+                    assert!(mem.cells.get(frame.name).starts_with("tick"));
+                    values.push(mem.cells.get(cell.display_value).to_owned());
+                }
+            }
+        }
+        arena = mem.into_arena();
+    }
+    values.dedup();
+    assert!(
+        values.ends_with(&["1".into(), "2".into(), "3".into()]),
+        "{values:?}"
+    );
+}
