@@ -1,7 +1,10 @@
 // Selector -> logical id rules for the web reference capture
 // (scripts/ui-parity/capture.cjs). A plain script evaluated inside the page; it
-// defines uiParityWalk(opts), which returns the scene's nodes in DOM order.
-// opts.code is the editor's source text (used to number CodeMirror lines).
+// defines uiParityWalk(opts), which returns { nodes, errors }: the scene's
+// nodes in DOM order, and every element it could not name. capture.cjs fails
+// the case on any error. opts.code is the editor's source text (used to number
+// CodeMirror lines); opts.allowDuplicateIds suffixes repeated ids with ~2, ~3
+// instead of reporting them (an explicit opt-out, never the default).
 //
 // The ids follow the UI parity id conventions. Ids this file adds in the same
 // style (the desktop dump must spell them the same way):
@@ -18,14 +21,28 @@
 //   toggle chip), <cell>/children (the children box), <cell>/more ("... N
 //   more"). A child whose label is one of those part names (a map entry's
 //   key/value pair has a child labelled "value") is @name. A child with no
-//   visible label (a string's character boxes) is
-//   [i] by position; a repeated id gets ~2, ~3... in DOM order.
+//   visible label (a string's character boxes) is [i] by position.
 // Matrix cells get their row index as an extra segment (edges/[1]/[2]). A DP
 // table panel is its variable's box: <var>/label, /mode, /chip.heat,
 // /chip.show, /chip.raw, /[i] or /[r][c] (grid cells by coordinate),
 // /col[c], /row[r], /index[i], /arrow[i] (read arrows), /detail.
 // Text is the rendered text (innerText, so CSS uppercase applies); ids use the
 // untransformed label text.
+//
+// Visibility (the desktop dump mirrors this): an element is recorded only if
+//   - its box has some extent (width or height > 0),
+//   - its computed visibility is not hidden and display is not none, and
+//   - some part of its rect survives clipping by the viewport and by every
+//     ancestor whose overflow is not visible (scroll panes, overflow:hidden);
+//     an element clipped away entirely, e.g. scrolled out of its pane, is left
+//     out.
+// A partly visible element keeps its full, unclipped rect. Opacity does not
+// decide visibility (ghosts are recorded with their opacity).
+//
+// Paint: font.weight is the face actually drawn. The site loads JetBrains Mono
+// 400/500/700 only, so the CSS weight is snapped to those by CSS font
+// matching (600 -> 700). A connector's border is dashed when its computed
+// stroke-dasharray is set, else solid, in its computed stroke colour.
 
 function uiParityWalk(opts) {
   opts = opts || {};
@@ -118,7 +135,12 @@ function uiParityWalk(opts) {
     return line ? lineNumber(line) : null;
   };
 
-  const byText = (map) => (el) => map[label(el)] || null;
+  const errors = [];
+  const describe = (el) => {
+    const cls = typeof el.className === 'string' ? el.className : (el.getAttribute('class') || '');
+    return `<${el.tagName.toLowerCase()}${cls ? ` class="${cls}"` : ''}> "${label(el).slice(0, 60)}"`;
+  };
+  const byText = (map) => (el) => map[label(el)] || errors.push(`no id for text "${label(el)}" in ${describe(el)}`) && null;
 
   // ── connectors: endpoints from the path's own geometry ────────────────────
   function connector(el) {
@@ -145,11 +167,15 @@ function uiParityWalk(opts) {
       return near(r.left, tx) && near(r.mid, ty);
     });
     const from = port && ownerCell(port);
-    return from ? { id: `conn[${from}]`, text: (target && cellId(target)) || '?' } : null;
+    const to = target && cellId(target);
+    if (!from) errors.push(`connector ${el.getAttribute('d')}: no port at its start (${sx}, ${sy})`);
+    if (!to) errors.push(`connector ${el.getAttribute('d')}: no cell at its end (${tx}, ${ty})`);
+    return from && to ? { id: `conn[${from}]`, text: to } : null;
   }
 
   // ── the rules, in no particular order; nodes come out in DOM order ───────
-  // id: a string, or a function of the element returning the id (null skips).
+  // id: a string, or a function of the element returning the id. A visible
+  // element whose id comes back null is an error, unless the rule is optional.
   // text: record the element's visible text, font and text colour.
   const RULES = [
     // shell
@@ -168,7 +194,8 @@ function uiParityWalk(opts) {
     { sel: '.codepanel .cm-gutters', id: 'code.gutters' },
     { sel: '.codepanel .cm-content > .cm-line', id: (el) => `code.line[${lineNumber(el)}]`, text: true },
     { sel: '.codepanel .cm-lineNumbers .cm-gutterElement', id: (el) => { const n = lineAtY(el); return n && `code.gutter[${n}]`; }, text: true },
-    { sel: '.codepanel .cm-foldGutter .cm-gutterElement', id: (el) => { const n = label(el) && lineAtY(el); return n && `code.fold[${n}]`; }, text: true },
+    // A fold gutter row without a marker draws nothing and is skipped.
+    { sel: '.codepanel .cm-foldGutter .cm-gutterElement', id: (el) => { const n = label(el) && lineAtY(el); return n && `code.fold[${n}]`; }, text: true, optional: (el) => !label(el) },
     { sel: '.codepanel .exec-arrow.red', id: 'code.marker.next', text: true },
     { sel: '.codepanel .exec-arrow.green', id: 'code.marker.prev', text: true },
     { sel: '.codepanel .error-marker', id: 'code.marker.error', text: true },
@@ -301,21 +328,45 @@ function uiParityWalk(opts) {
   const ordered = [...matched.keys()].sort((a, b) =>
     a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
 
+  // CSS font matching (CSS Fonts 4, 5.2) against the loaded weights.
+  const FACES = [400, 500, 700];
+  function drawnWeight(w) {
+    if (FACES.includes(w)) return w;
+    const up = FACES.filter((f) => f > w);
+    const down = FACES.filter((f) => f < w).reverse();
+    if (w >= 400 && w <= 500) {
+      const mid = FACES.filter((f) => f > w && f <= 500);
+      return mid[0] || down[0] || up[0];
+    }
+    return w < 400 ? (down[0] || up[0]) : (up[0] || down[0]);
+  }
+
   const nodes = [];
   const seen = new Map();
   for (const el of ordered) {
     const rule = matched.get(el);
-    let id = typeof rule.id === 'function' ? rule.id(el) : rule.id;
-    if (!id) continue;
     const r = el.getBoundingClientRect();
     if (!visible(el, r)) continue;
+    let id = typeof rule.id === 'function' ? rule.id(el) : rule.id;
+    if (!id) {
+      const optional = typeof rule.optional === 'function' ? rule.optional(el) : rule.optional;
+      if (!optional) errors.push(`no id for ${describe(el)} (rule ${rule.sel})`);
+      continue;
+    }
     const count = (seen.get(id) || 0) + 1;
     seen.set(id, count);
-    if (count > 1) id = `${id}~${count}`;
+    if (count > 1) {
+      if (!opts.allowDuplicateIds) {
+        errors.push(`duplicate id ${id} for ${describe(el)}`);
+        continue;
+      }
+      id = `${id}~${count}`;
+    }
     const cs = getComputedStyle(el);
     const node = { id, rect: [round(r.left), round(r.top), round(r.width), round(r.height)] };
     if (rule.connector || rule.stroke) {
-      node.border = { style: 'solid', width: round(parseFloat(cs.strokeWidth) || 0), color: hex(cs.stroke) };
+      const dashed = cs.strokeDasharray && cs.strokeDasharray !== 'none';
+      node.border = { style: dashed ? 'dashed' : 'solid', width: round(parseFloat(cs.strokeWidth) || 0), color: hex(cs.stroke) };
       if (rule.connector) node.text = connector(el).text;
     } else {
       if (!transparent(cs.backgroundColor)) node.fill = hex(cs.backgroundColor);
@@ -325,7 +376,7 @@ function uiParityWalk(opts) {
       const text = wantText ? collapse(el.innerText) : '';
       if (text) {
         node.text = text;
-        node.font = { size: round(parseFloat(cs.fontSize)), weight: parseInt(cs.fontWeight, 10) || 400 };
+        node.font = { size: round(parseFloat(cs.fontSize)), weight: drawnWeight(parseInt(cs.fontWeight, 10) || 400) };
         node.color = hex(cs.color);
       }
     }
@@ -335,8 +386,10 @@ function uiParityWalk(opts) {
     if (z !== 0) node.z = z;
     nodes.push(node);
   }
-  // Memory cells no rule could name (a layout this file does not know yet);
-  // capture.cjs warns about them.
-  window.__uiParityUnnamed = [...document.querySelectorAll('.memory [data-cell-id]')].filter((el) => !cellId(el)).length;
-  return nodes;
+  // A memory cell no rule could name (a layout this file does not know yet)
+  // fails the capture, visible or not: its whole subtree would go unnamed.
+  for (const el of document.querySelectorAll('.memory [data-cell-id]')) {
+    if (!cellId(el)) errors.push(`no id for memory cell ${describe(el)}`);
+  }
+  return { nodes, errors: [...new Set(errors)] };
 }

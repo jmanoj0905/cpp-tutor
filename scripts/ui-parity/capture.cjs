@@ -4,7 +4,11 @@
 // case's execution point, apply its state actions, then save a screenshot and a
 // scene (tests/ui-parity/web-map.js walks the DOM into logical-id nodes).
 //
-//   node scripts/ui-parity/capture.cjs [--out DIR] [--cases FILE] [case-id ...]
+//   node scripts/ui-parity/capture.cjs [--out DIR] [--cases FILE] [--allow-duplicate-ids] [case-id ...]
+//
+// Any element web-map.js cannot name (an unnamed memory cell, a connector
+// whose ends do not match, an unknown button text, a repeated id) fails the
+// case. --allow-duplicate-ids is the one opt-out: repeated ids get ~2, ~3.
 //
 // Writes DIR/web/<case>.{png,json} and DIR/web-tokens.json. DIR defaults to
 // $HOME/.cache/cpp-tutor/ui-parity, which also holds the site/, tool/ and
@@ -50,6 +54,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--out') opts.out = argv[++i];
     else if (a === '--cases') opts.cases = argv[++i];
+    else if (a === '--allow-duplicate-ids') opts.allowDuplicateIds = true;
     else if (a.startsWith('-')) fail(`unknown option ${a}`);
     else opts.ids.push(a);
   }
@@ -112,13 +117,40 @@ async function press(page, spec) {
   for (const k of keys.slice(0, -1).reverse()) await page.keyboard.up(k);
 }
 
-async function settle(page) {
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-  await new Promise((r) => setTimeout(r, 300));
+// No caret blink, transitions or animations: a capture is a still frame.
+const STILL_CSS = '*, *::before, *::after { caret-color: transparent !important; transition: none !important; animation: none !important; }';
+
+const frames = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+async function walk(page, src, code, opts = {}) {
+  const r = await page.evaluate(`${src}\n;uiParityWalk(${JSON.stringify({ code, allowDuplicateIds: !!opts.allowDuplicateIds })});`);
+  if (r.errors.length) fail(`${opts.case}: ${r.errors.length} element(s) could not be captured:\n  ${r.errors.join('\n  ')}`);
+  return r.nodes;
 }
 
-async function walk(page, src, code) {
-  return page.evaluate(`${src}\n;uiParityWalk(${JSON.stringify({ code })});`);
+// Wait until two walks a couple of frames apart agree (connectors and the
+// ResizeObserver redraw one frame late), rather than sleeping a fixed time.
+async function stableNodes(page, src, code, opts) {
+  let last = JSON.stringify(await walk(page, src, code, opts));
+  for (let i = 0; i < 20; i++) {
+    await frames(page);
+    const nodes = await walk(page, src, code, opts);
+    const now = JSON.stringify(nodes);
+    if (now === last) return nodes;
+    last = now;
+  }
+  fail(`${opts.case}: the page never settled`);
+}
+
+// Drop focus left by a click or key (focus rings), unless it sits in a text
+// input: a palette or help search box keeps focus, its caret hidden by STILL_CSS.
+async function blurUnlessTyping(page) {
+  await page.evaluate(() => {
+    const el = document.activeElement;
+    if (!el || el === document.body) return;
+    const typing = el.matches('textarea, [contenteditable="true"], input:not([type]), input[type="text"], input[type="search"]');
+    if (!typing && el.blur) el.blur();
+  });
 }
 
 // JetBrains Mono must come from the site's own stylesheet: document.fonts.check
@@ -165,7 +197,8 @@ async function captureTokens(page) {
   });
 }
 
-async function captureCase(browser, origin, c, outDir, mapSrc) {
+async function captureCase(browser, origin, c, outDir, mapSrc, opts) {
+  const walkOpts = { case: c.id, allowDuplicateIds: opts.allowDuplicateIds };
   const data = loadFixture(c.fixture);
   const page = await browser.newPage();
   const pageErrors = [];
@@ -219,6 +252,7 @@ async function captureCase(browser, origin, c, outDir, mapSrc) {
         .catch(() => fail(`${c.id}: trace never loaded (intercepted=${traced})`));
     }
     await assertFonts(page);
+    await page.addStyleTag({ content: STILL_CSS });
 
     if (c.at !== null) {
       const step = resolveStep(c, data);
@@ -248,23 +282,26 @@ async function captureCase(browser, origin, c, outDir, mapSrc) {
       if (action.key !== undefined) {
         await press(page, action.key);
       } else if (action.click !== undefined) {
-        const nodes = await walk(page, mapSrc, data.code);
+        const nodes = await stableNodes(page, mapSrc, data.code, walkOpts);
         const node = nodes.find((n) => n.id === action.click);
         if (!node) fail(`${c.id}: no node ${action.click} to click`);
         const [x, y, nw, nh] = node.rect;
         await page.mouse.click(x + nw / 2, y + nh / 2);
+        // Park the pointer on the topbar's left padding, which has no hover style.
+        await page.mouse.move(0, 0);
       } else {
         fail(`${c.id}: unknown action ${JSON.stringify(action)}`);
       }
-      await settle(page);
+      await frames(page);
     }
 
-    await settle(page);
+    await blurUnlessTyping(page);
+    await page.evaluate(() => document.fonts.ready);
+    const nodes = await stableNodes(page, mapSrc, data.code, walkOpts);
     if (pageErrors.length) fail(`${c.id}: page error: ${pageErrors.join('; ')}`);
     await page.screenshot({ path: path.join(outDir, 'web', `${c.id}.png`) });
-    const nodes = await walk(page, mapSrc, data.code);
-    const unnamed = await page.evaluate(() => window.__uiParityUnnamed);
-    if (unnamed) console.warn(`${c.id}: warning: ${unnamed} memory cell(s) have no id (tests/ui-parity/web-map.js)`);
+    const after = await walk(page, mapSrc, data.code, walkOpts);
+    if (JSON.stringify(after) !== JSON.stringify(nodes)) fail(`${c.id}: the page changed while the screenshot was taken`);
     const scene = { case: c.id, window: c.window, scale: SCALE, nodes };
     fs.writeFileSync(path.join(outDir, 'web', `${c.id}.json`), `${JSON.stringify(scene, null, 1)}\n`);
     const tokens = await captureTokens(page);
@@ -298,7 +335,7 @@ async function main() {
   try {
     let tokens = null;
     for (const c of cases) {
-      const r = await captureCase(browser, origin, c, opts.out, mapSrc);
+      const r = await captureCase(browser, origin, c, opts.out, mapSrc, opts);
       tokens = tokens || r.tokens;
       console.log(`${c.id}: ${r.nodes} nodes`);
     }

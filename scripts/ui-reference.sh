@@ -36,6 +36,8 @@ done
 mkdir -p "$cache"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# npm's cache lives in the temp dir too, so nothing persists in ~/.npm.
+export npm_config_cache="$work/npm-cache"
 
 if [[ $rebuild == 1 ]]; then
   rm -rf "$cache/site" "$cache/tool" "$cache/fonts"

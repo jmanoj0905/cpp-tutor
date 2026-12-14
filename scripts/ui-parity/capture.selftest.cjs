@@ -65,6 +65,7 @@ try {
       check([...ids].some((n) => n.startsWith('frame[0:main]/')), `${id}: no frame[0:main]/... node`);
     }
     for (const n of scene.nodes) {
+      if (n.font) check([400, 500, 700].includes(n.font.weight), `${id}: ${n.id} has font weight ${n.font.weight}, not a loaded face`);
       if (n.text === undefined) continue;
       const size = n.font && n.font.size;
       const ok = DATA_SIZES.has(size)
