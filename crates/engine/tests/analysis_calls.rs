@@ -80,6 +80,22 @@ fn fib_tree_has_recursion_nesting_and_stable_call_labels() {
 }
 
 #[test]
+fn recursive_arguments_match_full_frame_inspection_at_each_depth() {
+    let s = session();
+    let tree = build_call_tree(&s);
+    let mut checked = 0;
+    for call in tree.nodes.iter().filter(|call| call.func_name == "fib") {
+        let at = settled_entry_step(&s, call);
+        let inspected = inspect_variable(&s, call, "n", at).unwrap();
+        assert_eq!(call.args.len(), 1);
+        assert_eq!(call.args[0].name, "n");
+        assert_eq!(call.args[0].value, inspected.cell.value, "call {}", call.id);
+        checked += 1;
+    }
+    assert_eq!(checked, 9);
+}
+
+#[test]
 fn states_labels_and_variable_inspection_follow_invocation() {
     let s = session();
     let tree = build_call_tree(&s);

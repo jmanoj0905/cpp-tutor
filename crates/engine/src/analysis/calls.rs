@@ -65,15 +65,14 @@ struct Draft {
     frame_id: crate::frames::FrameId,
     id: usize,
     func_name: String,
-    label: String,
-    args: Vec<CallArgument>,
     address: String,
     enter_step: usize,
     exit_step: Option<usize>,
     return_value: Option<String>,
     depth: usize,
     args_step: usize,
-    children: Vec<usize>,
+    parent: Option<usize>,
+    children: Vec<Arc<CallTreeNode>>,
 }
 
 /// Build the invocation tree from the session's filtered rows.
@@ -90,19 +89,17 @@ pub fn build_call_tree(s: &Session) -> CallTree {
         while common < frames.len() && common < live.len() {
             let draft = &drafts[live[common]];
             let frame = &frames[common];
-            if draft.frame_id == frame.frame_id
-                && draft.func_name == frame.name.split('(').next().unwrap_or_default()
-            {
-                common += 1;
-            } else if draft.func_name == frame.name.split('(').next().unwrap_or_default()
-                && draft.enter_step + 1 == step
-            {
-                drafts[live[common]].frame_id = frame.frame_id;
-                drafts[live[common]].address = frame.frame_id.to_string();
-                common += 1;
-            } else {
+            if draft.func_name != base_name(&frame.name) {
                 break;
             }
+            if draft.frame_id != frame.frame_id {
+                if draft.enter_step + 1 != step {
+                    break;
+                }
+                drafts[live[common]].frame_id = frame.frame_id;
+                drafts[live[common]].address = frame.frame_id.to_string();
+            }
+            common += 1;
         }
         // Consecutive calls can reuse a frame address; the call event always
         // marks the last matched frame as a new invocation.
@@ -131,15 +128,12 @@ pub fn build_call_tree(s: &Session) -> CallTree {
             if live.iter().any(|&id| drafts[id].func_name == name) {
                 recursive = true;
             }
-            let args = Vec::new();
-            let label = String::new();
             let id = drafts.len();
             drafts.push(Draft {
                 frame_id: frame.frame_id,
                 id,
-                func_name: name,
-                label,
-                args,
+                func_name: name.to_owned(),
+                parent: live.last().copied(),
                 address: frame.frame_id.to_string(),
                 enter_step: step,
                 exit_step: None,
@@ -148,9 +142,6 @@ pub fn build_call_tree(s: &Session) -> CallTree {
                 args_step: step,
                 children: Vec::new(),
             });
-            if let Some(&parent) = live.last() {
-                drafts[parent].children.push(id);
-            }
             live.push(id);
         }
         if row.event == Event::Return {
@@ -167,40 +158,34 @@ pub fn build_call_tree(s: &Session) -> CallTree {
         prev_event = Some(row.event);
     }
 
-    for d in &mut drafts {
-        d.args = frame_args(s, d.args_step, d.depth, &mut arena);
-        d.label = make_label(&d.func_name, &d.args);
-    }
-    fn materialize(id: usize, drafts: &[Draft]) -> Arc<CallTreeNode> {
-        let d = &drafts[id];
-        Arc::new(CallTreeNode {
+    // Drafts are in preorder. Popping them lets each completed child attach
+    // to its parent without copying arguments or recursing down deep stacks.
+    let mut roots = Vec::new();
+    let mut nodes = Vec::with_capacity(drafts.len());
+    while let Some(mut d) = drafts.pop() {
+        d.children.reverse();
+        let args = frame_args(s, d.args_step, d.depth, &mut arena);
+        let node = Arc::new(CallTreeNode {
             id: d.id,
-            func_name: d.func_name.clone(),
-            label: d.label.clone(),
-            args: d.args.clone(),
-            address: d.address.clone(),
+            label: make_label(&d.func_name, &args),
+            func_name: d.func_name,
+            args,
+            address: d.address,
             enter_step: d.enter_step,
             exit_step: d.exit_step,
-            return_value: d.return_value.clone(),
+            return_value: d.return_value,
             depth: d.depth,
-            children: d.children.iter().map(|&c| materialize(c, drafts)).collect(),
-        })
-    }
-    fn flatten(n: &Arc<CallTreeNode>, out: &mut Vec<Arc<CallTreeNode>>) {
-        out.push(Arc::clone(n));
-        for child in &n.children {
-            flatten(child, out);
+            children: d.children,
+        });
+        if let Some(parent) = d.parent {
+            drafts[parent].children.push(Arc::clone(&node));
+        } else {
+            roots.push(Arc::clone(&node));
         }
+        nodes.push(node);
     }
-    let roots: Vec<_> = drafts
-        .iter()
-        .filter(|d| d.depth == 0)
-        .map(|d| materialize(d.id, &drafts))
-        .collect();
-    let mut nodes = Vec::with_capacity(drafts.len());
-    for root in &roots {
-        flatten(root, &mut nodes);
-    }
+    nodes.reverse();
+    roots.reverse();
     CallTree {
         roots,
         nodes,
@@ -208,8 +193,8 @@ pub fn build_call_tree(s: &Session) -> CallTree {
     }
 }
 
-fn base_name(name: &str) -> String {
-    name.split_once('(').map_or(name, |(n, _)| n).to_owned()
+fn base_name(name: &str) -> &str {
+    name.split_once('(').map_or(name, |(n, _)| n)
 }
 
 fn frame_args(

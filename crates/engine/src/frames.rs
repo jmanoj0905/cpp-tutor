@@ -473,6 +473,43 @@ pub fn frames_at<'a>(
     step: usize,
     mem: &MemoryView,
 ) -> SmallVec<[Frame<'a>; 16]> {
+    let mut out = unwind(trace, model, syms, sites, step, mem, MAX_FRAMES);
+    out.reverse();
+    for (d, f) in out.iter_mut().enumerate() {
+        f.depth = d as u16;
+        f.frame_id.depth = d as u16;
+    }
+    out
+}
+
+/// Decode the active frame when a session row already supplies its depth.
+/// This avoids walking and resolving variables for every caller just to
+/// read the callee's arguments.
+pub(crate) fn innermost_at<'a>(
+    trace: &Trace,
+    model: &'a DwarfModel,
+    syms: &'a Symbols,
+    sites: &CallSites,
+    step: usize,
+    mem: &MemoryView,
+    depth: u16,
+) -> Option<Frame<'a>> {
+    let mut frame = unwind(trace, model, syms, sites, step, mem, 1).pop()?;
+    frame.depth = depth;
+    frame.frame_id.depth = depth;
+    Some(frame)
+}
+
+/// Innermost first. The caller assigns depths once the stack size is known.
+fn unwind<'a>(
+    trace: &Trace,
+    model: &'a DwarfModel,
+    syms: &'a Symbols,
+    sites: &CallSites,
+    step: usize,
+    mem: &MemoryView,
+    limit: usize,
+) -> SmallVec<[Frame<'a>; 16]> {
     let s = trace.step(step);
     let rn = RegNums::of(trace.arch());
     let on_stack = |fp: u64| fp >= s.sp && fp - s.sp < MAX_STACK && fp.is_multiple_of(8);
@@ -485,7 +522,7 @@ pub fn frames_at<'a>(
         innermost: true,
     };
 
-    while out.len() < MAX_FRAMES {
+    loop {
         let pc = cur.pc;
         let name = if pc == 0 {
             UNKNOWN
@@ -568,7 +605,7 @@ pub fn frames_at<'a>(
             },
             vars,
         });
-        if name == "main" {
+        if out.len() == limit || name == "main" {
             break;
         }
 
@@ -650,11 +687,6 @@ pub fn frames_at<'a>(
         cur = next;
     }
 
-    out.reverse();
-    for (d, f) in out.iter_mut().enumerate() {
-        f.depth = d as u16;
-        f.frame_id.depth = d as u16;
-    }
     out
 }
 

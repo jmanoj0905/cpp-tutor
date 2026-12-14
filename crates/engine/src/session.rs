@@ -224,15 +224,34 @@ impl Session {
         depth: usize,
         names: &[String],
     ) -> Option<Vec<i32>> {
-        use crate::{frames::frames_at, memory::Access};
+        use crate::{
+            frames::{frames_at, innermost_at},
+            memory::Access,
+        };
         let row = self.row(step);
         let raw = row.frame_source.get(depth).copied().unwrap_or(row.raw) as usize;
         let trace = self.trace.get();
         let mem = trace.seek(raw);
         let model = &self.program.model;
-        let stack = frames_at(trace, model, &self.program.syms, &self.sites, raw, &mem);
-        let frame = stack.get(depth)?;
-        if frame.frame_id != row.frames[depth].frame_id {
+        let key = row.frames.get(depth)?;
+        // fix_call_frames only substitutes a callee at the same stack depth.
+        // For an outer frame we still need to unwind from the instruction.
+        let frame = if depth + 1 == row.frames.len() {
+            innermost_at(
+                trace,
+                model,
+                &self.program.syms,
+                &self.sites,
+                raw,
+                &mem,
+                key.frame_id.depth,
+            )?
+        } else {
+            frames_at(trace, model, &self.program.syms, &self.sites, raw, &mem)
+                .into_iter()
+                .nth(depth)?
+        };
+        if frame.frame_id != key.frame_id || frame.func != key.func {
             return None;
         }
         names
