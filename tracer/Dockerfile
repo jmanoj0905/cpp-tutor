@@ -98,6 +98,11 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #        recognised first (stack before arena, so a malloc'd pthread stack
 #        stays a stack); only the rest (globals, .rodata) still go
 #        through describe_addr. Output is byte-identical.
+#
+# 0010-static-local-lookup: match function-local statics with the same
+#        constant-address evaluator used to collect them. A caller's loop
+#        variable can have a PC-dependent location, which would assert
+#        during a register-free lookup with the general evaluator.
 COPY patches/ /tmp/patches/
 RUN set -e; for p in /tmp/patches/*.patch; do \
       echo "applying $p"; patch -p1 --fuzz=0 -d /opt/tracer/valgrind < "$p"; \
