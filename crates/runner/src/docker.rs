@@ -8,19 +8,21 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex, OnceLock,
+        Mutex,
     },
     thread,
     time::{Duration, Instant},
 };
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
-static RUN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 /// A persistent recorder container. Its only mount is a private scratch
 /// directory, serialized and cleared between runs; cached user recordings
 /// are never mounted into it.
 pub struct WarmContainer {
+    // Only clients of this particular container share a scratch directory.
+    // A second worker must be able to cancel independently of a long run.
+    run_lock: Mutex<()>,
     name: String,
     scratch: PathBuf,
     runs: PathBuf,
@@ -56,6 +58,11 @@ impl WarmContainer {
                 "-v",
                 &mount,
                 &image_id,
+                // PID 1 adopts orphaned guest processes. Explicitly ignore
+                // SIGCHLD so the kernel reaps them when a run is cancelled.
+                // docker exec launches record.sh with its own signal state.
+                "env",
+                "--ignore-signal=CHLD",
                 "sleep",
                 "infinity",
             ])
@@ -72,6 +79,7 @@ impl WarmContainer {
             });
         }
         Ok(Self {
+            run_lock: Mutex::new(()),
             name,
             scratch,
             runs,
@@ -105,10 +113,7 @@ impl WarmContainer {
         progress: &dyn Fn(Phase),
         use_cache: bool,
     ) -> Result<Recording, RecordError> {
-        let _guard = RUN_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = self.run_lock.lock().unwrap_or_else(|e| e.into_inner());
         if cancel.is_cancelled() {
             return Err(RecordError::Cancelled);
         }
@@ -213,6 +218,13 @@ impl WarmContainer {
             // its long-lived PID 1 before accepting another request.
             kill_guest_processes(&self.name);
         }
+        // The guest can leave a large log or stdout file behind. Never
+        // copy those to the cache for a run the user just cancelled.
+        if cancel.is_cancelled() {
+            self.clear_scratch()?;
+            let _ = fs::remove_dir_all(&target);
+            return Err(RecordError::Cancelled);
+        }
         for fname in [
             "usercode.exe",
             "run.tlog",
@@ -231,8 +243,7 @@ impl WarmContainer {
         }
         self.clear_scratch()?;
         if cancel.is_cancelled() {
-            let _ = fs::write(target.join("status"), "cancelled\n");
-            let _ = super::enforce_cap(&self.runs, super::DEFAULT_CACHE_CAP);
+            let _ = fs::remove_dir_all(&target);
             return Err(RecordError::Cancelled);
         }
         let code = status.and_then(|s| s.code());
