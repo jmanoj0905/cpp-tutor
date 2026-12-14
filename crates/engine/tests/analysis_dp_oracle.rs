@@ -66,8 +66,8 @@ fn verify(keyed_scan: bool) {
             );
         }
     };
-    let n = corpus(&root.join("frontend/tests/fixtures"), true, &mut check)
-        + corpus(&root.join("tracer/equivalence"), false, &mut check);
+    let n = corpus(&root.join("tests/fixtures"), true, &mut check)
+        + corpus(&root.join("tests/equivalence"), false, &mut check);
     assert!(n >= 76, "only {n} runnable cases");
 }
 #[test]
@@ -87,7 +87,7 @@ fn realloc_keeps_table_identity() {
         return;
     }
     let rec = record_compat(
-        include_str!("../../../tracer/equivalence/dp_realloc.cpp"),
+        include_str!("../../../tests/equivalence/dp_realloc.cpp"),
         Lang::Cpp,
         "",
     )

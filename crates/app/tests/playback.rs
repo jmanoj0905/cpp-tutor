@@ -49,7 +49,7 @@ fn visualize_step_close_overlays_stop_and_compile_error() {
     let ctx = Context::default();
     let mut s = AppState::new(&ctx, true);
     let mut editor = Editor::default();
-    let source = include_str!("../../../frontend/tests/fixtures/dp/coin-change.cpp");
+    let source = include_str!("../../../tests/fixtures/dp/coin-change.cpp");
     s.source = source.into();
     for pass in 0..2 {
         paint(&ctx, &mut s, &mut editor, vec![]);
@@ -85,7 +85,7 @@ fn visualize_step_close_overlays_stop_and_compile_error() {
             .is_empty());
         paint(&ctx, &mut s, &mut editor, vec![key(Key::Escape, false)]);
         assert!(s.editable());
-        s.source = include_str!("../../../frontend/tests/fixtures/dp/compile-error.cpp").into();
+        s.source = include_str!("../../../tests/fixtures/dp/compile-error.cpp").into();
     }
 }
 

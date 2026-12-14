@@ -265,7 +265,7 @@ fn fib_caller_frames_and_params() {
     }
     assert_eq!(
         deepest,
-        fixture_max_stack("frontend/tests/fixtures/recursion/fib.json")
+        fixture_max_stack("tests/fixtures/recursion/fib.json")
     );
 }
 

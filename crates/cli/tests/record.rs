@@ -115,7 +115,7 @@ fn program_stdout(rec: &Recording) -> String {
 #[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn loops_returns_records_ret_steps() {
     require_docker();
-    let src = read("tracer/equivalence/loops_returns.cpp");
+    let src = read("tests/equivalence/loops_returns.cpp");
     let rec = record(&src, Lang::Cpp, "").expect("record");
     let log = load(&rec);
     // `int sq(int x) { return x * x; }` is line 2; it is called 3 times.
@@ -137,7 +137,7 @@ fn loops_returns_records_ret_steps() {
 #[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn header_carries_the_pie_load_base() {
     require_docker();
-    let src = read("tracer/equivalence/loops_returns.cpp");
+    let src = read("tests/equivalence/loops_returns.cpp");
     let rec = record(&src, Lang::Cpp, "").expect("record");
     let bytes = std::fs::read(&rec.log).unwrap();
     let reader = LogReader::new(&bytes).expect("log header");
@@ -166,7 +166,7 @@ fn header_carries_the_pie_load_base() {
 #[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn heap_interior_records_alloc_and_free() {
     require_docker();
-    let src = read("tracer/equivalence/heap_interior.cpp");
+    let src = read("tests/equivalence/heap_interior.cpp");
     let log = load(&record(&src, Lang::Cpp, "").expect("record"));
     // new int[6] -> 24 bytes, kind 2 (new[]), later freed by delete[].
     let i = log
@@ -196,7 +196,7 @@ fn heap_interior_records_alloc_and_free() {
 #[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn ub_invalid_write_records_error_with_address() {
     require_docker();
-    let src = read("frontend/tests/fixtures/ub/invalid-write.cpp");
+    let src = read("tests/fixtures/ub/invalid-write.cpp");
     let log = load(&record(&src, Lang::Cpp, "").expect("record"));
     let err = log
         .evs
@@ -245,7 +245,7 @@ fn stdin_is_fed() {
     require_docker();
     // dp/input-fill: the fixture stores no stdin (the program reads none),
     // so it records with empty input and its output must match.
-    let src = read("frontend/tests/fixtures/dp/input-fill.cpp");
+    let src = read("tests/fixtures/dp/input-fill.cpp");
     let rec = record(&src, Lang::Cpp, "").expect("record");
     let log = load(&rec);
     assert_eq!(stdout_of(&log), "10\n");
@@ -263,7 +263,7 @@ fn stdin_is_fed() {
 #[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn spin_hits_max_steps() {
     require_docker();
-    let src = read("tracer/equivalence/spin.cpp");
+    let src = read("tests/equivalence/spin.cpp");
     let log = load(&record(&src, Lang::Cpp, "").expect("record"));
     assert!(!log.truncated);
     assert_eq!(log.evs.last(), Some(&Ev::MaxSteps));
@@ -273,8 +273,8 @@ fn spin_hits_max_steps() {
 #[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn compile_error_is_reported() {
     require_docker();
-    let src = read("frontend/tests/fixtures/dp/compile-error.cpp");
-    let fixture = read("frontend/tests/fixtures/dp/compile-error.json");
+    let src = read("tests/fixtures/dp/compile-error.cpp");
+    let fixture = read("tests/fixtures/dp/compile-error.json");
     // The fixture is {"status": "compile_error", "message": ..., "line": N}.
     let at = fixture.find("\"line\":").expect("fixture line") + "\"line\":".len();
     let digits: String = fixture[at..]

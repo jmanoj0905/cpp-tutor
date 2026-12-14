@@ -17,8 +17,8 @@ fn require_docker() {
 #[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn show_prints_one_steps_visual_json() {
     require_docker();
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tracer/equivalence/loops_returns.cpp");
+    let file =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/equivalence/loops_returns.cpp");
     let first = jsonv::parse(&show(&file, 0, "").expect("show")).expect("json");
     let n = first.get("steps").and_then(Json::as_f64).expect("steps") as usize;
     assert!(n > 1);

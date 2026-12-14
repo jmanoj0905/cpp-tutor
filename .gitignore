@@ -1,13 +1,18 @@
+/target/
+.DS_Store
+.env
+.gstack/
+.superpowers/
+docs/superpowers/
+
+# Preserve local environments and the old checkout when switching branches.
+/tracer/opt-cpp-backend/
 node_modules/
 dist/
 __pycache__/
 *.pyc
 .venv/
-.env
-.DS_Store
 *.db
-.gstack/
-docs/superpowers/
 extension/out/
 extension/*.vsix
 backend/uv.lock

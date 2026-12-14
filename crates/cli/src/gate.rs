@@ -1,47 +1,15 @@
 //! `cpp-tutor gate`: the step-sequence and visual equivalence gates.
 //!
-//! For every case (a fixture under `frontend/tests/fixtures/**`, or an extra
-//! `tracer/equivalence/<name>.cpp`), the gate records the code (cached by
+//! For every case (a fixture under `tests/fixtures/**`, or an extra
+//! `tests/equivalence/<name>.cpp`), the gate records the code (cached by
 //! [`crate::record`]), runs the engine, writes the result in the golden
-//! format of `frontend/tests/exportVisual.test.ts`, and compares it with the
+//! format of `tests/reference/exportVisual.test.ts`, and compares it with the
 //! golden at `$HOME/.cache/cpp-tutor/goldens/<group>__<name>.json`.
 //!
-//! # Rebuilding the cache from scratch
-//!
-//! The gate needs two images, `cpp-tutor-tracer:dev` (today's pipeline:
-//! `docker build -t cpp-tutor-tracer:dev tracer/`) and
-//! `cpp-tutor-recorder:dev` (`docker build -t cpp-tutor-recorder:dev
-//! recorder/`). Then, from the repo root:
-//!
-//! 1. The extras' old-pipeline traces, one per `tracer/equivalence/*.cpp`
-//!    (stdout only; the old pipeline logs to stderr):
-//!
-//!    ```text
-//!    mkdir -p $HOME/.cache/cpp-tutor/extras
-//!    for f in tracer/equivalence/*.cpp; do
-//!      docker run --rm --net=none cpp-tutor-tracer:dev \
-//!        python /opt/tracer/run_cpp_backend.py "$(cat "$f")" cpp --jsondump \
-//!        > "$HOME/.cache/cpp-tutor/extras/$(basename "$f" .cpp).json"
-//!    done
-//!    ```
-//!
-//! 2. The goldens, exported from those and the fixtures by today's
-//!    frontend decoder (the command below, run from `frontend/`).
-//! 3. `cargo run -p cpp-tutor-cli -- gate` records every case (cached in
-//!    `$HOME/.cache/cpp-tutor/runs`) and compares.
-//!
-//! The goldens are exported by today's pipeline (from `frontend/`):
-//!
-//! ```text
-//! EXPORT_VISUAL_DIR=$HOME/.cache/cpp-tutor/goldens \
-//! EXTRAS_DIR=$HOME/.cache/cpp-tutor/extras \
-//! OVERRIDES_DIR=../tracer/equivalence/overrides \
-//!   npx vitest run tests/exportVisual.test.ts
-//! ```
-//!
-//! `tracer/equivalence/overrides/<group>__<name>.json[.gz]` replaces a
-//! fixture's trace with a fresh old-pipeline (GCC 13) trace where the
-//! committed fixture predates that toolchain (`recursion__subsets-vec`).
+//! Run `scripts/compare-web.sh` to export independent references from
+//! the archived web release, then compare the current Rust implementation.
+//! Set `CPP_TUTOR_GATE_DIR` to isolate reference inputs and reports from
+//! the normal cache. The recorder cache is still shared.
 //!
 //! 1. **Steps.** Exact first. Otherwise the two sequences are aligned with an
 //!    LCS over (line, event, function-name stack), and every row outside the
@@ -2566,7 +2534,7 @@ fn json_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// Every fixture (with `code` or a sibling `.cpp`) and every extra.
 pub fn discover(repo: &Path) -> Result<Vec<Case>, String> {
-    let fixtures = repo.join("frontend/tests/fixtures");
+    let fixtures = repo.join("tests/fixtures");
     let mut files = Vec::new();
     json_files(&fixtures, &mut files);
     let mut cases = Vec::new();
@@ -2611,7 +2579,7 @@ pub fn discover(repo: &Path) -> Result<Vec<Case>, String> {
             compile_error,
         });
     }
-    let extras = repo.join("tracer/equivalence");
+    let extras = repo.join("tests/equivalence");
     let mut srcs: Vec<PathBuf> = std::fs::read_dir(&extras)
         .map_err(|e| format!("{}: {e}", extras.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -2650,6 +2618,9 @@ pub struct Options {
 }
 
 pub fn cache_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("CPP_TUTOR_GATE_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
     Ok(PathBuf::from(home).join(".cache/cpp-tutor"))
 }

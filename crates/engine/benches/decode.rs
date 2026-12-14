@@ -128,7 +128,7 @@ fn bench_dag(c: &mut Criterion) {
         data("shortestPathDAG.exe.gz"),
         data("shortestPathDAG.tlog.gz"),
     );
-    let src = source("frontend/tests/fixtures/graph/shortestPathDAG.cpp");
+    let src = source("tests/fixtures/graph/shortestPathDAG.cpp");
     let prog = Program::load(&exe, &log).unwrap();
     c.bench_function("index_shortest_path_dag", |b| {
         b.iter(|| prog.trace(black_box(&log)).unwrap())

@@ -28,7 +28,7 @@ fn recording() -> Recording {
     let dir = std::env::temp_dir().join(format!("cpp-tutor-session-test-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let source_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tracer/equivalence/loops_returns.cpp");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/equivalence/loops_returns.cpp");
     fs::write(&dir.join("usercode.cpp"), fs::read(source_path).unwrap()).unwrap();
     let exe = dir.join("usercode.exe");
     let log = dir.join("trace.tlog");

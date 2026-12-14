@@ -258,7 +258,7 @@ fn structs_unions_and_arrays() {
 
 #[test]
 fn heap_interior_pointers_share_the_block() {
-    const SRC: &str = "tracer/equivalence/heap_interior.cpp";
+    const SRC: &str = "tests/equivalence/heap_interior.cpp";
     let d = decode_all("heap_interior", SRC);
     let m = d.at(line_of(SRC, "delete b;"), "step_line");
     let a = local(m, "a");
@@ -275,7 +275,7 @@ fn heap_interior_pointers_share_the_block() {
 
 #[test]
 fn string_literals_and_global_arrays() {
-    const SRC: &str = "tracer/equivalence/ptr_literals.cpp";
+    const SRC: &str = "tests/equivalence/ptr_literals.cpp";
     let d = decode_all("ptr_literals", SRC);
     let m = d.at(line_of(SRC, "*q = 7;"), "step_line");
     // A literal is not expanded and stays unresolved.
@@ -290,7 +290,7 @@ fn string_literals_and_global_arrays() {
 
 #[test]
 fn statics_and_return_values() {
-    const SRC: &str = "tracer/equivalence/statics_globals.cpp";
+    const SRC: &str = "tests/equivalence/statics_globals.cpp";
     let d = decode_all("statics_globals", SRC);
     // tick()'s return row is on its closing brace.
     let m = d.at(line_of(SRC, "return calls;") + 1, "return");
@@ -310,7 +310,7 @@ fn return_rows_show_the_frame_before_its_epilogue() {
     // `int sq(int x) { return x * x; }` is one step window from its body to
     // its `ret`: the store to `x` is re-emitted as unaddressable at the
     // `ret`, and today's return point still showed `x`.
-    const SRC: &str = "tracer/equivalence/loops_returns.cpp";
+    const SRC: &str = "tests/equivalence/loops_returns.cpp";
     let d = decode_all("loops_returns", SRC);
     let i = d.rows.iter().position(|r| r.1 == "return").unwrap();
     let x = local(&d.mem[i], "x");

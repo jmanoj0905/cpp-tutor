@@ -76,7 +76,7 @@ fn fixture(name: &str) -> PathBuf {
         return name.into();
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../frontend/tests/fixtures")
+        .join("../../tests/fixtures")
         .join(name);
     if path.extension().is_some() {
         path

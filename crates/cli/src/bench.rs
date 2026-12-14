@@ -29,12 +29,12 @@ use std::time::{Duration, Instant};
 
 /// The spec's timing fixtures.
 pub const FIXTURES: [&str; 6] = [
-    "frontend/tests/fixtures/trie.cpp",
-    "frontend/tests/fixtures/graph/shortestPathDAG.cpp",
-    "frontend/tests/fixtures/graph/islands.cpp",
-    "frontend/tests/fixtures/graph/dijkstra.cpp",
-    "frontend/tests/fixtures/dp/coin-change.cpp",
-    "frontend/tests/fixtures/recursion/nqueens.cpp",
+    "tests/fixtures/trie.cpp",
+    "tests/fixtures/graph/shortestPathDAG.cpp",
+    "tests/fixtures/graph/islands.cpp",
+    "tests/fixtures/graph/dijkstra.cpp",
+    "tests/fixtures/dp/coin-change.cpp",
+    "tests/fixtures/recursion/nqueens.cpp",
 ];
 
 /// The old pipeline's image and the backend's container flags.

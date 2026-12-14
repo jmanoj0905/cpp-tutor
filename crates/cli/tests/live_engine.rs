@@ -105,13 +105,12 @@ fn assert_continuous(all: &[Vec<Frame>]) {
 #[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn deep_recursion_unwinds_to_main() {
     require_docker();
-    let fib =
-        std::fs::read_to_string(repo().join("frontend/tests/fixtures/recursion/fib.cpp")).unwrap();
+    let fib = std::fs::read_to_string(repo().join("tests/fixtures/recursion/fib.cpp")).unwrap();
     let r = Run::record(&fib);
     let depth = r.all_frames().iter().map(Vec::len).max().unwrap();
     assert_eq!(
         depth,
-        fixture_max_stack("frontend/tests/fixtures/recursion/fib.json")
+        fixture_max_stack("tests/fixtures/recursion/fib.json")
     );
     // 150 nested calls: main plus down(150)..down(0).
     let deep = "int down(int n) {\n  if (n == 0) return 0;\n  return down(n - 1) + 1;\n}\n\

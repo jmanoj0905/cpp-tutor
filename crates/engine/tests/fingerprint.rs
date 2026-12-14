@@ -116,7 +116,7 @@ fn check(name: &str, src: &str) -> (usize, bool) {
 #[test]
 fn model_hash_partitions_rows_like_their_json() {
     let cases = [
-        ("fib", "frontend/tests/fixtures/recursion/fib.cpp"),
+        ("fib", "tests/fixtures/recursion/fib.cpp"),
         ("decode_core", "crates/engine/tests/data/decode_core.cpp"),
         (
             "stl_contiguous",
@@ -126,14 +126,14 @@ fn model_hash_partitions_rows_like_their_json() {
         ("pointerlike", "crates/engine/tests/data/pointerlike.cpp"),
         (
             "shortestPathDAG",
-            "frontend/tests/fixtures/graph/shortestPathDAG.cpp",
+            "tests/fixtures/graph/shortestPathDAG.cpp",
         ),
     ];
     for (name, src) in cases {
         check(name, src);
     }
     // Capped at MAX_STEPS with no spin: the loop check fingerprints rows.
-    let (rows, capped) = check("long_run", "tracer/equivalence/long_run.cpp");
+    let (rows, capped) = check("long_run", "tests/equivalence/long_run.cpp");
     assert!(
         capped && rows > 100,
         "long_run: {rows} rows, capped {capped}"

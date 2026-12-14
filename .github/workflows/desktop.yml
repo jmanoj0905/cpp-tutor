@@ -1,0 +1,28 @@
+name: Rust desktop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check formatting and launch scripts
+        run: |
+          cargo fmt --all -- --check
+          scripts/test-launch.sh
+      - name: Run offline tests and build the macOS bundle
+        run: |
+          export CARGO_TARGET_DIR="$HOME/.cache/cpp-tutor/target"
+          cargo test --locked --release --workspace
+          scripts/bundle-app.sh

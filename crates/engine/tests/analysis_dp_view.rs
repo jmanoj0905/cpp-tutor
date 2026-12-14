@@ -29,7 +29,7 @@ fn hit_and_miss_same_step() {
     if std::env::var_os("CPP_TUTOR_DOCKER").is_none() {
         return;
     }
-    let source = include_str!("../../../frontend/tests/fixtures/dp/edit-distance.cpp");
+    let source = include_str!("../../../tests/fixtures/dp/edit-distance.cpp");
     let rec = runner::record_compat(source, runner::Lang::Cpp, "").unwrap();
     let s = engine::Session::open(&rec).unwrap();
     let a = s.dp();

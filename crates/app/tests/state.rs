@@ -48,7 +48,7 @@ fn enter_trace_paints_memory_while_analysis_is_blocked() {
     };
     let ctx = eframe::egui::Context::default();
     let mut state = AppState::new(&ctx, true);
-    state.source = include_str!("../../../frontend/tests/fixtures/recursion/fib.cpp").into();
+    state.source = include_str!("../../../tests/fixtures/recursion/fib.cpp").into();
     let rec = runner::record_compat(&state.source, runner::Lang::Cpp, "").unwrap();
     let session = Arc::new(engine::Session::open(&rec).unwrap());
     state.run = RunState::Indexing;

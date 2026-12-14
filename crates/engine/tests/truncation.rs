@@ -23,8 +23,8 @@ fn data(file: &str) -> Vec<u8> {
 }
 
 fn source() -> String {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tracer/equivalence/loops_returns.cpp");
+    let p =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/equivalence/loops_returns.cpp");
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 

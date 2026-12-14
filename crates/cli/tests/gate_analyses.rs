@@ -104,6 +104,7 @@ fn cli_filters_cases_and_writes_an_analysis_report() {
             "graph",
         ])
         .env("HOME", &home)
+        .env("CPP_TUTOR_GATE_DIR", &cache)
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));

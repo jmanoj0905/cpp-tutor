@@ -1,0 +1,41 @@
+diff --git a/frontend/src/viz/graph/graphModel.ts b/frontend/src/viz/graph/graphModel.ts
+index e4440a7..557b44c 100644
+--- a/frontend/src/viz/graph/graphModel.ts
++++ b/frontend/src/viz/graph/graphModel.ts
+@@ -165 +165 @@ const NODE_COUNT_NAME = /^(n|v|numnodes|nodes|vertices)$/i;
+-export function edgeListScene(edges: Edge[], mem: NormalizedMemory): GraphScene {
++export function edgeListScene(edges: Edge[], mem: NormalizedMemory, maxExpandedNodes = Infinity): GraphScene {
+@@ -172 +171,0 @@ export function edgeListScene(edges: Edge[], mem: NormalizedMemory): GraphScene
+-  const nodes: GraphNode[] = Array.from({ length: count }, (_, i) => ({ id: String(i), label: String(i) }));
+@@ -177,0 +177,4 @@ export function edgeListScene(edges: Edge[], mem: NormalizedMemory): GraphScene
++  if (count > maxExpandedNodes) {
++    return { kind: "adjlist", nodes: [], implicitNodeCount: count, edges: gedges, overlays: emptyOverlays() };
++  }
++  const nodes = Array.from({ length: count }, (_, i) => ({ id: String(i), label: String(i) }));
+@@ -243 +246,5 @@ function bindCurrent(mem: NormalizedMemory, scene: GraphScene): void {
+-    if (id && scene.nodes.some((n) => n.id === id)) scene.overlays.current.push(id);
++    if (!id) continue;
++    const present = scene.implicitNodeCount == null
++      ? scene.nodes.some((n) => n.id === id)
++      : /^(0|[1-9]\d*)$/.test(id) && Number(id) < scene.implicitNodeCount;
++    if (present) scene.overlays.current.push(id);
+@@ -414 +421 @@ function bindVisited(mem: NormalizedMemory, scene: GraphScene, trace: ExecPoint[
+-  const nodeCount = scene.nodes.length;
++  const nodeCount = scene.implicitNodeCount ?? scene.nodes.length;
+@@ -574 +581 @@ function bindDist(mem: NormalizedMemory, scene: GraphScene, trace: ExecPoint[],
+-  const n = scene.nodes.length;
++  const n = scene.implicitNodeCount ?? scene.nodes.length;
+@@ -588 +595 @@ export function buildGraphScene(
+-  shapes?: ShapeModel[],
++  shapes?: ShapeModel[], maxExpandedNodes = Infinity,
+@@ -639 +646 @@ export function buildGraphScene(
+-      if (edges && edges.length > 0) return finish(edgeListScene(edges, mem));
++      if (edges && edges.length > 0) return finish(edgeListScene(edges, mem, maxExpandedNodes));
+diff --git a/frontend/src/viz/graph/scene.ts b/frontend/src/viz/graph/scene.ts
+index b78af53..60783bb 100644
+--- a/frontend/src/viz/graph/scene.ts
++++ b/frontend/src/viz/graph/scene.ts
+@@ -51,0 +52,3 @@ export interface GraphScene {
++  /** Optional compact edge-list representation. When present, nodes is empty
++   *  and node i has id and label String(i) for 0 <= i < implicitNodeCount. */
++  implicitNodeCount?: number;

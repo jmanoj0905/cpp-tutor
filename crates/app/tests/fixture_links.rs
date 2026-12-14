@@ -23,7 +23,7 @@ fn every_visible_link_has_a_port_and_target() {
     let warm = WarmContainer::start().unwrap();
     let mut files = vec![];
     collect(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontend/tests/fixtures"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
         &mut files,
     );
     files.sort();

@@ -30,7 +30,7 @@ fn graphs_keep_visited_order_and_distances_when_seeking_back() {
     }
     use engine::analysis::graph::{graph_at, GraphKind};
     let rec = runner::record_compat(
-        include_str!("../../../frontend/tests/fixtures/graph/dijkstra.cpp"),
+        include_str!("../../../tests/fixtures/graph/dijkstra.cpp"),
         runner::Lang::Cpp,
         "",
     )
@@ -63,7 +63,7 @@ fn graph_vocabulary_and_traversal_signals_disambiguate_dp_tables() {
         assert!(has_graph_code(source), "{source}");
     }
     for source in [
-        include_str!("../../../frontend/tests/fixtures/dp/lcs-2d.cpp"),
+        include_str!("../../../tests/fixtures/dp/lcs-2d.cpp"),
         "priority_queue<int, vector<int>, greater<int>> pq;",
         "int dfs(int i, vector<int> &memo) { return memo[i]; }",
         "vector<vector<int>> grid; vector<vector<int>> dp;",

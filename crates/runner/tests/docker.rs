@@ -63,7 +63,7 @@ fn warm_exec_matches_cold_record() {
     assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tracer/equivalence/loops_returns.cpp"),
+            .join("../../tests/equivalence/loops_returns.cpp"),
     )
     .expect("loops_returns fixture");
     let req = RecordRequest {

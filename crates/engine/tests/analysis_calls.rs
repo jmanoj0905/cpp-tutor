@@ -34,8 +34,7 @@ fn session() -> Session {
     fs::write(
         dir.join("usercode.cpp"),
         fs::read(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../frontend/tests/fixtures/recursion/fib.cpp"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/recursion/fib.cpp"),
         )
         .unwrap(),
     )
@@ -113,7 +112,7 @@ fn call_tree_fib18_under_budget() {
     if std::env::var_os("CPP_TUTOR_DOCKER").is_none() {
         return;
     }
-    let source = include_str!("../../../tracer/equivalence/fib18.cpp");
+    let source = include_str!("../../../tests/equivalence/fib18.cpp");
     let recording = runner::record_compat(source, runner::Lang::Cpp, "").unwrap();
     let s = Session::open(&recording).unwrap();
     assert_eq!(s.rows(), 2000);

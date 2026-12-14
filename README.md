@@ -1,116 +1,48 @@
 # cpp-tutor
 
-A [Python Tutor](https://pythontutor.com/)-style step-through visualizer for C and C++. Paste code, press run, and step through execution while watching the stack, heap, and pointer relationships update live.
+A Rust desktop visualizer for C17 and C++17 on Apple Silicon Macs. Step through a program to see the stack, heap, globals, references, output and memory errors. Explore recursive calls, linked structures, priority queues, graphs and dynamic programming tables.
 
-## Try it
+## Run
 
-- **Hosted:** <https://cpp-tutor.pages.dev> — nothing to install. The backend
-  runs on a free Render instance, so the first trace after an idle period waits
-  30–60s for the service to wake.
-- **Container:** `docker run --rm -p 8000:8000 ghcr.io/jmanoj0905/cpp-tutor`,
-  then open <http://localhost:8000>. Bundles tracer + API + frontend, arm64 and
-  amd64. Traced code is only process-limited inside it, so harden the run
-  before exposing it — see [deploy/image.md](deploy/image.md).
-- **VSCode:** the `extension/` package starts that container for you and opens
-  the visualizer in the editor — see [extension/README.md](extension/README.md).
-- **From source:** the quick start below.
+Install stable Rust with Cargo, the Xcode command line tools and Docker Desktop or OrbStack. Start Docker. From the repository root run
 
-How these four differ — what gets built, where the API lives, how each ships —
-is [deploy/README.md](deploy/README.md). Read that before changing a host name,
-an env var, or a workflow.
-
-## Quick start
-
-```bash
-./install.sh   # builds the tracer Docker image, backend venv, frontend deps
-./run.sh       # backend on :8000, frontend on :5173, opens browser
+```sh
+./run.sh
 ```
 
-Requires Docker, Python 3.11+, and Node. Details, including what to rebuild
-after a tracer change: [deploy/local.md](deploy/local.md).
+The first run builds the Linux recorder image and the macOS app. Later runs reuse the image and Cargo build cache. To build without opening a window, use `./install.sh`. The unsigned bundle is at `~/.cache/cpp-tutor/dist/cpp-tutor.app`. You can copy it to Applications. Rebuild the image with `docker build -t cpp-tutor-recorder:dev recorder/` after recorder changes and restart the app.
 
-## Architecture
+The editor works offline. **Visualize runs C and C++ in Docker**, including compilation. The desktop does not require a web server, Python, Node or a browser. Stopping Docker never switches execution to the Mac.
 
-Three tiers. The tracer does the real work; the backend is a thin wrapper; the frontend decodes and draws.
+## Try a program
 
-```mermaid
-flowchart LR
-    subgraph frontend ["frontend/ — React + Vite :5173"]
-        Editor[CodeMirror editor]
-        Viz[Memory visualization<br/>stack · heap · pointer arrows]
-    end
+1. Open the app and press **⌘ Enter** to run the pointer example. Use **Open** to load another program or paste your own. Choose **C** or **C++** in the toolbar.
+2. Step with **←** and **→** or drag the timeline. The red marker shows the next line and green marks the previous line. Click a source line to toggle a breakpoint. **Next** jumps to the next hit, then falls back to a single step.
+3. Inspect the **Memory** view, then try **Call tree**, **Call log**, **Heap**, **Shapes**, **Graph** or **DP**. Selecting a node inspects it without moving playback.
+4. **Esc** closes the active popup, cancels recording or returns to editing. **⌘ K** opens commands and settings.
 
-    subgraph backend ["backend/ — FastAPI :8000"]
-        API["POST /api/trace"]
-        Cache[(LRU trace cache)]
-    end
-
-    subgraph tracer ["tracer/ — Docker image"]
-        Valgrind[patched Valgrind<br/>+ opt-cpp-backend]
-    end
-
-    Editor -->|C/C++ source| API
-    API --> Cache
-    API -->|exec in warm container| Valgrind
-    Valgrind -->|OPT trace JSON| API
-    API -->|trace| Viz
-```
-
-- **`tracer/`** — Docker image (Ubuntu 24.04, GCC 13, C++17) running Valgrind 3.28 with the `tracer/patches/` series plus the `opt-cpp-backend` submodule's driver scripts. Compiles the user's code and emits a step-by-step execution trace (the OPT trace format: one snapshot of stack frames, heap, and globals per step).
-- **`backend/`** — single-endpoint FastAPI service. Executes the tracer in a warm container, caches traces by `(code, lang)`, and returns the trace as JSON (or a compile error).
-- **`frontend/`** — React app. A pure data layer (`memoryModel.ts`, the STL registry in `viz/stl/`, and the shape detector in `viz/shapes.ts`) decodes each trace step into a normalized memory model; the render layer draws stack/heap cells, shape panels for lists/trees, the call tree, and an SVG overlay of pointer connectors. VCR-style controls step through the trace.
-
-## Request flow
-
-```mermaid
-sequenceDiagram
-    actor User
-    participant FE as Frontend
-    participant BE as Backend
-    participant TR as Tracer container
-
-    User->>FE: paste code, click Run
-    FE->>BE: POST /api/trace { code, lang }
-    alt trace cached
-        BE-->>FE: cached trace JSON
-    else cache miss
-        BE->>TR: exec compile + trace
-        TR->>TR: gcc/g++ compile
-        alt compile error
-            TR-->>BE: { status: "compile_error", message, line }
-            BE-->>FE: compile error
-            FE-->>User: error at line N
-        else success
-            TR->>TR: run under patched Valgrind
-            TR-->>BE: OPT trace (one ExecPoint per step)
-            BE-->>FE: trace JSON (gzipped, cached)
-        end
-    end
-    FE->>FE: decode step → stack/heap cells + pointer links
-    FE-->>User: step through with VCR controls
-```
+Try [recursive Fibonacci](tests/fixtures/recursion/fib.cpp), [Dijkstra](tests/fixtures/graph/dijkstra.cpp) or [edit distance](tests/fixtures/dp/edit-distance.cpp). Source and output can remain in the local recording cache at `~/.cache/cpp-tutor/runs`. Avoid using secrets.
 
 ## Development
 
-| Task | Command |
-|---|---|
-| Frontend tests | `cd frontend && npm test` |
-| Frontend typecheck + build | `cd frontend && npm run build` |
-| Backend tests | `cd backend && .venv/bin/pytest` |
-| Backend tests, no Docker | `cd backend && .venv/bin/pytest -m "not docker"` |
-| Rebuild tracer image | `docker build -t cpp-tutor-tracer:dev tracer/` |
+```sh
+export CARGO_TARGET_DIR="$HOME/.cache/cpp-tutor/target"
+cargo test --release --locked --workspace
+cargo run --release --locked -p cpp-tutor-cli -- show tests/fixtures/recursion/fib.cpp --step 2
+```
 
-Rebuild the tracer image after touching `tracer/Dockerfile`, `tracer/patches/*.patch`, or the `opt-cpp-backend` submodule — the backend uses the prebuilt image and won't see source changes until you do, and the warm container (`docker rm -f cpp-tutor-tracer-warm`) keeps serving the old one until removed.
+The [Rust workspace](crates/README.md) contains the recorder client, binary trace format, replay engine, analysis and layout code, CLI and egui desktop. The [recorder](recorder/Dockerfile) uses GCC and patched Valgrind to produce the binary log. The desktop still has a 2,000-step display limit and finishes recording before playback.
 
-## Deployment
+## Original web app
 
-| Mode | Doc |
-|---|---|
-| Local dev (`./run.sh`) | [deploy/local.md](deploy/local.md) |
-| Container image | [deploy/image.md](deploy/image.md) |
-| Hosted site (Pages + Render) | [deploy/hosted.md](deploy/hosted.md) |
-| VSCode extension | [deploy/extension.md](deploy/extension.md) |
+The previous React, FastAPI and Docker application, hosted deployment files and VS Code extension are preserved on [legacy-web](https://github.com/jmanoj0905/cpp-tutor/tree/legacy-web) at `eb2aa6b`. Use a separate checkout to run it alongside the desktop.
 
-## License
+```sh
+git fetch origin legacy-web
+git worktree add --detach ../cpp-tutor-web origin/legacy-web
+cd ../cpp-tutor-web
+git submodule update --init --recursive
+./run.sh
+```
 
-[LICENSE](LICENSE)
+See the [comparison results and known differences](MIGRATION.md) before comparing step numbers between versions.

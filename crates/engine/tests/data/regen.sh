@@ -18,10 +18,10 @@ record() { # <name> <source>
 }
 
 for name in loops_returns heap_interior statics_globals ptr_literals long_run; do
-  record "$name" "tracer/equivalence/$name.cpp"
+  record "$name" "tests/equivalence/$name.cpp"
 done
 record dwarf_types "crates/engine/tests/data/dwarf_types.cpp"
-record fib "frontend/tests/fixtures/recursion/fib.cpp"
+record fib "tests/fixtures/recursion/fib.cpp"
 record decode_core "crates/engine/tests/data/decode_core.cpp"
 record stl_contiguous "crates/engine/tests/data/stl_contiguous.cpp"
 record stl_allocs "crates/engine/tests/data/stl_allocs.cpp"
@@ -29,5 +29,5 @@ record stl_nodes "crates/engine/tests/data/stl_nodes.cpp"
 record pointerlike "crates/engine/tests/data/pointerlike.cpp"
 # Budget benches (benches/decode.rs).
 record bench_10k "crates/engine/tests/data/bench_10k.cpp"
-record shortestPathDAG "frontend/tests/fixtures/graph/shortestPathDAG.cpp"
+record shortestPathDAG "tests/fixtures/graph/shortestPathDAG.cpp"
 ls -l "$here"
