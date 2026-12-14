@@ -34,6 +34,23 @@
       "properties": {
         "style": { "enum": ["dotted", "solid", "dashed", "none"] },
         "width": { "type": "number" },
+        "color": { "type": "string" },
+        "sides": {
+          "description": "top, right, bottom, left; recorded only when the four sides differ, then style/width/color copy the top edge",
+          "type": "array",
+          "items": { "$ref": "#/$defs/edge" },
+          "minItems": 4,
+          "maxItems": 4
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": ["style", "width", "color"],
+      "additionalProperties": false,
+      "properties": {
+        "style": { "enum": ["dotted", "solid", "dashed", "none"] },
+        "width": { "type": "number" },
         "color": { "type": "string" }
       }
     },

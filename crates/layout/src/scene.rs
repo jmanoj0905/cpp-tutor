@@ -24,20 +24,36 @@ pub enum BorderStyle {
     None,
 }
 
+/// One side of a border.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Border {
+#[serde(deny_unknown_fields)]
+pub struct Edge {
     pub style: BorderStyle,
     pub width: f32,
     pub color: String,
 }
 
+/// A border. `sides` (top, right, bottom, left) is recorded only when the four
+/// sides differ; the top-level fields then copy the top edge.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Border {
+    pub style: BorderStyle,
+    pub width: f32,
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<[Edge; 4]>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Font {
     pub size: f32,
     pub weight: u16,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: String,
     /// `[x, y, w, h]` in points.
@@ -60,6 +76,7 @@ pub struct Node {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Scene {
     pub case: String,
     pub window: [f32; 2],

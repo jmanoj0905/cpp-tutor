@@ -1,6 +1,6 @@
 //! `cpp-tutor ui-diff`: compare the web and desktop UI scenes of each case,
 //! classify differences against the allowlist and report the rest.
-use layout::scene::{Border, BorderStyle, Node, Scene};
+use layout::scene::{Border, BorderStyle, Edge, Node, Scene};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -35,6 +35,7 @@ pub struct Diff {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Allowed {
     pub case: String,
     /// Exact id, or `prefix/**` for the prefix node and its whole subtree.
@@ -117,14 +118,30 @@ fn colour_eq(a: Option<&str>, b: Option<&str>) -> bool {
     }
 }
 
-/// A border that paints nothing is the same as no border.
-fn visible(b: &Option<Border>) -> Option<&Border> {
-    b.as_ref()
-        .filter(|b| b.style != BorderStyle::None && b.width > 0.0)
+const SIDE_NAMES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+/// The four edges (top, right, bottom, left). A border without `sides` has the
+/// same edge on all four.
+fn edges(b: &Option<Border>) -> [Option<Edge>; 4] {
+    let visible = |e: Edge| (e.style != BorderStyle::None && e.width > 0.0).then_some(e);
+    match b {
+        None => [None, None, None, None],
+        Some(b) => match &b.sides {
+            Some(s) => s.clone().map(visible),
+            None => {
+                let e = Edge {
+                    style: b.style,
+                    width: b.width,
+                    color: b.color.clone(),
+                };
+                [0, 1, 2, 3].map(|_| visible(e.clone()))
+            }
+        },
+    }
 }
 
-fn border_eq(a: &Option<Border>, b: &Option<Border>) -> bool {
-    match (visible(a), visible(b)) {
+fn edge_eq(a: &Option<Edge>, b: &Option<Edge>) -> bool {
+    match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => {
             a.style == b.style
@@ -135,15 +152,15 @@ fn border_eq(a: &Option<Border>, b: &Option<Border>) -> bool {
     }
 }
 
-fn rect_str(r: [f32; 4]) -> String {
-    format!("[{},{},{},{}]", r[0], r[1], r[2], r[3])
+fn edge_str(e: &Option<Edge>) -> String {
+    match e {
+        None => "none".into(),
+        Some(e) => format!("{:?} {} {}", e.style, e.width, e.color).to_lowercase(),
+    }
 }
 
-fn border_str(b: &Option<Border>) -> String {
-    match visible(b) {
-        None => "none".into(),
-        Some(b) => format!("{:?} {} {}", b.style, b.width, b.color).to_lowercase(),
-    }
+fn rect_str(r: [f32; 4]) -> String {
+    format!("[{},{},{},{}]", r[0], r[1], r[2], r[3])
 }
 
 fn opt(s: &Option<String>) -> String {
@@ -162,21 +179,34 @@ fn geometry_differs(w: &Node, d: &Node) -> bool {
     })
 }
 
-fn paint_differs(w: &Node, d: &Node) -> bool {
-    !colour_eq(w.fill.as_deref(), d.fill.as_deref())
-        || !border_eq(&w.border, &d.border)
-        || !colour_eq(w.color.as_deref(), d.color.as_deref())
-        || (w.opacity - d.opacity).abs() > OPACITY_TOL + EPS
-}
-
-fn paint_str(n: &Node) -> String {
-    format!(
-        "fill {} border {} color {} opacity {}",
-        opt(&n.fill),
-        border_str(&n.border),
-        opt(&n.color),
-        n.opacity
-    )
+/// The differing parts of the paint of two nodes, as (web, desktop) strings;
+/// `None` when they paint the same.
+fn paint_diff(w: &Node, d: &Node) -> Option<(String, String)> {
+    let (mut ws, mut ds) = (Vec::new(), Vec::new());
+    let mut part = |name: &str, a: String, b: String| {
+        ws.push(format!("{name} {a}"));
+        ds.push(format!("{name} {b}"));
+    };
+    if !colour_eq(w.fill.as_deref(), d.fill.as_deref()) {
+        part("fill", opt(&w.fill), opt(&d.fill));
+    }
+    let (we, de) = (edges(&w.border), edges(&d.border));
+    for i in 0..4 {
+        if !edge_eq(&we[i], &de[i]) {
+            part(
+                &format!("border {}", SIDE_NAMES[i]),
+                edge_str(&we[i]),
+                edge_str(&de[i]),
+            );
+        }
+    }
+    if !colour_eq(w.color.as_deref(), d.color.as_deref()) {
+        part("color", opt(&w.color), opt(&d.color));
+    }
+    if (w.opacity - d.opacity).abs() > OPACITY_TOL + EPS {
+        part("opacity", w.opacity.to_string(), d.opacity.to_string());
+    }
+    (!ws.is_empty()).then(|| (ws.join(", "), ds.join(", ")))
 }
 
 fn font_str(n: &Node) -> String {
@@ -221,8 +251,8 @@ pub fn diff_scenes(web: &Scene, desktop: &Scene) -> Vec<Diff> {
                 rect_str(d.rect),
             );
         }
-        if paint_differs(w, d) {
-            push(&w.id, DiffKind::Paint, paint_str(w), paint_str(d));
+        if let Some((ws, ds)) = paint_diff(w, d) {
+            push(&w.id, DiffKind::Paint, ws, ds);
         }
         let font_differs = match (w.font, d.font) {
             (None, None) => false,
@@ -241,24 +271,37 @@ pub fn diff_scenes(web: &Scene, desktop: &Scene) -> Vec<Diff> {
             push(&d.id, DiffKind::Extra, "absent".into(), rect_str(d.rect));
         }
     }
+    // One Stacking diff per node, listing every partner whose order flipped.
+    let rel = |a: i32, b: i32| match a.cmp(&b) {
+        std::cmp::Ordering::Less => "below",
+        std::cmp::Ordering::Equal => "level with",
+        std::cmp::Ordering::Greater => "above",
+    };
+    let mut flips: Vec<(Vec<String>, Vec<String>)> = vec![(Vec::new(), Vec::new()); pairs.len()];
     for (i, (wa, da)) in pairs.iter().enumerate() {
-        for (wb, db) in &pairs[i + 1..] {
+        for (j, (wb, db)) in pairs.iter().enumerate().skip(i + 1) {
             if !overlaps(wa.rect, wb.rect) || !overlaps(da.rect, db.rect) {
                 continue;
             }
             if wa.z.cmp(&wb.z) != da.z.cmp(&db.z) {
-                let rel = |a: i32, b: i32| match a.cmp(&b) {
-                    std::cmp::Ordering::Less => "below",
-                    std::cmp::Ordering::Equal => "level with",
-                    std::cmp::Ordering::Greater => "above",
-                };
-                push(
-                    &wa.id,
-                    DiffKind::Stacking,
-                    format!("{} {} {}", wa.id, rel(wa.z, wb.z), wb.id),
-                    format!("{} {} {}", da.id, rel(da.z, db.z), db.id),
-                );
+                flips[i]
+                    .0
+                    .push(format!("{} {} {}", wa.id, rel(wa.z, wb.z), wb.id));
+                flips[i]
+                    .1
+                    .push(format!("{} {} {}", da.id, rel(da.z, db.z), db.id));
+                flips[j]
+                    .0
+                    .push(format!("{} {} {}", wb.id, rel(wb.z, wa.z), wa.id));
+                flips[j]
+                    .1
+                    .push(format!("{} {} {}", db.id, rel(db.z, da.z), da.id));
             }
+        }
+    }
+    for ((w, _), (ws, ds)) in pairs.iter().zip(flips) {
+        if !ws.is_empty() {
+            push(&w.id, DiffKind::Stacking, ws.join("; "), ds.join("; "));
         }
     }
     out
@@ -312,6 +355,14 @@ pub fn classify(diffs: Vec<Diff>, allowed: &[Allowed], scenes: &[Scene]) -> Clas
         })
         .collect();
     r
+}
+
+/// Whether an allowlist id pattern could match a node under one of the `--only`
+/// prefixes: its literal prefix and an `--only` prefix start with one another.
+fn pattern_in_scope(pattern: &str, only: &[String]) -> bool {
+    let lit = pattern.strip_suffix("/**").unwrap_or(pattern);
+    only.iter()
+        .any(|p| lit.starts_with(p.as_str()) || p.starts_with(lit))
 }
 
 /// Keep only nodes whose id starts with one of the prefixes.
@@ -392,7 +443,11 @@ pub fn run(opts: &Options) -> Result<(String, bool), String> {
             }
         }
     }
-    let r = classify(diffs, &allowed, &scenes);
+    let mut r = classify(diffs, &allowed, &scenes);
+    if !opts.only.is_empty() {
+        r.stale
+            .retain(|&i| pattern_in_scope(&allowed[i].id, &opts.only));
+    }
     for d in &r.unclassified {
         lines.push(format!(
             "unclassified {} {} {:?}: web {} desktop {}",

@@ -1,5 +1,5 @@
 use cpp_tutor_cli::uidiff::{classify, diff_scenes, normalize_color, Allowed, Diff, DiffKind};
-use layout::scene::{Border, BorderStyle, Font, Node, Scene};
+use layout::scene::{Border, BorderStyle, Edge, Font, Node, Scene};
 
 fn node(id: &str, rect: [f32; 4]) -> Node {
     Node {
@@ -35,6 +35,7 @@ fn rich(id: &str) -> Node {
             style: BorderStyle::Dotted,
             width: 1.0,
             color: "#000".into(),
+            sides: None,
         }),
         text: Some("x".into()),
         font: Some(Font {
@@ -190,7 +191,9 @@ fn overlap_with_swapped_z_is_stacking() {
         scene(vec![a, b])
     };
     let diffs = diff_scenes(&mk(0, 1), &mk(1, 0));
-    assert_eq!(kinds(&diffs), vec![DiffKind::Stacking]);
+    assert_eq!(kinds(&diffs), vec![DiffKind::Stacking, DiffKind::Stacking]);
+    assert_eq!(diffs[0].id, "a");
+    assert_eq!(diffs[1].id, "b");
     assert!(diff_scenes(&mk(0, 1), &mk(3, 7)).is_empty());
     // Disjoint nodes never report stacking.
     let far = |za, zb| {
@@ -315,7 +318,9 @@ fn serialised_scenes_only_use_schema_keys() {
         keys(&schema["$defs"]["border"]),
         keys(&schema["$defs"]["font"]),
     );
+    let edge_k = keys(&schema["$defs"]["edge"]);
     let mut full = rich("a");
+    full.border.as_mut().unwrap().sides = Some(sides_with_bottom("#f00"));
     full.opacity = 0.5;
     full.z = 3;
     for sc in [scene(vec![full, node("b", [0.0; 4])]), scene(vec![])] {
@@ -334,6 +339,11 @@ fn serialised_scenes_only_use_schema_keys() {
                 .flat_map(|o| o.keys())
             {
                 assert!(border_k.contains(k), "border key {k}");
+            }
+            for e in n["border"]["sides"].as_array().into_iter().flatten() {
+                for k in e.as_object().unwrap().keys() {
+                    assert!(edge_k.contains(k), "edge key {k}");
+                }
             }
             for k in n
                 .get("font")
@@ -392,5 +402,162 @@ fn run_pairs_cases_and_reports_one_sided_ones() {
         "--only b drops node a: {report}"
     );
     assert!(!ok); // the lonely case still fails under --only
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+fn edge(color: &str) -> Edge {
+    Edge {
+        style: BorderStyle::Solid,
+        width: 1.0,
+        color: color.into(),
+    }
+}
+
+fn none_edge() -> Edge {
+    Edge {
+        style: BorderStyle::None,
+        width: 0.0,
+        color: "#000".into(),
+    }
+}
+
+/// top, right, bottom, left: only the bottom edge is drawn.
+fn sides_with_bottom(color: &str) -> [Edge; 4] {
+    [none_edge(), none_edge(), edge(color), none_edge()]
+}
+
+fn bottom_only(id: &str, color: &str) -> Node {
+    let mut n = node(id, [0.0, 0.0, 10.0, 10.0]);
+    n.border = Some(Border {
+        style: BorderStyle::None,
+        width: 0.0,
+        color: "#000".into(),
+        sides: Some(sides_with_bottom(color)),
+    });
+    n
+}
+
+#[test]
+fn single_bottom_border_equal_has_no_diff() {
+    let a = scene(vec![bottom_only("a", "#2452cc")]);
+    let b = scene(vec![bottom_only("a", "rgb(36, 82, 204)")]);
+    assert!(diff_scenes(&a, &b).is_empty());
+}
+
+#[test]
+fn bottom_edge_colour_differs_is_one_paint_diff_naming_the_edge() {
+    let a = scene(vec![bottom_only("a", "#2452cc")]);
+    let b = scene(vec![bottom_only("a", "#ff0000")]);
+    let diffs = diff_scenes(&a, &b);
+    assert_eq!(kinds(&diffs), vec![DiffKind::Paint]);
+    assert!(
+        diffs[0].web.contains("bottom") && diffs[0].web.contains("#2452cc"),
+        "{:?}",
+        diffs[0]
+    );
+    assert!(diffs[0].desktop.contains("bottom") && diffs[0].desktop.contains("#ff0000"));
+}
+
+#[test]
+fn uniform_border_equals_four_equal_sides() {
+    let mut a = node("a", [0.0, 0.0, 10.0, 10.0]);
+    a.border = Some(Border {
+        style: BorderStyle::Solid,
+        width: 1.0,
+        color: "#000".into(),
+        sides: None,
+    });
+    let mut b = a.clone();
+    b.border.as_mut().unwrap().sides =
+        Some([edge("#000"), edge("#000"), edge("#000"), edge("#000")]);
+    assert!(diff_scenes(&scene(vec![a.clone()]), &scene(vec![b])).is_empty());
+    let mut c = a.clone();
+    c.border.as_mut().unwrap().sides =
+        Some([edge("#000"), edge("#000"), edge("#000"), edge("#111")]);
+    let diffs = diff_scenes(&scene(vec![a]), &scene(vec![c]));
+    assert_eq!(kinds(&diffs), vec![DiffKind::Paint]);
+    assert!(diffs[0].desktop.contains("left"));
+}
+
+#[test]
+fn one_node_overlapping_two_others_is_one_stacking_diff() {
+    let mk = |za: i32, zb: i32, zc: i32| {
+        let mut a = node("a", [0.0, 0.0, 10.0, 10.0]);
+        let mut b = node("b", [5.0, 5.0, 10.0, 10.0]);
+        let mut c = node("c", [2.0, 2.0, 4.0, 4.0]);
+        a.z = za;
+        b.z = zb;
+        c.z = zc;
+        // b and c do not overlap (c ends at 6, b starts at 5: they do overlap), keep b/c order fixed.
+        scene(vec![a, b, c])
+    };
+    // web: a lowest. desktop: a highest. b/c keep their relative order.
+    let diffs = diff_scenes(&mk(0, 1, 2), &mk(5, 1, 2));
+    let stacking: Vec<&Diff> = diffs
+        .iter()
+        .filter(|d| d.kind == DiffKind::Stacking)
+        .collect();
+    let ids: Vec<&str> = stacking.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, vec!["a", "b", "c"]);
+    assert!(
+        stacking[0].web.contains('b') && stacking[0].web.contains('c'),
+        "{:?}",
+        stacking[0]
+    );
+}
+
+#[test]
+fn unknown_keys_are_rejected() {
+    let node_typo = r##"{"case":"c","window":[1,2],"scale":2,"nodes":[{"id":"a","rect":[0,0,1,1],"fil":"#000"}]}"##;
+    assert!(serde_json::from_str::<Scene>(node_typo).is_err());
+    let scene_typo = r##"{"case":"c","window":[1,2],"scale":2,"nodes":[],"extra":1}"##;
+    assert!(serde_json::from_str::<Scene>(scene_typo).is_err());
+    let allowed_typo = r##"[{"case":"*","id":"x","kind":"Paint","reason":"r","tset":"t"}]"##;
+    assert!(serde_json::from_str::<Vec<Allowed>>(allowed_typo).is_err());
+    let font_typo = r##"{"id":"a","rect":[0,0,1,1],"font":{"size":1,"weight":4,"wieght":1}}"##;
+    assert!(serde_json::from_str::<Node>(font_typo).is_err());
+}
+
+#[test]
+fn only_ignores_allowlist_entries_for_other_areas() {
+    use cpp_tutor_cli::uidiff::{run, Options};
+    let root = std::env::temp_dir().join(format!("ui-diff-only-{}", std::process::id()));
+    let (web, desk) = (root.join("web"), root.join("desktop"));
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::create_dir_all(&desk).unwrap();
+    for dir in [&web, &desk] {
+        let mut s = scene(vec![
+            node("code.line[1]", [0.0; 4]),
+            node("stack/x", [0.0; 4]),
+        ]);
+        s.case = "k".into();
+        std::fs::write(dir.join("k.json"), serde_json::to_string(&s).unwrap()).unwrap();
+    }
+    let allow_path = root.join("allowed.json");
+    let entries = vec![
+        allow("*", "frame[0:main]/this/**", DiffKind::Missing),
+        allow("*", "stack/**", DiffKind::Paint),
+    ];
+    std::fs::write(&allow_path, serde_json::to_string(&entries).unwrap()).unwrap();
+    let opts = |only: &[&str]| Options {
+        web_dir: &web,
+        desktop_dir: &desk,
+        allowed: Some(&allow_path),
+        only: only.iter().map(|s| s.to_string()).collect(),
+    };
+    let (report, ok) = run(&opts(&["code."])).unwrap();
+    assert!(ok, "{report}");
+    // A pattern inside the prefix, or a prefix inside the pattern, is still checked.
+    let (report, ok) = run(&opts(&["stack"])).unwrap();
+    assert!(
+        !ok && report.contains("stale allowlist entry 1"),
+        "{report}"
+    );
+    // Without --only both are stale.
+    let (report, ok) = run(&opts(&[])).unwrap();
+    assert!(
+        !ok && report.contains("entry 0") && report.contains("entry 1"),
+        "{report}"
+    );
     std::fs::remove_dir_all(&root).unwrap();
 }
