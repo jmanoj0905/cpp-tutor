@@ -178,6 +178,9 @@ pub enum RecordError {
     Io(std::io::Error),
     /// The caller cancelled an active Docker recording.
     Cancelled,
+    /// A speculative run hit its (lowered) wall limit before anyone
+    /// adopted it. Nothing is cached for it.
+    SpeculativeTimeout,
     /// `record.sh` exited with an unexpected status.
     Recorder {
         status: Option<i32>,
@@ -195,6 +198,9 @@ impl fmt::Display for RecordError {
             ),
             RecordError::Io(e) => write!(f, "{e}"),
             RecordError::Cancelled => write!(f, "recording cancelled"),
+            RecordError::SpeculativeTimeout => {
+                write!(f, "speculative recording hit its time limit")
+            }
             RecordError::Recorder { status, stderr } => {
                 write!(f, "recorder failed (status {status:?}): {stderr}")
             }
@@ -235,6 +241,52 @@ const STATUS_FILE: &str = "status";
 /// time out a run that finishes on a retry. (A log-budget kill is a
 /// property of the program, so it stays cached as `ok`.)
 const WALL_TIMEOUT_STATUS: &str = "wall_timeout";
+
+/// A run's wall-clock limit that another thread can raise while it runs:
+/// a speculative run starts with a short limit, and adopting it lifts the
+/// limit to [`WALL_TIMEOUT`].
+#[derive(Debug, Clone)]
+pub struct WallLimit(std::sync::Arc<AtomicU64>);
+
+impl WallLimit {
+    pub fn new(limit: Duration) -> Self {
+        WallLimit(std::sync::Arc::new(AtomicU64::new(limit.as_millis() as u64)))
+    }
+    pub fn get(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::Acquire))
+    }
+    /// Raises the limit to the normal [`WALL_TIMEOUT`].
+    pub fn lift(&self) {
+        self.0
+            .fetch_max(WALL_TIMEOUT.as_millis() as u64, Ordering::AcqRel);
+    }
+    pub fn is_lifted(&self) -> bool {
+        self.get() >= WALL_TIMEOUT
+    }
+}
+
+impl Default for WallLimit {
+    fn default() -> Self {
+        WallLimit::new(WALL_TIMEOUT)
+    }
+}
+
+/// The cache key of `req` under the recorder image `image_id` with the
+/// default limits: the key a real run and a speculative run share.
+pub fn run_key_for(req: &RecordRequest, image_id: &str) -> String {
+    run_key(&req.src, req.lang, &req.stdin, image_id, &Limits::default())
+}
+
+/// Whether `dir` holds a finished run the cache will serve.
+fn servable(dir: &Path) -> bool {
+    fs::read_to_string(dir.join(STATUS_FILE)).is_ok_and(|s| s.trim() != WALL_TIMEOUT_STATUS)
+}
+
+/// Whether the run cache holds a finished, servable run for `key` (from
+/// [`run_key_for`]).
+pub fn is_cached(key: &str) -> bool {
+    runs_dir().is_ok_and(|runs| servable(&runs.join(key)))
+}
 
 pub fn runs_dir() -> Result<PathBuf, RecordError> {
     let home = std::env::var_os("HOME").ok_or(RecordError::NoHome)?;

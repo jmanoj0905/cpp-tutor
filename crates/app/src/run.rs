@@ -1,10 +1,12 @@
 //! Run transitions are independent of Docker and of the window event loop.
 use engine::{Session, SessionError};
-use runner::{CancelToken, EnvStatus, Phase, RecordError, RecordRequest, Recording, WarmContainer};
+use runner::{
+    CancelToken, EnvStatus, Phase, RecordError, RecordRequest, Recording, WallLimit, WarmContainer,
+};
 use std::{
     sync::{mpsc, Arc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 #[derive(Default, Clone)]
@@ -52,13 +54,145 @@ pub enum RunEvent {
     Progress(Phase),
     Recorded(Result<Recording, RecordError>),
     Indexed(Result<Arc<Session>, SessionError>),
+    /// The editor has been still for the record-ahead delay. `key` is
+    /// `req`'s run key; `cached` whether the run cache already holds it.
+    SpeculateDue {
+        req: RecordRequest,
+        key: String,
+        cached: bool,
+    },
+    /// The editor's contents changed.
+    Edited,
+    /// The speculative run `id` finished (`ok`: it produced a recording,
+    /// a compile error included).
+    SpecFinished {
+        id: u64,
+        ok: bool,
+    },
 }
+#[derive(Debug)]
 pub enum Effect {
     StartRecord(RecordRequest),
     Cancel,
     StartIndex(Recording),
     EnterTrace,
     EnterEdit,
+    /// Record `req` in the background as speculation `id`.
+    StartSpeculate(u64, RecordRequest),
+    CancelSpeculate(u64),
+    /// Make speculation `id` the user's run: lift its wall limit and show
+    /// its progress and result as a normal run's.
+    Adopt(u64),
+}
+
+/// The one background recording of the editor's contents, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Speculation {
+    pub key: String,
+    pub id: u64,
+    /// Finished (recorded, failed or adopted): never adopted again, and
+    /// its key never speculated again.
+    pub done: bool,
+}
+
+/// The wall limit of a speculative run (lifted if Visualize adopts it).
+pub const SPECULATIVE_WALL: Duration = Duration::from_secs(15);
+
+/// Whether the editor has been still for `delay` since `last_edit`.
+pub fn due(last_edit: Instant, now: Instant, delay: Duration) -> bool {
+    now.saturating_duration_since(last_edit) >= delay
+}
+
+/// Speculation only runs while editing: not during a run or playback.
+pub fn speculation_allowed(run: &RunState) -> bool {
+    matches!(
+        run,
+        RunState::Idle | RunState::CompileError { .. } | RunState::Failed(_) | RunState::Cancelled
+    )
+}
+
+/// The speculation half of a transition. `image` is the recorder image id,
+/// for keying a Visualize request; pure.
+pub fn reduce_spec(
+    spec: &Option<Speculation>,
+    run: &RunState,
+    event: &RunEvent,
+    image: &str,
+) -> (Option<Speculation>, Vec<Effect>) {
+    use Effect::*;
+    match event {
+        RunEvent::SpeculateDue { req, key, cached } => {
+            if !speculation_allowed(run) || *cached || spec.as_ref().is_some_and(|s| s.key == *key)
+            {
+                return (spec.clone(), vec![]);
+            }
+            let mut fx = vec![];
+            if let Some(s) = spec.as_ref().filter(|s| !s.done) {
+                fx.push(CancelSpeculate(s.id));
+            }
+            let id = spec.as_ref().map_or(1, |s| s.id + 1);
+            fx.push(StartSpeculate(id, req.clone()));
+            (
+                Some(Speculation {
+                    key: key.clone(),
+                    id,
+                    done: false,
+                }),
+                fx,
+            )
+        }
+        // A new edit makes an unfinished speculation stale.
+        RunEvent::Edited => match spec {
+            Some(s) if !s.done => (None, vec![CancelSpeculate(s.id)]),
+            _ => (spec.clone(), vec![]),
+        },
+        RunEvent::SpecFinished { id, .. } => match spec {
+            // A failed speculation is also done: Visualize records the key
+            // for real (and shows any failure there), and the same source
+            // isn't retried in the background.
+            Some(s) if s.id == *id => (
+                Some(Speculation {
+                    done: true,
+                    ..s.clone()
+                }),
+                vec![],
+            ),
+            _ => (spec.clone(), vec![]),
+        },
+        RunEvent::Visualize(req) => match spec {
+            Some(s) if !s.done && s.key == runner::run_key_for(req, image) => (
+                Some(Speculation {
+                    done: true,
+                    ..s.clone()
+                }),
+                vec![Adopt(s.id)],
+            ),
+            Some(s) if !s.done => (None, vec![CancelSpeculate(s.id)]),
+            _ => (spec.clone(), vec![]),
+        },
+        _ => (spec.clone(), vec![]),
+    }
+}
+
+/// [`reduce`] with speculation: a Visualize that adopts the speculative
+/// run goes straight to Recording; otherwise the speculation's effects
+/// (a cancel) come before the run's.
+pub fn reduce_with_spec(
+    spec: &Option<Speculation>,
+    run: &RunState,
+    event: RunEvent,
+    image: &str,
+) -> (RunState, Option<Speculation>, Vec<Effect>) {
+    let (spec, mut fx) = reduce_spec(spec, run, &event, image);
+    if fx.iter().any(|e| matches!(e, Effect::Adopt(_))) {
+        if run.busy() {
+            fx.insert(0, Effect::Cancel);
+        }
+        return (RunState::Recording, spec, fx);
+    }
+    let (run, more) = reduce(run, event);
+    fx.extend(more);
+    (run, spec, fx)
 }
 pub fn reduce(s: &RunState, event: RunEvent) -> (RunState, Vec<Effect>) {
     use Effect::*;
@@ -115,10 +249,16 @@ pub(crate) enum Job {
     Check,
     Record(u64, CancelToken, RecordRequest, bool),
     Index(u64, CancelToken, Recording, bool),
+    /// A speculative run, tagged with its speculation id.
+    Speculate(u64, CancelToken, RecordRequest, WallLimit),
 }
 pub(crate) enum Reply {
     Environment(EnvStatus),
+    /// The warm container's recorder image id (for run keys).
+    Image(String),
     Event(u64, RunEvent, Instant),
+    /// Progress and the result of speculation `id`.
+    Spec(u64, RunEvent, Instant),
 }
 /// Serializing the jobs also makes restart wait for cancellation cleanup.
 pub(crate) struct Worker {
@@ -144,6 +284,9 @@ impl Worker {
                         if status == EnvStatus::Ready && warm.is_none() {
                             warm = WarmContainer::start().ok()
                         }
+                        if let Some(w) = &warm {
+                            send(Reply::Image(w.image_id().to_string()))
+                        }
                         send(Reply::Environment(status));
                     }
                     Job::Record(id, cancel, req, cold) => {
@@ -154,7 +297,9 @@ impl Worker {
                             |p| send(Reply::Event(id, RunEvent::Progress(p), Instant::now()));
                         let result = (|| {
                             if warm.is_none() {
-                                warm = Some(WarmContainer::start()?)
+                                let w = WarmContainer::start()?;
+                                send(Reply::Image(w.image_id().to_string()));
+                                warm = Some(w)
                             }
                             let w = warm.as_ref().unwrap();
                             if cold {
@@ -168,6 +313,40 @@ impl Worker {
                         }
                         if !cancel.is_cancelled() {
                             send(Reply::Event(id, RunEvent::Recorded(result), Instant::now()))
+                        }
+                    }
+                    Job::Speculate(id, cancel, req, wall) => {
+                        if cancel.is_cancelled() {
+                            continue;
+                        }
+                        let progress =
+                            |p| send(Reply::Spec(id, RunEvent::Progress(p), Instant::now()));
+                        let result = (|| {
+                            if warm.is_none() {
+                                let w = WarmContainer::start()?;
+                                send(Reply::Image(w.image_id().to_string()));
+                                warm = Some(w)
+                            }
+                            let w = warm.as_ref().unwrap();
+                            match w.record_with_wall(&req, &cancel, &progress, &wall) {
+                                // Adopted just as its short limit fired:
+                                // record it for real.
+                                Err(RecordError::SpeculativeTimeout) if wall.is_lifted() => {
+                                    w.record(&req, &cancel, &progress)
+                                }
+                                r => r,
+                            }
+                        })();
+                        if matches!(
+                            result,
+                            Err(RecordError::Io(_)
+                                | RecordError::Recorder { .. }
+                                | RecordError::ImageMissing(_))
+                        ) {
+                            warm = None
+                        }
+                        if !cancel.is_cancelled() {
+                            send(Reply::Spec(id, RunEvent::Recorded(result), Instant::now()))
                         }
                     }
                     Job::Index(id, cancel, recording, uncached) => {

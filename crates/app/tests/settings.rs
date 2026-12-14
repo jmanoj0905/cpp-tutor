@@ -31,3 +31,38 @@ fn split_is_clamped_between_20_and_80_percent() {
     assert_eq!(split(3.), 0.8);
     assert_eq!(split(f32::NAN), 0.5);
 }
+
+#[test]
+fn record_ahead_defaults_on_and_round_trips() {
+    let s = Settings::default();
+    assert!(s.record_ahead);
+    // 400 ms, not 800: at 800 a 1 s pause leaves most of a 450-650 ms run
+    // still to go when Visualize comes (see the docker speed results).
+    assert_eq!(s.record_ahead_delay_ms, 400);
+    // Older settings files without the keys get the defaults.
+    let old: Settings = serde_json::from_str(r#"{"fontSize":"S"}"#).unwrap();
+    assert!(old.record_ahead);
+    assert_eq!(old.record_ahead_delay_ms, 400);
+    let off = Settings {
+        record_ahead: false,
+        record_ahead_delay_ms: 1200,
+        ..Settings::default()
+    };
+    let json = serde_json::to_string(&off).unwrap();
+    assert!(json.contains("\"recordAhead\":false"), "{json}");
+    assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), off);
+}
+
+#[test]
+fn record_ahead_off_never_speculates() {
+    let on = Settings::default();
+    assert_eq!(
+        on.speculation_delay(),
+        Some(std::time::Duration::from_millis(400))
+    );
+    let off = Settings {
+        record_ahead: false,
+        ..Settings::default()
+    };
+    assert_eq!(off.speculation_delay(), None);
+}

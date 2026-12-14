@@ -1,5 +1,5 @@
 use crate::{
-    parse_timings, recording_at, CancelToken, Limits, Phase, RecordError, RecordRequest, Recording, StageTimes, LOG_BUDGET,
+    parse_timings, recording_at, servable, CancelToken, Limits, Phase, RecordError, RecordRequest, Recording, StageTimes, WallLimit, LOG_BUDGET,
     WALL_TIMEOUT,
 };
 use std::{
@@ -188,7 +188,31 @@ impl WarmContainer {
         cancel: &CancelToken,
         progress: &dyn Fn(Phase),
     ) -> Result<Recording, RecordError> {
-        self.record_inner(req, cancel, progress, true)
+        self.record_inner(req, cancel, progress, true, &WallLimit::default())
+    }
+
+    /// A speculative run: cached under the normal key (default limits), but
+    /// killed at `wall`, which may be lifted while it runs. Hitting a
+    /// limit that is still below [`WALL_TIMEOUT`] returns
+    /// [`RecordError::SpeculativeTimeout`] and caches nothing.
+    pub fn record_with_wall(
+        &self,
+        req: &RecordRequest,
+        cancel: &CancelToken,
+        progress: &dyn Fn(Phase),
+        wall: &WallLimit,
+    ) -> Result<Recording, RecordError> {
+        self.record_inner(req, cancel, progress, true, wall)
+    }
+
+    /// The recorder image this container runs (part of every run key).
+    pub fn image_id(&self) -> &str {
+        &self.image_id
+    }
+
+    /// Whether the cache holds a finished, servable run for `key`.
+    pub fn has_cached(&self, key: &str) -> bool {
+        servable(&self.runs.join(key))
     }
 
     /// Records into a fresh run directory, bypassing any result cache.
@@ -198,7 +222,7 @@ impl WarmContainer {
         cancel: &CancelToken,
         progress: &dyn Fn(Phase),
     ) -> Result<Recording, RecordError> {
-        self.record_inner(req, cancel, progress, false)
+        self.record_inner(req, cancel, progress, false, &WallLimit::default())
     }
 
     fn record_inner(
@@ -207,6 +231,7 @@ impl WarmContainer {
         cancel: &CancelToken,
         progress: &dyn Fn(Phase),
         use_cache: bool,
+        wall: &WallLimit,
     ) -> Result<Recording, RecordError> {
         let asked = Instant::now();
         let mut slot = self.run_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -255,7 +280,7 @@ impl WarmContainer {
             let exec_start = asked.elapsed();
             let sent = writeln!(agent.stdin, "{}", req.lang.arg()).and_then(|_| agent.stdin.flush());
             let run = match sent {
-                Ok(()) => self.watch(agent, cancel, progress, &target),
+                Ok(()) => self.watch(agent, cancel, progress, &target, wall),
                 Err(_) => Watched::Ended(JobEnd::AgentLost),
             };
             match run {
@@ -275,7 +300,7 @@ impl WarmContainer {
                     }));
                 }
                 w => {
-                    if matches!(w, Watched::WallTimeout | Watched::Cancelled) {
+                    if matches!(w, Watched::WallTimeout(_) | Watched::Cancelled) {
                         // Give the agent a moment to report the killed job;
                         // one that doesn't is restarted on the next run.
                         if !matches!(settle(agent), Some(JobEnd::Done(_))) {
@@ -291,7 +316,12 @@ impl WarmContainer {
             Watched::Ended(JobEnd::Done(code)) => (Some(code), false, false),
             Watched::Ended(JobEnd::AgentLost) => unreachable!("handled above"),
             Watched::LogBudget(code) => (code, false, true),
-            Watched::WallTimeout => (None, true, false),
+            Watched::WallTimeout(true) => {
+                self.clear_scratch()?;
+                let _ = fs::remove_dir_all(&target);
+                return Err(RecordError::SpeculativeTimeout);
+            }
+            Watched::WallTimeout(false) => (None, true, false),
             Watched::Cancelled => (None, false, false),
         };
         // The guest can leave a large log or stdout file behind. Never
@@ -375,8 +405,9 @@ impl WarmContainer {
         cancel: &CancelToken,
         progress: &dyn Fn(Phase),
         target: &std::path::Path,
+        wall: &WallLimit,
     ) -> Watched {
-        let deadline = Instant::now() + WALL_TIMEOUT;
+        let started = Instant::now();
         let mut recording = false;
         let mut log_budget = false;
         loop {
@@ -402,10 +433,11 @@ impl WarmContainer {
                 Some(end) => return Watched::Ended(end),
                 None => {}
             }
-            if Instant::now() >= deadline {
+            let limit = wall.get();
+            if started.elapsed() >= limit {
                 kill_guest_processes(&self.name, Some(&agent.pid));
                 let _ = fs::write(target.join("watchdog"), "wall timeout\n");
-                return Watched::WallTimeout;
+                return Watched::WallTimeout(limit < WALL_TIMEOUT);
             }
         }
     }
@@ -438,8 +470,9 @@ enum Watched {
     Ended(JobEnd),
     /// The log-budget watchdog killed it; the agent's status if it reported.
     LogBudget(Option<i32>),
-    /// The wall-clock watchdog killed it.
-    WallTimeout,
+    /// The wall-clock watchdog killed it; `true` when the limit was a
+    /// speculative one below [`WALL_TIMEOUT`].
+    WallTimeout(bool),
     Cancelled,
 }
 

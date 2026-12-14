@@ -70,6 +70,12 @@ pub struct Automation {
     pub failed: Arc<AtomicBool>,
     submitted: bool,
     target: Option<Instant>,
+    /// `--bench --record-ahead`: type each fixture, idle 1 s, then Visualize.
+    ahead: bool,
+    /// When the current fixture was typed (record-ahead bench).
+    typed: Option<Instant>,
+    /// `--record-ahead-delay <ms>`: the bench's record-ahead delay.
+    delay: Option<u32>,
 }
 fn fixture(name: &str) -> PathBuf {
     if Path::new(name).is_file() {
@@ -136,6 +142,9 @@ impl Automation {
             failed: Default::default(),
             submitted: false,
             target: None,
+            ahead: has("--record-ahead"),
+            typed: None,
+            delay: arg("--record-ahead-delay").map(|n| n.parse().expect("delay in ms")),
         }
     }
     pub fn window_size(&self) -> [f32; 2] {
@@ -200,6 +209,37 @@ impl Automation {
                 _ => unreachable!(),
             };
             let path = fixture(name);
+            if self.ahead && matches!(self.mode, Mode::Bench(_)) {
+                match self.typed {
+                    None => {
+                        let src = match std::fs::read_to_string(&path) {
+                            Ok(src) => src,
+                            Err(e) => return self.fail(ctx, &format!("{} {e}", path.display())),
+                        };
+                        // A unique comment makes every run a cache miss.
+                        let nonce = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos();
+                        s.source = format!("{src}\n// record-ahead bench {nonce}\n");
+                        s.lang = Lang::from_path(&path);
+                        s.cold = false;
+                        if let Some(ms) = self.delay {
+                            s.settings.record_ahead_delay_ms = ms;
+                        }
+                        s.edited();
+                        self.typed = Some(Instant::now());
+                        return false;
+                    }
+                    Some(t) if t.elapsed() < Duration::from_secs(1) => return false,
+                    Some(_) => {
+                        self.typed = None;
+                        s.act(Action::Visualize);
+                        self.submitted = true;
+                        return false;
+                    }
+                }
+            }
             s.source = match std::fs::read_to_string(&path) {
                 Ok(src) => src,
                 Err(e) => return self.fail(ctx, &format!("{} {e}", path.display())),

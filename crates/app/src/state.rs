@@ -6,7 +6,7 @@ use crate::{
     settings::{FontSize, LineNumbers, Settings},
 };
 use eframe::egui::Context;
-use runner::{CancelToken, EnvStatus, Lang, RecordRequest};
+use runner::{CancelToken, EnvStatus, Lang, RecordRequest, WallLimit};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -127,6 +127,16 @@ pub struct AppState {
     pub started: Option<Instant>,
     pub rendered: bool,
     pub automated: bool,
+    /// When the editor last changed; cleared once record-ahead fires.
+    pub last_edit: Option<Instant>,
+    /// The background recording of the editor's contents (see `run`).
+    pub spec: Option<Speculation>,
+    /// The in-flight speculative job: its id, cancel token and wall limit.
+    spec_job: Option<(u64, CancelToken, WallLimit)>,
+    /// An adopted speculation's id and the run generation it became.
+    adopted: Option<(u64, u64)>,
+    /// The warm container's recorder image id, once known.
+    image: Option<String>,
     generation: Generation,
     token: CancelToken,
     worker: Worker,
@@ -176,6 +186,11 @@ impl AppState {
             started: None,
             rendered: false,
             automated,
+            last_edit: None,
+            spec: None,
+            spec_job: None,
+            adopted: None,
+            image: None,
             generation: Generation::default(),
             token: CancelToken::new(),
         }
@@ -203,14 +218,29 @@ impl AppState {
         while let Ok(reply) = self.worker.rx.try_recv() {
             match reply {
                 Reply::Environment(status) => self.env = Some(status),
+                Reply::Image(id) => self.image = Some(id),
+                Reply::Spec(id, event, t) => match self.adopted {
+                    // An adopted speculation reports as the user's run.
+                    Some((spec, generation)) if spec == id => {
+                        if self.generation.accepts(generation) {
+                            self.run_event(event, t)
+                        }
+                    }
+                    // Otherwise only its end matters, and it shows nothing.
+                    _ => {
+                        if let RunEvent::Recorded(result) = event {
+                            if self.spec_job.as_ref().is_some_and(|j| j.0 == id) {
+                                self.spec_job = None
+                            }
+                            self.dispatch(RunEvent::SpecFinished {
+                                id,
+                                ok: result.is_ok(),
+                            })
+                        }
+                    }
+                },
                 Reply::Event(id, event, t) if self.generation.accepts(id) => {
-                    if matches!(event, RunEvent::Recorded(_)) {
-                        self.recorded = Some(t)
-                    }
-                    if matches!(event, RunEvent::Indexed(_)) {
-                        self.indexed = Some(t)
-                    }
-                    self.dispatch(event);
+                    self.run_event(event, t)
                 }
                 _ => {}
             }
@@ -227,9 +257,75 @@ impl AppState {
             ctx.request_repaint_after(Duration::from_millis(60))
         }
     }
+    fn run_event(&mut self, event: RunEvent, t: Instant) {
+        if matches!(event, RunEvent::Recorded(_)) {
+            self.recorded = Some(t)
+        }
+        if matches!(event, RunEvent::Indexed(_)) {
+            self.indexed = Some(t)
+        }
+        self.dispatch(event);
+    }
+    /// Notes an edit, for record-ahead's pause timer.
+    pub fn edited(&mut self) {
+        self.last_edit = Some(Instant::now());
+        self.dispatch(RunEvent::Edited);
+    }
+    /// Records the editor's contents in the background once it has been
+    /// still for the record-ahead delay. Called every frame; shows nothing.
+    pub fn speculate(&mut self, ctx: &Context) {
+        let (Some(delay), Some(last), Some(image)) = (
+            self.settings.speculation_delay(),
+            self.last_edit,
+            self.image.clone(),
+        ) else {
+            return;
+        };
+        if self.env != Some(EnvStatus::Ready)
+            || !speculation_allowed(&self.run)
+            || self.source.trim().is_empty()
+        {
+            return;
+        }
+        let now = Instant::now();
+        if !due(last, now, delay) {
+            ctx.request_repaint_after(delay - now.duration_since(last));
+            return;
+        }
+        self.last_edit = None;
+        let req = RecordRequest {
+            src: self.source.clone(),
+            lang: self.lang,
+            stdin: String::new(),
+        };
+        let key = runner::run_key_for(&req, &image);
+        let cached = runner::is_cached(&key);
+        self.dispatch(RunEvent::SpeculateDue { req, key, cached });
+    }
+    /// Turns record-ahead off: drops any speculation in flight.
+    fn stop_speculating(&mut self) {
+        if let Some((_, token, _)) = self.spec_job.take() {
+            token.cancel()
+        }
+        self.spec = None;
+        self.last_edit = None;
+    }
+    fn begin_run(&mut self) {
+        self.error = None;
+        self.recorded = None;
+        self.indexed = None;
+        self.focus = false;
+        self.frames = Frames::default();
+        let t = Instant::now();
+        self.started = Some(t);
+        self.elapsed.start(t);
+        self.last_edit = None;
+    }
     pub fn dispatch(&mut self, event: RunEvent) {
-        let (s, effects) = reduce(&self.run, event);
+        let image = self.image.clone().unwrap_or_default();
+        let (s, spec, effects) = reduce_with_spec(&self.spec, &self.run, event, &image);
         self.run = s;
+        self.spec = spec;
         for effect in effects {
             match effect {
                 Effect::Cancel => {
@@ -237,14 +333,8 @@ impl AppState {
                     self.generation.cancel()
                 }
                 Effect::StartRecord(req) => {
-                    self.error = None;
-                    self.recorded = None;
-                    self.indexed = None;
-                    self.focus = false;
-                    self.frames = Frames::default();
-                    let t = Instant::now();
-                    self.started = Some(t);
-                    self.elapsed.start(t);
+                    self.begin_run();
+                    self.adopted = None;
                     self.token = CancelToken::new();
                     let _ = self.worker.tx.send(Job::Record(
                         self.generation.begin(),
@@ -252,6 +342,25 @@ impl AppState {
                         req,
                         self.cold,
                     ));
+                }
+                Effect::StartSpeculate(id, req) => {
+                    let token = CancelToken::new();
+                    let wall = WallLimit::new(SPECULATIVE_WALL);
+                    self.spec_job = Some((id, token.clone(), wall.clone()));
+                    let _ = self.worker.tx.send(Job::Speculate(id, token, req, wall));
+                }
+                Effect::CancelSpeculate(id) => {
+                    if let Some((_, token, _)) = self.spec_job.take_if(|j| j.0 == id) {
+                        token.cancel()
+                    }
+                }
+                Effect::Adopt(id) => {
+                    self.begin_run();
+                    if let Some((_, token, wall)) = self.spec_job.take_if(|j| j.0 == id) {
+                        wall.lift();
+                        self.token = token;
+                    }
+                    self.adopted = Some((id, self.generation.begin()));
                 }
                 Effect::StartIndex(r) => {
                     let _ = self.worker.tx.send(Job::Index(
@@ -344,6 +453,12 @@ impl AppState {
             "show-heap" => self.panels.view = View::Heap,
             "show-dp" => self.panels.view = View::Dp,
             "call-log" => self.panels.view = View::Log,
+            "record-ahead" => {
+                self.settings.record_ahead = !self.settings.record_ahead;
+                if !self.settings.record_ahead {
+                    self.stop_speculating()
+                }
+            }
             "help" => self.act(Action::ToggleHelp),
             "visualize" => self.act(Action::Visualize),
             "stop" => self.act(Action::Stop),
@@ -360,6 +475,7 @@ impl AppState {
 }
 impl Drop for AppState {
     fn drop(&mut self) {
-        self.token.cancel()
+        self.token.cancel();
+        self.stop_speculating()
     }
 }

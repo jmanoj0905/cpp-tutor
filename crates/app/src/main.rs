@@ -15,6 +15,7 @@ impl eframe::App for Tutor {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         let t = Instant::now();
         self.state.poll(ctx);
+        self.state.speculate(ctx);
         if self.automation.before(ctx, &mut self.state) {
             return;
         }

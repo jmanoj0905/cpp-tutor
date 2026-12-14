@@ -153,7 +153,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     state.focus = false;
                 }
                 if response.changed() {
-                    state.run = RunState::Idle
+                    state.run = RunState::Idle;
+                    state.edited()
                 }
             } else {
                 ui.allocate_space(vec2(width, height));

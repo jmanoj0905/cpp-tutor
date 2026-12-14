@@ -1,4 +1,4 @@
-use runner::{CancelToken, Lang, RecordError, RecordRequest, WarmContainer};
+use runner::{CancelToken, Lang, RecordError, RecordRequest, WallLimit, WarmContainer};
 
 // These tests share a Docker daemon. Measure the cancellation deadline
 // without concurrently starting and destroying two benchmark containers.
@@ -251,4 +251,187 @@ fn agent_death_restarts_container() {
         .expect("job after agent death");
     assert_eq!(program_stdout(&next), "9\n");
     next.remove_dir().unwrap();
+}
+
+/// A program that runs until killed. (`tests/equivalence/spin.cpp`'s
+/// busy loop is no good here: the recorder's step cap ends it in ~0.2 s.)
+fn spin() -> RecordRequest {
+    RecordRequest {
+        src: "#include <unistd.h>\nint main() { while (true) sleep(1); }\n".into(),
+        lang: Lang::Cpp,
+        stdin: String::new(),
+    }
+}
+
+/// A request no earlier run can have cached.
+fn fresh(n: i32) -> RecordRequest {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mut r = printing(n);
+    r.src.push_str(&format!("\n// {nonce}\n"));
+    r
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn speculative_wall_timeout_not_served_from_cache() {
+    let _guard = DOCKER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let warm = WarmContainer::start().expect("warm container");
+    let mut req = spin();
+    req.src.push_str(&format!("\n// {:?}\n", std::time::Instant::now()));
+    let key = runner::run_key_for(&req, warm.image_id());
+    let t = std::time::Instant::now();
+    let result = warm.record_with_wall(
+        &req,
+        &CancelToken::new(),
+        &|_| {},
+        &WallLimit::new(std::time::Duration::from_secs(2)),
+    );
+    assert!(
+        matches!(result, Err(RecordError::SpeculativeTimeout)),
+        "{result:?}"
+    );
+    assert!(t.elapsed() < std::time::Duration::from_secs(10));
+    assert!(!warm.has_cached(&key));
+    assert!(!runner::is_cached(&key));
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn speculative_run_is_cached_under_the_normal_key() {
+    let _guard = DOCKER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let warm = WarmContainer::start().expect("warm container");
+    let req = fresh(5);
+    let key = runner::run_key_for(&req, warm.image_id());
+    assert!(!warm.has_cached(&key));
+    warm.record_with_wall(
+        &req,
+        &CancelToken::new(),
+        &|_| {},
+        &WallLimit::new(std::time::Duration::from_secs(15)),
+    )
+    .expect("speculative record");
+    assert!(warm.has_cached(&key));
+    // A real run of the same request is a cache hit: no stage timeline.
+    let hit = warm
+        .record(&req, &CancelToken::new(), &|_| {})
+        .expect("real record");
+    assert!(hit.stages.is_none());
+    assert_eq!(program_stdout(&hit), "5\n");
+    hit.remove_dir().unwrap();
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn lifted_wall_lets_an_adopted_run_continue() {
+    let _guard = DOCKER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let warm = WarmContainer::start().expect("warm container");
+    let req = RecordRequest {
+        src: format!(
+            "#include <unistd.h>\nint main() {{ sleep(3); }}\n// {:?}\n",
+            std::time::Instant::now()
+        ),
+        lang: Lang::Cpp,
+        stdin: String::new(),
+    };
+    let wall = WallLimit::new(std::time::Duration::from_secs(1));
+    let lifter = wall.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        lifter.lift();
+    });
+    let rec = warm
+        .record_with_wall(&req, &CancelToken::new(), &|_| {}, &wall)
+        .expect("adopted run finishes");
+    rec.remove_dir().unwrap();
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn visualize_during_spin_speculation_starts_promptly() {
+    let _guard = DOCKER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let warm = std::sync::Arc::new(WarmContainer::start().expect("warm container"));
+    let cancel = CancelToken::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spec = {
+        let (warm, cancel) = (warm.clone(), cancel.clone());
+        std::thread::spawn(move || {
+            warm.record_with_wall(
+                &spin(),
+                &cancel,
+                &|p| {
+                    if p == runner::Phase::Recording {
+                        let _ = tx.send(());
+                    }
+                },
+                &WallLimit::new(std::time::Duration::from_secs(15)),
+            )
+        })
+    };
+    rx.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Visualize: cancel the speculation and start the real run at once.
+    cancel.cancel();
+    let real = warm
+        .record_uncached(&printing(3), &CancelToken::new(), &|_| {})
+        .expect("real run");
+    let stages = real.stages.expect("stages");
+    assert!(
+        stages.exec_start < std::time::Duration::from_millis(200),
+        "real run's exec started {:?} after Visualize",
+        stages.exec_start
+    );
+    assert!(matches!(spec.join().unwrap(), Err(RecordError::Cancelled)));
+    real.remove_dir().unwrap();
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn speculative_runs_respect_cache_cap() {
+    let _guard = DOCKER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let warm = WarmContainer::start().expect("warm container");
+    let wall = WallLimit::new(std::time::Duration::from_secs(15));
+    let mut dirs = Vec::new();
+    for n in [1, 2] {
+        let req = fresh(n);
+        let rec = warm
+            .record_with_wall(&req, &CancelToken::new(), &|_| {}, &wall)
+            .expect("speculative record");
+        // Speculative runs are ordinary keyed run dirs in the shared cache.
+        let key = runner::run_key_for(&req, warm.image_id());
+        assert_eq!(rec.dir, runner::runs_dir().unwrap().join(&key));
+        dirs.push(rec.dir);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    // Evict in a copy of the cache, not the user's real one.
+    let root = std::env::temp_dir().join(format!("spec-cap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut sizes = Vec::new();
+    for d in &dirs {
+        let to = root.join(d.file_name().unwrap());
+        std::fs::create_dir_all(&to).unwrap();
+        let mut size = 0;
+        for e in std::fs::read_dir(d).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_file() {
+                size += std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+        sizes.push(size);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    runner::enforce_cap(&root, sizes[1] + 1).unwrap();
+    assert!(!root.join(dirs[0].file_name().unwrap()).exists(), "oldest kept");
+    assert!(root.join(dirs[1].file_name().unwrap()).exists(), "newest evicted");
+    let _ = std::fs::remove_dir_all(&root);
+    for d in dirs {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

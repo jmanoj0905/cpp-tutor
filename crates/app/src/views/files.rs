@@ -28,6 +28,7 @@ pub fn choose(s: &mut AppState, save: bool) {
             s.player.clear();
             s.lang = Lang::from_path(&path);
             s.run = RunState::Idle;
+            s.edited();
         }
         s.path = Some(path);
         s.focus = true;

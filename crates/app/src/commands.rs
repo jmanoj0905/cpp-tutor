@@ -94,6 +94,13 @@ pub fn commands(trace: bool, s: &Settings, query: &str) -> Vec<Command> {
         mark(s.line_numbers == LineNumbers::Absolute),
         "Settings",
     );
+    add(
+        "record-ahead",
+        "Record ahead while typing",
+        "speculate cache",
+        mark(s.record_ahead),
+        "Settings",
+    );
     add("help", "Toggle keyboard help", "shortcuts", "?", "Help");
     let q = query.trim();
     if q.is_empty() {

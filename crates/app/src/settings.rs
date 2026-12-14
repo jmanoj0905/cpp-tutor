@@ -39,6 +39,11 @@ pub struct Settings {
     pub split: f32,
     pub recorder: RecorderKind,
     pub recent: Vec<String>,
+    /// Record the editor's contents in the background after a pause in
+    /// typing, so Visualize usually finds the run already cached.
+    pub record_ahead: bool,
+    /// The pause, in ms, after the last edit before recording ahead.
+    pub record_ahead_delay_ms: u32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -48,6 +53,8 @@ impl Default for Settings {
             split: 0.5,
             recorder: RecorderKind::Docker,
             recent: vec![],
+            record_ahead: true,
+            record_ahead_delay_ms: 400,
         }
     }
 }
@@ -81,6 +88,11 @@ impl Settings {
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         fs::rename(tmp, path)
+    }
+    /// How long after the last edit to record ahead; `None` when off.
+    pub fn speculation_delay(&self) -> Option<std::time::Duration> {
+        self.record_ahead
+            .then(|| std::time::Duration::from_millis(self.record_ahead_delay_ms.into()))
     }
     pub fn remember(&mut self, id: &str) {
         self.recent.retain(|x| x != id);
