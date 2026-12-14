@@ -1,5 +1,11 @@
 use super::editor_pane::{line_height, Editor};
-use crate::{run::RunState, settings::LineNumbers, state::AppState, theme::Theme as T};
+use crate::{
+    run::RunState,
+    scene::{FontSpec, Line, NodeStyle},
+    settings::LineNumbers,
+    state::AppState,
+    theme::Theme as T,
+};
 use eframe::egui::*;
 pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
     let size = state.settings.font_size.px() + 2.;
@@ -26,6 +32,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         super::memory_pane::reveal_active_on_next_paint(ui.ctx())
     }
     let area = ui.available_size();
+    state.scene.node(
+        || "code".into(),
+        ui.max_rect(),
+        NodeStyle::new().fill(T::WHITE),
+    );
     ScrollArea::both()
         .id_salt(("code", trace))
         .auto_shrink([false, false])
@@ -36,6 +47,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             let x = o.x + gutter - 8.;
             let clip = ui.clip_rect();
             crate::theme::dots(ui.painter(), pos2(x, clip.top()), pos2(x, clip.bottom()));
+            let outer = state.scene.clip(clip);
+            state.scene.node(
+                || "code.gutters".into(),
+                Rect::from_min_max(pos2(clip.left(), clip.top()), pos2(x, clip.bottom())),
+                NodeStyle::new().sides(Line::NONE, Line::dotted(T::INK), Line::NONE, Line::NONE),
+            );
             let g = editor.galley(ui, lang, &state.source, size);
             let width = (g.size().x + gutter + 18.).max(area.x);
             let height = (g.size().y + 20.).max(area.y);
@@ -48,10 +65,24 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 .index
                 .checked_sub(1)
                 .and_then(|i| state.run.session().map(|s| s.row(i).line));
+            let current = if error { T::ERROR } else { T::LINE };
+            if state.scene.recording() {
+                // The source text row right of the gutter, as the galley
+                // (or the editor, with the same margins) draws it.
+                for (n, text) in state.source.split('\n').enumerate() {
+                    let i = n as i32 + 1;
+                    let r = row(i);
+                    let r = Rect::from_min_max(pos2(r.left() + gutter, r.top()), r.max);
+                    let mut style = NodeStyle::new().fill_if(line == Some(i), current);
+                    if !text.trim().is_empty() {
+                        style = style.text(text, FontSpec::mono(size), T::INK);
+                    }
+                    state.scene.node(|| format!("code.line[{i}]"), r, style);
+                }
+            }
             if let Some(l) = line.filter(|&l| l > 0) {
                 let r = row(l);
-                ui.painter()
-                    .rect_filled(r, 0., if error { T::ERROR } else { T::LINE });
+                ui.painter().rect_filled(r, 0., current);
                 if follow {
                     ui.scroll_to_rect(
                         Rect::from_min_size(r.left_top() + vec2(gutter, 0.), vec2(1., dy)),
@@ -75,6 +106,18 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     let marker = pos2(o.x + 23., r.center().y);
                     if Some(i) == line || Some(i) == previous {
                         let color = if Some(i) == line { T::RED } else { T::GREEN };
+                        state.scene.node(
+                            || {
+                                if Some(i) == line {
+                                    "code.marker.next"
+                                } else {
+                                    "code.marker.prev"
+                                }
+                                .into()
+                            },
+                            Rect::from_min_max(marker + vec2(-3., -5.), marker + vec2(4., 5.)),
+                            NodeStyle::new().fill(color),
+                        );
                         ui.painter().add(Shape::convex_polygon(
                             vec![
                                 marker + vec2(-3., -5.),
@@ -87,7 +130,20 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     }
                     if bp || hit.hovered() {
                         let c = pos2(o.x + 12., r.center().y);
-                        if bp && state.player.visited(i) {
+                        let filled = bp && state.player.visited(i);
+                        if bp {
+                            let style = if filled {
+                                NodeStyle::new().fill(T::RED)
+                            } else {
+                                NodeStyle::new().border(Line::solid(1., T::RED))
+                            };
+                            state.scene.node(
+                                || format!("code.breakpoint[{i}]"),
+                                Rect::from_center_size(c, Vec2::splat(8.)),
+                                style,
+                            );
+                        }
+                        if filled {
                             ui.painter().circle_filled(c, 4., T::RED);
                         } else {
                             ui.painter().circle_stroke(
@@ -118,13 +174,21 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 } else {
                     T::QUIET
                 };
-                ui.painter().text(
+                let at = ui.painter().text(
                     pos2(o.x + gutter - 13., r.center().y),
                     Align2::RIGHT_CENTER,
                     label.to_string(),
                     FontId::monospace(size - 1.),
                     color,
                 );
+                if state.scene.recording() {
+                    let label = label.to_string();
+                    state.scene.node(
+                        || format!("code.gutter[{i}]"),
+                        at,
+                        NodeStyle::new().text(&label, FontSpec::mono(size - 1.), color),
+                    );
+                }
             }
             if let Some(n) = selected {
                 state.player.toggle_breakpoint(n)
@@ -160,5 +224,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 ui.allocate_space(vec2(width, height));
                 ui.painter().galley(o + vec2(gutter, 8.), g, T::INK);
             }
+            state.scene.clip(outer);
         });
 }

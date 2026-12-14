@@ -1,7 +1,8 @@
 use crate::{
     keymap::Action,
+    scene::{self, FontSpec, Line, NodeStyle},
     state::AppState,
-    theme::{button, dots, Theme as T},
+    theme::{dots, Theme as T},
 };
 use eframe::egui::*;
 pub fn height(s: &AppState) -> f32 {
@@ -16,6 +17,11 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     let p = ui.painter().clone();
     let n = s.player.len;
     dots(&p, r.left_top(), r.right_top());
+    s.scene.node(
+        || "vcr".into(),
+        r,
+        NodeStyle::new().sides(Line::dotted(T::INK), Line::NONE, Line::NONE, Line::NONE),
+    );
     let track = Rect::from_min_max(r.min + vec2(14., 7.), pos2(r.right() - 14., r.top() + 26.));
     let drag = ui
         .interact(track, Id::new("scrub"), Sense::click_and_drag())
@@ -27,9 +33,20 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         )
     }
     dots(&p, track.left_center(), track.right_center());
+    // The track; its dotted line runs through the middle.
+    s.scene
+        .node(|| "vcr.slider".into(), track, NodeStyle::new());
     if (2..=60).contains(&n) {
         for i in 0..n {
             let x = track.left() + track.width() * i as f32 / (n - 1) as f32;
+            s.scene.node(
+                || format!("vcr.mark[{i}]"),
+                Rect::from_min_max(
+                    pos2(x - 0.5, track.center().y - 2.),
+                    pos2(x + 0.5, track.center().y + 2.),
+                ),
+                NodeStyle::new().fill(T::QUIET),
+            );
             p.vline(
                 x,
                 track.center().y - 2. ..=track.center().y + 2.,
@@ -52,21 +69,44 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             )
         };
         let notice = Rect::from_min_max(clear.right_top() + vec2(7., 0.), r.max);
-        crate::theme::text(
+        let color = if dead.is_empty() { T::SOFT } else { T::RED };
+        let at = crate::theme::text(
             &ui.painter_at(notice),
             notice.left_center(),
             &message,
             11.,
-            if dead.is_empty() { T::SOFT } else { T::RED },
+            color,
         );
+        let viewport = s.scene.clip(notice);
+        s.scene.node(
+            || "vcr.notice".into(),
+            at,
+            NodeStyle::new().text(&message, FontSpec::mono(11.), color),
+        );
+        s.scene.clip(viewport);
         ui.interact(notice, Id::new("breakpoint-status"), Sense::hover())
             .on_hover_text(message);
-        if button(ui, clear, "Clear") {
+        if scene::button(
+            ui,
+            &mut s.scene,
+            || "vcr.clear".into(),
+            clear,
+            "Clear",
+            None,
+        ) {
             s.player.clear();
         }
     }
     for &i in s.player.hits() {
         let x = track.left() + track.width() * i as f32 / (n - 1).max(1) as f32;
+        s.scene.node(
+            || format!("vcr.tick[{i}]"),
+            Rect::from_min_max(
+                pos2(x - 0.5, track.center().y - 4.),
+                pos2(x + 0.5, track.center().y + 4.),
+            ),
+            NodeStyle::new().fill(T::RED),
+        );
         p.vline(
             x,
             track.center().y - 4. ..=track.center().y + 4.,
@@ -74,27 +114,29 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         );
     }
     let x = track.left() + track.width() * s.player.index as f32 / (n - 1).max(1) as f32;
-    p.rect_filled(
-        Rect::from_center_size(pos2(x, track.center().y), Vec2::splat(11.)),
-        0.,
-        T::INK,
-    );
+    let thumb = Rect::from_center_size(pos2(x, track.center().y), Vec2::splat(11.));
+    p.rect_filled(thumb, 0., T::INK);
+    s.scene
+        .node(|| "vcr.thumb".into(), thumb, NodeStyle::new().fill(T::INK));
     let compact = r.width() < 345.;
     let w = ((r.width() - 24.) / 4.).min(79.);
     let x = r.center().x - 2. * w - 6.;
-    for (i, (label, short, action)) in [
-        ("<< First", "<<", Action::First),
-        ("< Prev", "<", Action::Prev),
-        ("Next >", ">", Action::Next),
-        ("Last >>", ">>", Action::Last),
+    for (i, (label, short, action, id)) in [
+        ("<< First", "<<", Action::First, "vcr.first"),
+        ("< Prev", "<", Action::Prev, "vcr.prev"),
+        ("Next >", ">", Action::Next, "vcr.next"),
+        ("Last >>", ">>", Action::Last, "vcr.last"),
     ]
     .into_iter()
     .enumerate()
     {
-        if button(
+        if scene::button(
             ui,
+            &mut s.scene,
+            || id.into(),
             Rect::from_min_size(pos2(x + i as f32 * (w + 4.), r.top() + 32.), vec2(w, 29.)),
             if compact { short } else { label },
+            None,
         ) {
             s.act(action)
         }
@@ -108,11 +150,17 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             s.elapsed.at(std::time::Instant::now()).as_secs_f32()
         )
     };
-    p.text(
+    let at = p.text(
         pos2(r.center().x, r.top() + 77.),
         Align2::CENTER_CENTER,
-        label,
+        &label,
         FontId::monospace(12.),
         T::SOFT,
+    );
+    // One text: the step counter and the elapsed time.
+    s.scene.node(
+        || "vcr.counter".into(),
+        at,
+        NodeStyle::new().text(&label, FontSpec::mono(12.), T::SOFT),
     );
 }

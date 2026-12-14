@@ -195,6 +195,18 @@ impl Session {
         &self.rows[i]
     }
 
+    /// The row of the `occurrence`-th (1-based) visible point with this line
+    /// and event, in trace order.
+    pub fn find_point(&self, line: i32, event: Event, occurrence: usize) -> Option<usize> {
+        let n = occurrence.checked_sub(1)?;
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.line == line && r.event == event)
+            .nth(n)
+            .map(|(i, _)| i)
+    }
+
     /// DWARF formal parameters for a visible frame, in declaration order.
     /// Uses the frame's source raw step so a call row observes the callee's
     /// entry location after `fix_call_frames`.

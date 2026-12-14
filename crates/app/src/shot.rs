@@ -5,6 +5,7 @@ use cpp_tutor_app::{keymap::Action, run::RunState, state::AppState};
 use eframe::{egui::*, egui_wgpu};
 use runner::{EnvStatus, Lang};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -33,6 +34,12 @@ enum Mode {
         out: PathBuf,
     },
     Bench(usize),
+    /// `--dump-scene <case-id> --out <dir> [--scale 1|2]`.
+    Dump {
+        case: String,
+        out: PathBuf,
+        scale: f32,
+    },
 }
 type Samples = Arc<Mutex<Vec<(f64, Instant, f64)>>>;
 struct End(Instant, Samples, std::sync::atomic::AtomicU64);
@@ -76,6 +83,10 @@ pub struct Automation {
     typed: Option<Instant>,
     /// `--record-ahead-delay <ms>`: the bench's record-ahead delay.
     delay: Option<u32>,
+    /// The case and progress of a `--dump-scene` run.
+    dump: Option<Dump>,
+    /// Input events to inject, one entry per frame (`raw_input_hook`).
+    inject: VecDeque<Vec<Event>>,
 }
 fn fixture(name: &str) -> PathBuf {
     if Path::new(name).is_file() {
@@ -110,6 +121,16 @@ impl Automation {
             Mode::Grid(Grid::default())
         } else if has("--bench") {
             Mode::Bench(0)
+        } else if let Some(case) = arg("--dump-scene") {
+            Mode::Dump {
+                case,
+                out: arg("--out").expect("--out <dir>").into(),
+                scale: match arg("--scale").as_deref().unwrap_or("2") {
+                    "1" => 1.,
+                    "2" => 2.,
+                    s => panic!("--scale must be 1 or 2, not {s}"),
+                },
+            }
         } else if has("--shot") {
             Mode::Shot {
                 view: {
@@ -134,7 +155,13 @@ impl Automation {
         } else {
             Mode::Normal
         };
+        let dump = match &mode {
+            Mode::Dump { case, .. } => Some(Dump::new(load_case(case))),
+            _ => None,
+        };
         Self {
+            dump,
+            inject: VecDeque::new(),
             mode,
             start,
             settle: 0,
@@ -148,6 +175,9 @@ impl Automation {
         }
     }
     pub fn window_size(&self) -> [f32; 2] {
+        if let Some(d) = &self.dump {
+            return d.case.window;
+        }
         if matches!(self.mode, Mode::Shot { .. } | Mode::Grid(_))
             || std::env::args().any(|a| a == "--large-window")
         {
@@ -202,9 +232,20 @@ impl Automation {
             None => return false,
             Some(st) => return self.fail(ctx, st.message()),
         }
+        if let Mode::Dump { scale, .. } = self.mode {
+            let d = self.dump.as_mut().unwrap();
+            if !d.sized(ctx, scale) {
+                return false;
+            }
+            if !self.submitted {
+                s.scene = cpp_tutor_app::scene::SceneRecorder::on();
+                s.settings.font_size = d.case.font;
+            }
+        }
         if !self.submitted {
             let name = match &self.mode {
                 Mode::Shot { file, .. } => file,
+                Mode::Dump { .. } => &self.dump.as_ref().unwrap().case.fixture,
                 Mode::Bench(i) => FIXTURES[*i],
                 _ => unreachable!(),
             };
@@ -300,6 +341,96 @@ impl Automation {
                     return true;
                 }
             }
+            Mode::Dump { case, out, scale } => {
+                let (case, out, scale) = (case.clone(), out.clone(), *scale);
+                let d = self.dump.as_mut().unwrap();
+                if !d.positioned {
+                    match d.case.at {
+                        Some(at) => {
+                            if !s.trace() {
+                                return self.fail(ctx, &format!("{case}: expected a trace"));
+                            }
+                            // Panels may still be filling; settle once ready.
+                            if !s.panels.ready {
+                                return false;
+                            }
+                            let session = s.run.session().unwrap();
+                            let Some(row) = session.find_point(at.line, at.event, at.occurrence)
+                            else {
+                                return self.fail(ctx, &format!("{case}: no point {at:?}"));
+                            };
+                            s.player.goto(row);
+                        }
+                        None if s.trace() => {
+                            return self.fail(ctx, &format!("{case}: expected no trace"))
+                        }
+                        None => {}
+                    }
+                    d.positioned = true;
+                    return false;
+                }
+                let shot = ctx.input(|i| {
+                    i.events.iter().find_map(|e| match e {
+                        Event::Screenshot { image, .. } => Some(image.clone()),
+                        _ => None,
+                    })
+                });
+                if let Some(img) = shot {
+                    let Some(nodes) = d.shot.take() else {
+                        return self.fail(ctx, "unexpected screenshot");
+                    };
+                    if nodes != d.last {
+                        return self.fail(
+                            ctx,
+                            &format!("{case}: the scene changed while the screenshot was taken"),
+                        );
+                    }
+                    let bytes = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    let rgba =
+                        image::RgbaImage::from_raw(img.width() as u32, img.height() as u32, bytes)
+                            .unwrap();
+                    let want = d.case.window.map(|v| (v * scale).round() as usize);
+                    if img.size != want {
+                        return self.fail(
+                            ctx,
+                            &format!("{case}: screenshot is {:?}, expected {want:?}", img.size),
+                        );
+                    }
+                    let scene = layout::scene::Scene {
+                        case: case.clone(),
+                        window: d.case.window,
+                        scale,
+                        nodes,
+                    };
+                    let png = out.join(format!("{case}.png"));
+                    let json = out.join(format!("{case}.json"));
+                    let written = std::fs::create_dir_all(&out)
+                        .map_err(|e| e.to_string())
+                        .and_then(|_| {
+                            image::DynamicImage::ImageRgba8(rgba)
+                                .to_rgb8()
+                                .save(&png)
+                                .map_err(|e| e.to_string())
+                        })
+                        .and_then(|_| {
+                            let text = serde_json::to_string_pretty(&scene).unwrap();
+                            std::fs::write(&json, text + "\n").map_err(|e| e.to_string())
+                        });
+                    if let Err(e) = written {
+                        return self.fail(ctx, &e);
+                    }
+                    eprintln!(
+                        "DUMP {} nodes={} step={:?} pixels={:?}",
+                        json.display(),
+                        scene.nodes.len(),
+                        s.trace().then_some(s.player.index + 1),
+                        img.size
+                    );
+                    self.mode = Mode::Finished;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return true;
+                }
+            }
             Mode::Bench(i) => {
                 if !s.trace() {
                     return self.fail(ctx, "expected a trace");
@@ -325,7 +456,9 @@ impl Automation {
                             (first-record).as_secs_f64()*1000.,sorted[p95],sorted.last().unwrap(),rss_mb(),prep[p95]);
                         eprintln!(
                             "STAGES {} indexed_ms={indexed:.2} first_paint_ms={:.2}",
-                            FIXTURES[*i], since(first));
+                            FIXTURES[*i],
+                            since(first)
+                        );
                         data.clear();
                         *i += 1;
                         s.act(Action::Stop);
@@ -344,7 +477,14 @@ impl Automation {
         }
         false
     }
-    pub fn after(&mut self, ctx: &Context, s: &AppState, t: Instant) {
+    pub fn after(&mut self, ctx: &Context, s: &mut AppState, t: Instant) {
+        if matches!(self.mode, Mode::Dump { .. }) {
+            let nodes = s.scene.take();
+            if let Err(e) = self.dump_frame(ctx, s, nodes) {
+                self.fail(ctx, &e);
+            }
+            return;
+        }
         if !s.rendered {
             return;
         }
@@ -371,5 +511,231 @@ impl Automation {
             ctx.content_rect(),
             End(since, self.samples.clone(), Default::default()),
         ));
+    }
+}
+
+/// One `cases.json` entry.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaseFile {
+    id: String,
+    fixture: String,
+    at: Option<AtFile>,
+    window: [f32; 2],
+    font_size: String,
+    #[serde(default)]
+    state: Vec<ActionFile>,
+}
+#[derive(serde::Deserialize)]
+struct AtFile {
+    line: i32,
+    event: String,
+    occurrence: usize,
+}
+#[derive(serde::Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct ActionFile {
+    key: Option<String>,
+    click: Option<String>,
+}
+#[derive(Debug, Clone, Copy)]
+struct At {
+    line: i32,
+    event: engine::steps::Event,
+    occurrence: usize,
+}
+struct Case {
+    fixture: String,
+    at: Option<At>,
+    window: [f32; 2],
+    font: cpp_tutor_app::settings::FontSize,
+    state: Vec<ActionFile>,
+}
+fn load_case(id: &str) -> Case {
+    let local = Path::new("tests/ui-parity/cases.json");
+    let path = if local.is_file() {
+        local.to_path_buf()
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ui-parity/cases.json")
+    };
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let cases: Vec<CaseFile> =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let c = cases
+        .into_iter()
+        .find(|c| c.id == id)
+        .unwrap_or_else(|| panic!("no case {id} in {}", path.display()));
+    use cpp_tutor_app::settings::FontSize;
+    use engine::steps::Event as E;
+    Case {
+        fixture: c.fixture,
+        at: c.at.map(|a| At {
+            line: a.line,
+            event: match a.event.as_str() {
+                "step_line" => E::StepLine,
+                "call" => E::Call,
+                "return" => E::Return,
+                "exception" => E::Exception,
+                e => panic!("{id}: unknown event {e}"),
+            },
+            occurrence: a.occurrence,
+        }),
+        window: c.window,
+        font: match c.font_size.as_str() {
+            "S" => FontSize::S,
+            "M" => FontSize::M,
+            "L" => FontSize::L,
+            f => panic!("{id}: unknown font size {f}"),
+        },
+        state: c.state,
+    }
+}
+/// Frames to let a dump settle (decodes, scroll-to-line) before the next
+/// action or the screenshot.
+const DUMP_SETTLE: u8 = 12;
+struct Dump {
+    case: Case,
+    resized: bool,
+    positioned: bool,
+    /// Frames rendered since the last action.
+    frames: u8,
+    /// The next `state` action.
+    action: usize,
+    /// The nodes of the frame the screenshot was requested in.
+    shot: Option<Vec<layout::scene::Node>>,
+    /// The nodes of the last rendered frame.
+    last: Vec<layout::scene::Node>,
+}
+impl Dump {
+    fn new(case: Case) -> Self {
+        Dump {
+            case,
+            resized: false,
+            positioned: false,
+            frames: 0,
+            action: 0,
+            shot: None,
+            last: vec![],
+        }
+    }
+    /// Brings the window to the case's size in points at `scale` pixels per
+    /// point. A scale other than the display's is a zoom factor, and the
+    /// window is resized so that its points stay the case's.
+    fn sized(&mut self, ctx: &Context, scale: f32) -> bool {
+        let native = ctx.native_pixels_per_point().unwrap_or(1.);
+        if (ctx.pixels_per_point() - scale).abs() > 1e-3 {
+            ctx.set_zoom_factor(scale / native);
+            ctx.request_repaint();
+            return false;
+        }
+        let want = Vec2::from(self.case.window);
+        if (ctx.content_rect().size() - want).length() > 0.01 {
+            if !self.resized {
+                ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(want));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(want));
+                self.resized = true;
+            }
+            ctx.request_repaint();
+            return false;
+        }
+        true
+    }
+}
+fn chord(spec: &str) -> Result<(Key, Modifiers), String> {
+    let mut m = Modifiers::NONE;
+    let parts: Vec<&str> = spec.split('+').collect();
+    let (key, mods) = parts.split_last().ok_or("empty key")?;
+    for p in mods {
+        match p.to_ascii_lowercase().as_str() {
+            "mod" | "meta" | "cmd" => {
+                m.mac_cmd = true;
+                m.command = true
+            }
+            "ctrl" | "control" => m.ctrl = true,
+            "shift" => m.shift = true,
+            "alt" | "option" => m.alt = true,
+            other => return Err(format!("unknown modifier {other} in {spec}")),
+        }
+    }
+    let key = Key::from_name(key)
+        .or_else(|| Key::from_name(&key.to_ascii_uppercase()))
+        .ok_or_else(|| format!("unknown key {key} in {spec}"))?;
+    Ok((key, m))
+}
+impl Automation {
+    /// Feeds queued input to egui's raw input, one frame's worth per frame.
+    pub fn raw_input(&mut self, raw: &mut RawInput) {
+        if let Some(events) = self.inject.pop_front() {
+            raw.events.extend(events)
+        }
+    }
+    /// After each dump frame: settle, apply the case's state actions, then
+    /// request the screenshot and keep the frame's nodes beside it.
+    fn dump_frame(
+        &mut self,
+        ctx: &Context,
+        s: &mut AppState,
+        nodes: Vec<layout::scene::Node>,
+    ) -> Result<(), String> {
+        let d = self.dump.as_mut().unwrap();
+        if !d.positioned || !s.rendered || s.run.busy() {
+            return Ok(());
+        }
+        ctx.request_repaint();
+        if !self.inject.is_empty() {
+            d.frames = 0;
+            d.last = nodes;
+            return Ok(());
+        }
+        d.frames = d.frames.saturating_add(1);
+        if d.frames < DUMP_SETTLE {
+            d.last = nodes;
+            return Ok(());
+        }
+        if let Some(action) = d.case.state.get(d.action).cloned() {
+            d.action += 1;
+            d.frames = 0;
+            match (action.key, action.click) {
+                (Some(spec), None) => {
+                    let (key, modifiers) = chord(&spec)?;
+                    let event = |pressed| Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    };
+                    self.inject.push_back(vec![event(true)]);
+                    self.inject.push_back(vec![event(false)]);
+                }
+                (None, Some(id)) => {
+                    let Some(node) = nodes.iter().find(|n| n.id == id) else {
+                        return Err(format!("no node {id} to click"));
+                    };
+                    let [x, y, w, h] = node.rect;
+                    let pos = pos2(x + w / 2., y + h / 2.);
+                    let button = |pressed| Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    };
+                    self.inject.push_back(vec![Event::PointerMoved(pos)]);
+                    self.inject.push_back(vec![button(true)]);
+                    self.inject.push_back(vec![button(false)]);
+                    // Park the pointer where nothing has a hover style.
+                    self.inject.push_back(vec![Event::PointerMoved(Pos2::ZERO)]);
+                }
+                _ => return Err("a state action is {key} or {click}".into()),
+            }
+            d.last = nodes;
+            return Ok(());
+        }
+        if d.shot.is_none() {
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+            d.shot = Some(nodes.clone());
+        }
+        d.last = nodes;
+        Ok(())
     }
 }

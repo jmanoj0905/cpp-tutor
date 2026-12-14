@@ -22,6 +22,17 @@
 //   more"). A child whose label is one of those part names (a map entry's
 //   key/value pair has a child labelled "value") is @name. A child with no
 //   visible label (a string's character boxes) is [i] by position.
+// Ids only the desktop dump emits (crates/app/src/scene.rs and the views;
+// the site has no counterpart, so they show as Extra): topbar.open,
+// topbar.save, topbar.lang (C/C++ toggle or label), topbar.file,
+// topbar.commands, topbar.help; env, env.text, env.retry (the Docker status
+// banner); error.title and error.text (the compile/run error in the right
+// pane; error is that pane); status, status.title, status.hint (recording in
+// progress); empty.title, empty.hint, empty.detail; code.stdin (the "stdin is
+// empty" hint); vcr.thumb (the slider's square); limit (the step-limit
+// label); tabs.calllog, tabs.heap, tabs.shapes, tabs.dp; ub.recorder (the
+// "Recorder message" header) and ub.message (its body); <cell>/header (a
+// container's tinted header when only its summary changed).
 // Matrix cells get their row index as an extra segment (edges/[1]/[2]). A DP
 // table panel is its variable's box: <var>/label, /mode, /chip.heat,
 // /chip.show, /chip.raw, /[i] or /[r][c] (grid cells by coordinate),

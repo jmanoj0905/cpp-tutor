@@ -4,6 +4,7 @@ pub mod frames;
 pub mod keymap;
 pub mod player;
 pub mod run;
+pub mod scene;
 pub mod settings;
 pub mod state;
 pub mod theme;

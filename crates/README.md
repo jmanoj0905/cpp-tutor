@@ -113,6 +113,13 @@ scripts/review-app.sh
 for i in 1 2 3 4 5; do "$app" --launch-probe; done
 ```
 
+`"$app" --dump-scene <case-id> --out <dir> [--scale 1|2]` renders one case
+of `tests/ui-parity/cases.json` (run from the repository root) and writes
+`<case-id>.png` and the UI parity scene `<case-id>.json`.
+`scripts/ui-parity.sh [--only <prefix,...>]` dumps every case into
+`~/.cache/cpp-tutor/ui-parity/desktop/` and compares them with the web
+reference (`cpp-tutor ui-diff`, review page `report.html`).
+
 During playback, press T to switch between memory and the call tree.
 Use the tabs for the call log, shapes, graph and DP views. Click to inspect
 without seeking. Open a priority queue's heap tree from memory. DP and raw

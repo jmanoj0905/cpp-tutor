@@ -1,4 +1,7 @@
-use crate::theme::Theme;
+use crate::{
+    scene::{FontSpec, NodeStyle, SceneRecorder},
+    theme::Theme,
+};
 use eframe::egui::*;
 pub fn height(fraction: Option<f32>, available: f32, diagnostics: f32) -> f32 {
     // Leave room for diagnostics, the view switcher and the visualizer
@@ -10,14 +13,21 @@ pub fn height(fraction: Option<f32>, available: f32, diagnostics: f32) -> f32 {
         .map_or(69., |v| available * v)
         .clamp(44., (available - reserved).min(available * 0.60).max(44.))
 }
-pub fn show(ui: &mut Ui, output: &str, size: f32) {
-    ui.label(
-        RichText::new("STDOUT")
+pub fn show(ui: &mut Ui, output: &str, size: f32, rec: &mut SceneRecorder) {
+    rec.node(|| "stdout".into(), ui.max_rect(), NodeStyle::new());
+    let title = "STDOUT";
+    let shown = ui.label(
+        RichText::new(title)
             .monospace()
             .size(11.)
             .color(Theme::SOFT),
     );
-    ScrollArea::both()
+    rec.node(
+        || "stdout.title".into(),
+        shown.rect,
+        NodeStyle::new().text(title, FontSpec::mono(11.), Theme::SOFT),
+    );
+    let area = ScrollArea::both()
         .id_salt("stdout")
         .stick_to_bottom(true)
         .auto_shrink([false, false])
@@ -33,4 +43,10 @@ pub fn show(ui: &mut Ui, output: &str, size: f32) {
                 .selectable(true),
             );
         });
+    // The scroll viewport and the output in it, as the site's `stdout.text`.
+    let mut style = NodeStyle::new();
+    if !output.trim().is_empty() {
+        style = style.text(output, FontSpec::mono(size), Theme::INK);
+    }
+    rec.node(|| "stdout.text".into(), area.inner_rect, style);
 }

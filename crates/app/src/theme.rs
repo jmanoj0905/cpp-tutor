@@ -65,10 +65,15 @@ pub fn dotted(p: &Painter, r: Rect) {
     dots(p, r.left_top(), r.left_bottom());
     dots(p, r.right_top(), r.right_bottom());
 }
-pub fn text(p: &Painter, at: Pos2, s: &str, size: f32, color: Color32) {
-    p.text(at, Align2::LEFT_CENTER, s, FontId::monospace(size), color);
+/// Paints left-centred monospace text; returns the text's rect.
+pub fn text(p: &Painter, at: Pos2, s: &str, size: f32, color: Color32) -> Rect {
+    p.text(at, Align2::LEFT_CENTER, s, FontId::monospace(size), color)
 }
 pub fn button(ui: &mut Ui, r: Rect, label: &str) -> bool {
+    button_response(ui, r, label).clicked()
+}
+/// [`button`], returning the response (for its hover state).
+pub fn button_response(ui: &mut Ui, r: Rect, label: &str) -> Response {
     let response = ui
         .interact(r, ui.make_persistent_id(label), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -83,5 +88,5 @@ pub fn button(ui: &mut Ui, r: Rect, label: &str) -> bool {
         FontId::monospace(12.),
         INK,
     );
-    response.clicked()
+    response
 }

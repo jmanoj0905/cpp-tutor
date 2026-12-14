@@ -106,6 +106,8 @@ impl Panels {
 }
 pub struct AppState {
     pub panels: Panels,
+    /// Off except under `--dump-scene`.
+    pub scene: crate::scene::SceneRecorder,
     pub chips: crate::views::dp_panel::ChipStore,
     pub settings: Settings,
     pub source: String,
@@ -165,6 +167,7 @@ impl AppState {
         let _ = worker.tx.send(Job::Check);
         Self {
             panels: Panels::default(),
+            scene: crate::scene::SceneRecorder::off(),
             chips: crate::views::dp_panel::ChipStore::open(automated),
             settings,
             worker,

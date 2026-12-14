@@ -20,7 +20,10 @@ impl eframe::App for Tutor {
             return;
         }
         root::show(ctx, &mut self.state, &mut self.editor);
-        self.automation.after(ctx, &self.state, t)
+        self.automation.after(ctx, &mut self.state, t)
+    }
+    fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
+        self.automation.raw_input(raw)
     }
 }
 fn main() -> eframe::Result<()> {

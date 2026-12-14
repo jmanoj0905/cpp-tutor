@@ -1,4 +1,7 @@
-use crate::theme::Theme;
+use crate::{
+    scene::{segment, FontSpec, Line, NodeStyle, SceneRecorder},
+    theme::Theme,
+};
 use eframe::egui::{self, Align2, Color32, FontId, Id, Pos2, Rect as ERect, Sense, Stroke, Vec2};
 use engine::diff::ChangedSet;
 use engine::model::VisualMemory;
@@ -11,6 +14,7 @@ pub fn reveal_active_on_next_paint(ctx: &egui::Context) {
 
 /// Paint the memory model into a clipped, two-column scrollable canvas.
 /// Return the arena index of a clicked header action.
+#[allow(clippy::too_many_arguments)]
 pub fn paint(
     ui: &mut egui::Ui,
     mem: &VisualMemory,
@@ -18,8 +22,12 @@ pub fn paint(
     changed: &ChangedSet,
     toggles: &std::collections::HashMap<u32, Vec<String>>,
     font_px: f32,
+    rec: &mut SceneRecorder,
     chip: impl Fn(&str) -> Option<&'static str>,
 ) -> Option<u32> {
+    // Scene ids by arena index, built only while recording.
+    let ids = rec.recording().then(|| cell_paths(mem));
+    let path = |i: u32| path_of(&ids, i);
     let width = layout.content_size.0.max(ui.available_width());
     let height = layout.content_size.1.max(ui.available_height());
     let mut clicked = None;
@@ -30,6 +38,7 @@ pub fn paint(
             let (canvas, _response) =
                 ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
             let painter = ui.painter_at(canvas);
+            let viewport = rec.clip(painter.clip_rect());
             let to_screen = |r: Rect| {
                 ERect::from_min_max(
                     Pos2::new(canvas.left() + r.left, canvas.top() + r.top),
@@ -59,42 +68,57 @@ pub fn paint(
                 if i == 0 && mem.globals.len == 0 {
                     continue;
                 }
-                let title = match i {
-                    0 => "G L O B A L S",
-                    1 => "S T A C K",
-                    _ => "H E A P",
+                let (title, id) = match i {
+                    0 => ("G L O B A L S", "globals"),
+                    1 => ("S T A C K", "stack"),
+                    _ => ("H E A P", "heap"),
                 };
                 let at = to_screen(section.title_rect);
-                painter.text(
+                let size = (font_px - 2.0).max(9.0);
+                rec.node(|| id.into(), to_screen(section.rect), NodeStyle::new());
+                let drawn = painter.text(
                     Pos2::new(at.left() + 7.0, at.center().y),
                     Align2::LEFT_CENTER,
                     title,
-                    FontId::monospace((font_px - 2.0).max(9.0)),
+                    FontId::monospace(size),
                     Theme::SOFT,
+                );
+                rec.node(
+                    || format!("{id}.title"),
+                    drawn,
+                    NodeStyle::new().text(title, FontSpec::mono(size), Theme::SOFT),
                 );
             }
             for frame in &layout.frames {
                 let head = to_screen(frame.title_rect);
+                let name = mem.frames.get(frame.frame).map(|f| mem.cells.get(f.name));
+                let id = || format!("frame[{}:{}]", frame.frame, name.unwrap_or(""));
+                rec.node(
+                    id,
+                    to_screen(frame.rect),
+                    NodeStyle::new().border(Line::dotted(Theme::INK)),
+                );
                 if frame.active {
                     painter.rect_filled(head, 0.0, Theme::YELLOW);
                 }
                 dotted(&painter, head, Theme::INK);
-                if let Some(f) = mem.frames.get(frame.frame) {
-                    let label = mem
-                        .cells
-                        .get(f.name)
-                        .split('(')
-                        .next()
-                        .unwrap_or("FRAME")
-                        .to_uppercase();
+                let mut style = NodeStyle::new()
+                    .fill_if(frame.active, Theme::YELLOW)
+                    .border(Line::dotted(Theme::INK));
+                let size = (font_px - 1.0).max(10.0);
+                let label =
+                    name.map(|name| name.split('(').next().unwrap_or("FRAME").to_uppercase());
+                if let Some(label) = &label {
                     painter.text(
                         Pos2::new(head.left() + 7.0, head.center().y),
                         Align2::LEFT_CENTER,
                         label,
-                        FontId::monospace((font_px - 1.0).max(10.0)),
+                        FontId::monospace(size),
                         Theme::BLUE,
                     );
+                    style = style.text(label, FontSpec::mono(size), Theme::BLUE);
                 }
+                rec.node(|| id() + "/header", head, style);
                 dotted(&painter, to_screen(frame.rect), Theme::INK);
             }
             for b in &layout.boxes {
@@ -103,14 +127,26 @@ pub fn paint(
                 if !painter.clip_rect().intersects(r) {
                     continue;
                 }
+                let changed_cell = changed.cells.contains(&b.cell);
+                rec.node(
+                    || path(b.cell).to_owned(),
+                    r,
+                    NodeStyle::new()
+                        .fill_if(changed_cell, Theme::PALE)
+                        .border(Line::dotted(Theme::INK)),
+                );
                 if changed.headers.contains(&b.cell) {
-                    painter.rect_filled(
-                        ERect::from_min_max(r.min, Pos2::new(r.right(), r.top() + font_px + 10.)),
-                        0.,
-                        Theme::PALE,
+                    let tint =
+                        ERect::from_min_max(r.min, Pos2::new(r.right(), r.top() + font_px + 10.));
+                    painter.rect_filled(tint, 0., Theme::PALE);
+                    // Only the header is tinted when a container's summary changes.
+                    rec.node(
+                        || format!("{}/header", path(b.cell)),
+                        tint,
+                        NodeStyle::new().fill(Theme::PALE),
                     );
                 }
-                if changed.cells.contains(&b.cell) {
+                if changed_cell {
                     painter.rect_filled(r, 0.0, Theme::PALE);
                 }
                 let name = mem.cells.get(cell.name);
@@ -150,7 +186,7 @@ pub fn paint(
                     Theme::INK
                 };
                 let name_right = (value_right - 30.).max(name_pos.x + 5.);
-                painter
+                let drawn = painter
                     .with_clip_rect(ERect::from_min_max(
                         header.min,
                         Pos2::new(name_right, header.bottom()),
@@ -162,6 +198,11 @@ pub fn paint(
                         FontId::monospace(font_px),
                         name_color,
                     );
+                rec.node(
+                    || format!("{}/label", path(b.cell)),
+                    drawn,
+                    NodeStyle::new().text(name, FontSpec::mono(font_px), name_color),
+                );
                 let mut value_x = canvas.left()
                     + b.name_rect.left
                     + (name.chars().count() as f32 * font_px * 0.625)
@@ -171,12 +212,22 @@ pub fn paint(
                     if let Some(tr) = b.type_rect.filter(|_| action.is_none()) {
                         let rr = to_screen(tr);
                         dotted(&painter, rr, Theme::INK);
+                        let size = (font_px - 2.0).max(9.0);
                         painter.text(
                             Pos2::new(rr.left() + 3.0, rr.center().y),
                             Align2::LEFT_CENTER,
                             ty,
-                            FontId::monospace((font_px - 2.0).max(9.0)),
+                            FontId::monospace(size),
                             Theme::SOFT,
+                        );
+                        rec.node(
+                            || format!("{}/type", path(b.cell)),
+                            rr,
+                            NodeStyle::new().border(Line::dotted(Theme::INK)).text(
+                                ty,
+                                FontSpec::mono(size),
+                                Theme::SOFT,
+                            ),
                         );
                         value_x = rr.right() + 5.0;
                     }
@@ -217,12 +268,17 @@ pub fn paint(
                 } else {
                     (value_right, Align2::RIGHT_CENTER)
                 };
-                painter.with_clip_rect(clip).text(
+                let drawn = painter.with_clip_rect(clip).text(
                     Pos2::new(x, vr.center().y),
                     align,
                     shown,
                     FontId::monospace(font_px),
                     value_color,
+                );
+                rec.node(
+                    || format!("{}/value", path(b.cell)),
+                    drawn,
+                    NodeStyle::new().text(shown, FontSpec::mono(font_px), value_color),
                 );
                 if let Some(action) = action {
                     let toggle = ERect::from_min_size(
@@ -242,23 +298,69 @@ pub fn paint(
                         FontId::monospace(font_px),
                         Theme::BLUE,
                     );
+                    // Drawn solid: `dotted` strokes any colour but ink.
+                    rec.node(
+                        || format!("{}/chip", path(b.cell)),
+                        toggle,
+                        NodeStyle::new().border(Line::solid(1., Theme::BLUE)).text(
+                            action,
+                            FontSpec::mono(font_px),
+                            Theme::BLUE,
+                        ),
+                    );
                     if response.clicked() {
                         clicked = Some(b.cell);
                     }
                 }
                 dotted(&painter, r, Theme::INK);
             }
-            super::connectors::paint(
-                ui,
-                layout,
-                &mem.links,
-                layout::Point {
-                    x: -canvas.left(),
-                    y: -canvas.top(),
-                },
-            );
+            let scroll = layout::Point {
+                x: -canvas.left(),
+                y: -canvas.top(),
+            };
+            super::connectors::paint(ui, layout, &mem.links, scroll);
+            if rec.recording() {
+                super::connectors::record(rec, mem, layout, scroll, |i| path(i).to_owned());
+            }
+            rec.clip(viewport);
         });
     clicked
+}
+
+/// Every cell's scene id: a path of visible labels from its frame (counted
+/// from the bottom of the stack), `globals` or its heap position.
+fn cell_paths(mem: &VisualMemory) -> Vec<String> {
+    fn walk(mem: &VisualMemory, i: u32, id: String, out: &mut Vec<String>) {
+        if let Some(kids) = mem.cells.cell(i).children {
+            for (pos, j) in kids.indices().enumerate() {
+                let label = mem.cells.get(mem.cells.cell(j as u32).name);
+                walk(mem, j as u32, format!("{id}/{}", segment(label, pos)), out)
+            }
+        }
+        out[i as usize] = id;
+    }
+    let mut out = vec![String::new(); mem.cells.len()];
+    let top = |range: engine::model::CellRange| {
+        range
+            .indices()
+            .enumerate()
+            .map(move |(pos, j)| (pos, j as u32))
+    };
+    for (pos, j) in top(mem.globals) {
+        let label = mem.cells.get(mem.cells.cell(j).name);
+        walk(mem, j, format!("globals/{}", segment(label, pos)), &mut out)
+    }
+    for (k, f) in mem.frames.iter().enumerate() {
+        let frame = format!("frame[{k}:{}]", mem.cells.get(f.name));
+        for (pos, j) in top(f.cells) {
+            let label = mem.cells.get(mem.cells.cell(j).name);
+            walk(mem, j, format!("{frame}/{}", segment(label, pos)), &mut out)
+        }
+    }
+    for (k, j) in top(mem.heap) {
+        walk(mem, j, format!("heap[{k}]"), &mut out)
+    }
+    out
 }
 
 fn display_value(s: &str) -> &str {
@@ -282,4 +384,8 @@ impl RectCenterY for Rect {
     fn center_y(self) -> f32 {
         (self.top + self.bottom) * 0.5
     }
+}
+
+fn path_of(ids: &Option<Vec<String>>, i: u32) -> &str {
+    ids.as_ref().map_or("", |ids| ids[i as usize].as_str())
 }
