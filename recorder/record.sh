@@ -40,9 +40,11 @@ stamp compile_end
 
 # stdbuf -o0: the guest's stdout is unbuffered, so each write lands in the
 # log between the steps that produced it.  --source-filename takes a
-# basename.  Leak checking stays off.
+# basename.  Leak checking stays off.  --read-inline-info=no skips the
+# inlined-call tables of libc's debuginfo (~80 ms of startup); the user's
+# -O0 code inlines nothing, and error stacks keep their file:line.
 stamp valgrind_start
-stdbuf -o0 "$VG" --tool=memcheck --leak-check=no \
+stdbuf -o0 "$VG" --tool=memcheck --leak-check=no --read-inline-info=no \
   --source-filename="$SRC" --tracelog=/work/run.tlog \
   --log-file=/work/valgrind.log \
   ./usercode.exe > program.stdout 2> program.stderr
