@@ -46,36 +46,38 @@ impl WarmContainer {
             SEQ.fetch_add(1, Ordering::Relaxed)
         );
         let mount = format!("{}:/work", scratch.display());
-        let status = Command::new("docker")
-            .args(["run", "-d", "--name", &name])
-            .args([
-                "--net=none",
-                "--cap-drop",
-                "all",
-                "--memory=4g",
-                "--cpus=1",
-                "--pids-limit=128",
-                "-v",
-                &mount,
-                &image_id,
-                // PID 1 adopts orphaned guest processes. Explicitly ignore
-                // SIGCHLD so the kernel reaps them when a run is cancelled.
-                // docker exec launches record.sh with its own signal state.
-                "env",
-                "--ignore-signal=CHLD",
-                "sleep",
-                "infinity",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .status()
-            .map_err(RecordError::Io)?;
-        if !status.success() {
+        let started = super::preflight::control(&[
+            "run",
+            "-d",
+            "--name",
+            &name,
+            "--net=none",
+            "--cap-drop",
+            "all",
+            "--memory=4g",
+            "--cpus=1",
+            "--pids-limit=128",
+            "-v",
+            &mount,
+            &image_id,
+            // PID 1 adopts orphaned guest processes. Explicitly ignore
+            // SIGCHLD so the kernel reaps them when a run is cancelled.
+            // docker exec launches record.sh with its own signal state.
+            "env",
+            "--ignore-signal=CHLD",
+            "sleep",
+            "infinity",
+        ]);
+        if !started.as_ref().is_ok_and(|out| out.status.success()) {
+            // A timed-out client may have created the container already.
+            if started.is_err() {
+                let _ = super::preflight::control(&["rm", "-f", &name]);
+            }
             let _ = fs::remove_dir_all(&scratch);
+            let out = started?;
             return Err(RecordError::Recorder {
-                status: status.code(),
-                stderr: "failed to start warm recorder container".into(),
+                status: out.status.code(),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
             });
         }
         Ok(Self {
@@ -297,20 +299,12 @@ impl WarmContainer {
 fn kill_guest_processes(name: &str) {
     // PID 1 is the container's sleep process. `kill -1` terminates all other
     // signalable processes, including guest-spawned descendants.
-    let _ = Command::new("docker")
-        .args(["exec", name, "/bin/sh", "-c", "kill -KILL -1"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = super::preflight::control(&["exec", name, "/bin/sh", "-c", "kill -KILL -1"]);
 }
 
 impl Drop for WarmContainer {
     fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "-f", &self.name])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = super::preflight::control(&["rm", "-f", &self.name]);
         let _ = fs::remove_dir_all(&self.scratch);
     }
 }

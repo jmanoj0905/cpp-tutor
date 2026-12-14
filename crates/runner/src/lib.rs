@@ -170,11 +170,7 @@ pub fn runs_dir() -> Result<PathBuf, RecordError> {
 }
 
 fn image_id() -> Result<String, RecordError> {
-    let out = Command::new("docker")
-        .args(["image", "inspect", "-f", "{{.Id}}", IMAGE])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| RecordError::ImageMissing(e.to_string()))?;
+    let out = preflight::control(&["image", "inspect", "-f", "{{.Id}}", IMAGE])?;
     if !out.status.success() {
         return Err(RecordError::ImageMissing(
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
@@ -444,11 +440,7 @@ fn run_container(
     let mut recording_phase = false;
     let status = loop {
         if cancel.is_some_and(CancelToken::is_cancelled) {
-            let _ = Command::new("docker")
-                .args(["kill", &name])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let _ = preflight::control(&["kill", &name]);
             let _ = child.kill();
             let _ = child.wait();
             let _ = feeder.join();
@@ -468,11 +460,7 @@ fn run_container(
         if too_big || Instant::now() > deadline {
             wall_timeout = !too_big;
             // Killing the docker client does not stop the container.
-            let _ = Command::new("docker")
-                .args(["kill", &name])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let _ = preflight::control(&["kill", &name]);
             let _ = child.kill();
             let _ = child.wait();
             let _ = fs::write(

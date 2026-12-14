@@ -36,51 +36,67 @@ impl EnvStatus {
 fn docker() -> std::ffi::OsString {
     std::env::var_os("RUNNER_DOCKER_BIN").unwrap_or_else(|| "docker".into())
 }
-fn output(args: &[&str]) -> Option<(i32, String)> {
-    let mut child = Command::new(docker())
-        .args(args)
+/// Short Docker control commands only, with small, finite output. Long
+/// recordings have a separate watchdog, stdin feeder and log byte limit.
+fn bounded_output(cmd: &mut Command, timeout: Duration) -> std::io::Result<std::process::Output> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(8);
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = Instant::now() + timeout;
     loop {
-        if let Some(status) = child.try_wait().ok()? {
-            let mut bytes = Vec::new();
-            if let Some(mut out) = child.stdout.take() {
-                use std::io::Read;
-                let _ = out.read_to_end(&mut bytes);
-            }
-            return Some((
-                status.code().unwrap_or(1),
-                String::from_utf8_lossy(&bytes).trim().into(),
-            ));
+        if child.try_wait()?.is_some() {
+            return child.wait_with_output();
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return None;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "Docker did not respond in time",
+            ));
         }
         thread::sleep(Duration::from_millis(20));
     }
 }
 
+pub(crate) fn control(args: &[&str]) -> std::io::Result<std::process::Output> {
+    bounded_output(Command::new("docker").args(args), Duration::from_secs(8))
+}
+
+fn succeeds(args: &[&str]) -> bool {
+    bounded_output(Command::new(docker()).args(args), Duration::from_secs(8))
+        .is_ok_and(|out| out.status.success())
+}
+
 pub fn preflight() -> EnvStatus {
-    if !matches!(
-        output(&["info", "--format", "{{.ServerVersion}}"]),
-        Some((0, _))
-    ) {
-        return if matches!(output(&["--version"]), Some((0, _))) {
+    if !succeeds(&["info", "--format", "{{.ServerVersion}}"]) {
+        return if succeeds(&["--version"]) {
             EnvStatus::DaemonDown
         } else {
             EnvStatus::DockerMissing
         };
     }
-    match output(&["image", "inspect", "-f", "{{.Id}}", super::IMAGE]) {
-        Some((0, _)) => EnvStatus::Ready,
-        _ => EnvStatus::ImageMissing {
+    if succeeds(&["image", "inspect", "-f", "{{.Id}}", super::IMAGE]) {
+        EnvStatus::Ready
+    } else {
+        EnvStatus::ImageMissing {
             tag: super::IMAGE.into(),
-        },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stalled_control_process_is_killed_and_reaped() {
+        let mut command = Command::new("sleep");
+        command.arg("10");
+        let start = Instant::now();
+        let err = bounded_output(&mut command, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

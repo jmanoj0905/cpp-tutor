@@ -10,9 +10,29 @@ if ! command -v cargo >/dev/null || ! xcode-select -p >/dev/null 2>&1; then
   echo "Install stable Rust and the Xcode command line tools first. See README.md." >&2
   exit 1
 fi
-if docker info >/dev/null 2>&1; then
+# A running Docker client can still be waiting on a stopped VM. Bound
+# discovery only. Building Valgrind may take several minutes.
+probe_docker() {
+  docker "$@" </dev/null >/dev/null 2>&1 &
+  local pid=$!
+  local deadline=$((SECONDS + 6))
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( SECONDS >= deadline )); then
+      kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+    sleep 0.1
+  done
+  wait "$pid"
+}
+if probe_docker info; then
   image=cpp-tutor-recorder:dev
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
+  if probe_docker image inspect "$image"; then
+    :
+  elif [[ $? == 124 ]]; then
+    echo "Docker image check timed out. Opening the editor offline." >&2
+  else
     docker build -t "$image" recorder/
   fi
 else
