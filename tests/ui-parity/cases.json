@@ -1,0 +1,14 @@
+[
+  { "id": "stl-adaptor", "fixture": "stl/adaptor", "at": { "line": 8, "event": "step_line", "occurrence": 1 }, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "stl-deque", "fixture": "stl/deque", "at": { "line": 6, "event": "step_line", "occurrence": 1 }, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "stl-node-containers", "fixture": "stl/node-containers", "at": { "line": 22, "event": "step_line", "occurrence": 1 }, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "stl-structlike", "fixture": "stl/structlike", "at": { "line": 9, "event": "step_line", "occurrence": 1 }, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "stl-vector-of-strings", "fixture": "stl/vector-of-strings", "at": { "line": 9, "event": "step_line", "occurrence": 1 }, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "stl-iterator", "fixture": "stl/iterator", "at": { "line": 7, "event": "step_line", "occurrence": 1 }, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "stl-iterator-8", "fixture": "stl/iterator", "at": { "line": 7, "event": "return", "occurrence": 1 }, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "stl-vector-bool", "fixture": "stl/vector-bool", "at": { "line": 10, "event": "step_line", "occurrence": 1 }, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "ub-invalid-read-5", "fixture": "ub/invalid-read", "at": { "line": 4, "event": "exception", "occurrence": 1 }, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "recursion-nqueens", "fixture": "recursion/nqueens", "at": { "line": 3, "event": "call", "occurrence": 12 }, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "dp-compile-error", "fixture": "dp/compile-error", "at": null, "window": [1440, 900], "fontSize": "M", "state": [] },
+  { "id": "graph-shortestPathDAG", "fixture": "graph/shortestPathDAG", "at": { "line": 94, "event": "step_line", "occurrence": 2 }, "window": [1440, 900], "fontSize": "M", "state": [] }
+]
