@@ -1,0 +1,424 @@
+//! `cpp-tutor ui-diff`: compare the web and desktop UI scenes of each case,
+//! classify differences against the allowlist and report the rest.
+use layout::scene::{Border, BorderStyle, Node, Scene};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+
+/// Geometry tolerance in points on x, y, w and h.
+const GEOMETRY_TOL: f32 = 1.0;
+/// Extra width tolerance for nodes that carry text (font metrics differ).
+const TEXT_WIDTH_TOL: f32 = 2.0;
+const OPACITY_TOL: f32 = 0.01;
+/// An allowlist entry may match at most this many nodes in one case.
+const MAX_ENTRY_NODES: usize = 20;
+const EPS: f32 = 1e-4;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffKind {
+    Missing,
+    Extra,
+    Geometry,
+    Paint,
+    Type,
+    Text,
+    Stacking,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diff {
+    pub case: String,
+    pub id: String,
+    pub kind: DiffKind,
+    pub web: String,
+    pub desktop: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Allowed {
+    pub case: String,
+    /// Exact id, or `prefix/**` for the prefix node and its whole subtree.
+    pub id: String,
+    pub kind: DiffKind,
+    pub reason: String,
+    pub test: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Classified {
+    pub unclassified: Vec<Diff>,
+    /// Each classified diff with the index of the allowlist entry that took it.
+    pub classified: Vec<(Diff, usize)>,
+    pub stale: Vec<usize>,
+    pub too_broad: Vec<usize>,
+}
+
+/// Parse `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()` and `rgba()` (comma
+/// or space separated, alpha as 0..1 or a percentage) into RGBA bytes.
+pub fn normalize_color(css: &str) -> Option<[u8; 4]> {
+    let s = css.trim().to_ascii_lowercase();
+    if let Some(hex) = s.strip_prefix('#') {
+        if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let d = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).map(|v| v * 17).ok();
+        let b = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        return match hex.len() {
+            3 => Some([d(0)?, d(1)?, d(2)?, 255]),
+            4 => Some([d(0)?, d(1)?, d(2)?, d(3)?]),
+            6 => Some([b(0)?, b(2)?, b(4)?, 255]),
+            8 => Some([b(0)?, b(2)?, b(4)?, b(6)?]),
+            _ => None,
+        };
+    }
+    let inner = s
+        .strip_prefix("rgba(")
+        .or_else(|| s.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let parts: Vec<&str> = inner
+        .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.len() != 3 && parts.len() != 4 {
+        return None;
+    }
+    let chan = |p: &str| -> Option<u8> {
+        let v = match p.strip_suffix('%') {
+            Some(n) => n.parse::<f32>().ok()? * 2.55,
+            None => p.parse::<f32>().ok()?,
+        };
+        Some(v.round().clamp(0.0, 255.0) as u8)
+    };
+    let alpha = match parts.get(3) {
+        None => 255,
+        Some(p) => {
+            let v = match p.strip_suffix('%') {
+                Some(n) => n.parse::<f32>().ok()? / 100.0,
+                None => p.parse::<f32>().ok()?,
+            };
+            (v.clamp(0.0, 1.0) * 255.0).round() as u8
+        }
+    };
+    Some([chan(parts[0])?, chan(parts[1])?, chan(parts[2])?, alpha])
+}
+
+/// Colours are equal after normalisation; a missing colour is fully transparent
+/// and every fully transparent colour is the same colour.
+fn colour_eq(a: Option<&str>, b: Option<&str>) -> bool {
+    let norm = |c: Option<&str>| match c {
+        None => Ok([0, 0, 0, 0]),
+        Some(c) if c.trim().eq_ignore_ascii_case("transparent") => Ok([0, 0, 0, 0]),
+        Some(c) => normalize_color(c).ok_or_else(|| c.to_string()),
+    };
+    match (norm(a), norm(b)) {
+        (Ok(x), Ok(y)) => x == y || (x[3] == 0 && y[3] == 0),
+        (Err(x), Err(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// A border that paints nothing is the same as no border.
+fn visible(b: &Option<Border>) -> Option<&Border> {
+    b.as_ref()
+        .filter(|b| b.style != BorderStyle::None && b.width > 0.0)
+}
+
+fn border_eq(a: &Option<Border>, b: &Option<Border>) -> bool {
+    match (visible(a), visible(b)) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.style == b.style
+                && (a.width - b.width).abs() <= OPACITY_TOL
+                && colour_eq(Some(&a.color), Some(&b.color))
+        }
+        _ => false,
+    }
+}
+
+fn rect_str(r: [f32; 4]) -> String {
+    format!("[{},{},{},{}]", r[0], r[1], r[2], r[3])
+}
+
+fn border_str(b: &Option<Border>) -> String {
+    match visible(b) {
+        None => "none".into(),
+        Some(b) => format!("{:?} {} {}", b.style, b.width, b.color).to_lowercase(),
+    }
+}
+
+fn opt(s: &Option<String>) -> String {
+    s.clone().unwrap_or_else(|| "none".into())
+}
+
+fn geometry_differs(w: &Node, d: &Node) -> bool {
+    let has_text = w.text.is_some() || d.text.is_some();
+    (0..4).any(|i| {
+        let tol = if i == 2 && has_text {
+            TEXT_WIDTH_TOL
+        } else {
+            GEOMETRY_TOL
+        };
+        (w.rect[i] - d.rect[i]).abs() > tol + EPS
+    })
+}
+
+fn paint_differs(w: &Node, d: &Node) -> bool {
+    !colour_eq(w.fill.as_deref(), d.fill.as_deref())
+        || !border_eq(&w.border, &d.border)
+        || !colour_eq(w.color.as_deref(), d.color.as_deref())
+        || (w.opacity - d.opacity).abs() > OPACITY_TOL + EPS
+}
+
+fn paint_str(n: &Node) -> String {
+    format!(
+        "fill {} border {} color {} opacity {}",
+        opt(&n.fill),
+        border_str(&n.border),
+        opt(&n.color),
+        n.opacity
+    )
+}
+
+fn font_str(n: &Node) -> String {
+    match n.font {
+        Some(f) => format!("{}px/{}", f.size, f.weight),
+        None => "none".into(),
+    }
+}
+
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+/// Compare two scenes of one case. Output order: web node order for
+/// missing/geometry/paint/type/text, then extras, then stacking.
+pub fn diff_scenes(web: &Scene, desktop: &Scene) -> Vec<Diff> {
+    let case = &web.case;
+    let by_id: HashMap<&str, &Node> = desktop.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let web_ids: BTreeSet<&str> = web.nodes.iter().map(|n| n.id.as_str()).collect();
+    let mut out = Vec::new();
+    let mut push = |id: &str, kind, web: String, desktop: String| {
+        out.push(Diff {
+            case: case.clone(),
+            id: id.to_string(),
+            kind,
+            web,
+            desktop,
+        })
+    };
+    let mut pairs: Vec<(&Node, &Node)> = Vec::new();
+    for w in &web.nodes {
+        let Some(&d) = by_id.get(w.id.as_str()) else {
+            push(&w.id, DiffKind::Missing, rect_str(w.rect), "absent".into());
+            continue;
+        };
+        pairs.push((w, d));
+        if geometry_differs(w, d) {
+            push(
+                &w.id,
+                DiffKind::Geometry,
+                rect_str(w.rect),
+                rect_str(d.rect),
+            );
+        }
+        if paint_differs(w, d) {
+            push(&w.id, DiffKind::Paint, paint_str(w), paint_str(d));
+        }
+        let font_differs = match (w.font, d.font) {
+            (None, None) => false,
+            (Some(a), Some(b)) => (a.size - b.size).abs() > OPACITY_TOL || a.weight != b.weight,
+            _ => true,
+        };
+        if font_differs {
+            push(&w.id, DiffKind::Type, font_str(w), font_str(d));
+        }
+        if w.text != d.text {
+            push(&w.id, DiffKind::Text, opt(&w.text), opt(&d.text));
+        }
+    }
+    for d in &desktop.nodes {
+        if !web_ids.contains(d.id.as_str()) {
+            push(&d.id, DiffKind::Extra, "absent".into(), rect_str(d.rect));
+        }
+    }
+    for (i, (wa, da)) in pairs.iter().enumerate() {
+        for (wb, db) in &pairs[i + 1..] {
+            if !overlaps(wa.rect, wb.rect) || !overlaps(da.rect, db.rect) {
+                continue;
+            }
+            if wa.z.cmp(&wb.z) != da.z.cmp(&db.z) {
+                let rel = |a: i32, b: i32| match a.cmp(&b) {
+                    std::cmp::Ordering::Less => "below",
+                    std::cmp::Ordering::Equal => "level with",
+                    std::cmp::Ordering::Greater => "above",
+                };
+                push(
+                    &wa.id,
+                    DiffKind::Stacking,
+                    format!("{} {} {}", wa.id, rel(wa.z, wb.z), wb.id),
+                    format!("{} {} {}", da.id, rel(da.z, db.z), db.id),
+                );
+            }
+        }
+    }
+    out
+}
+
+fn id_matches(pattern: &str, id: &str) -> bool {
+    match pattern.strip_suffix("/**") {
+        Some(prefix) => id == prefix || id.strip_prefix(prefix).is_some_and(|r| r.starts_with('/')),
+        None => pattern == id,
+    }
+}
+
+fn case_matches(entry: &str, case: &str) -> bool {
+    entry == "*" || entry == case
+}
+
+/// Assign each diff to the first allowlist entry that covers it, and flag
+/// entries that took nothing (stale) or cover too many nodes in one case.
+pub fn classify(diffs: Vec<Diff>, allowed: &[Allowed], scenes: &[Scene]) -> Classified {
+    let mut r = Classified::default();
+    let mut used = vec![false; allowed.len()];
+    for d in diffs {
+        let hit = allowed.iter().position(|a| {
+            a.kind == d.kind && case_matches(&a.case, &d.case) && id_matches(&a.id, &d.id)
+        });
+        match hit {
+            Some(i) => {
+                used[i] = true;
+                r.classified.push((d, i));
+            }
+            None => r.unclassified.push(d),
+        }
+    }
+    r.stale = (0..allowed.len()).filter(|&i| !used[i]).collect();
+    let mut ids: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for s in scenes {
+        ids.entry(&s.case)
+            .or_default()
+            .extend(s.nodes.iter().map(|n| n.id.as_str()));
+    }
+    r.too_broad = (0..allowed.len())
+        .filter(|&i| {
+            ids.iter().any(|(case, set)| {
+                case_matches(&allowed[i].case, case)
+                    && set
+                        .iter()
+                        .filter(|id| id_matches(&allowed[i].id, id))
+                        .count()
+                        > MAX_ENTRY_NODES
+            })
+        })
+        .collect();
+    r
+}
+
+/// Keep only nodes whose id starts with one of the prefixes.
+pub fn filter_only(scene: &mut Scene, prefixes: &[String]) {
+    if !prefixes.is_empty() {
+        scene
+            .nodes
+            .retain(|n| prefixes.iter().any(|p| n.id.starts_with(p.as_str())));
+    }
+}
+
+fn load_dir(dir: &Path) -> Result<BTreeMap<String, Scene>, String> {
+    let mut out = BTreeMap::new();
+    let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in rd {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let case = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let scene: Scene =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        out.insert(case, scene);
+    }
+    Ok(out)
+}
+
+/// Options for [`run`].
+pub struct Options<'a> {
+    pub web_dir: &'a Path,
+    pub desktop_dir: &'a Path,
+    /// `None` means an empty allowlist.
+    pub allowed: Option<&'a Path>,
+    pub only: Vec<String>,
+}
+
+/// Compare every case present in either directory. Returns the report and
+/// whether everything is classified (no unclassified, stale or too-broad item).
+pub fn run(opts: &Options) -> Result<(String, bool), String> {
+    let allowed: Vec<Allowed> = match opts.allowed {
+        Some(p) => {
+            let t = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?
+        }
+        None => Vec::new(),
+    };
+    let (web, desktop) = (load_dir(opts.web_dir)?, load_dir(opts.desktop_dir)?);
+    let cases: BTreeSet<&String> = web.keys().chain(desktop.keys()).collect();
+    let (mut diffs, mut scenes, mut lines) = (Vec::new(), Vec::new(), Vec::new());
+    let mut one_sided = 0;
+    for case in cases {
+        match (web.get(case), desktop.get(case)) {
+            (Some(w), Some(d)) => {
+                let (mut w, mut d) = (w.clone(), d.clone());
+                filter_only(&mut w, &opts.only);
+                filter_only(&mut d, &opts.only);
+                diffs.extend(diff_scenes(&w, &d));
+                scenes.push(w);
+                scenes.push(d);
+            }
+            (Some(_), None) => {
+                one_sided += 1;
+                lines.push(format!(
+                    "unclassified {case}: case present only on the web side"
+                ));
+            }
+            _ => {
+                one_sided += 1;
+                lines.push(format!(
+                    "unclassified {case}: case present only on the desktop side"
+                ));
+            }
+        }
+    }
+    let r = classify(diffs, &allowed, &scenes);
+    for d in &r.unclassified {
+        lines.push(format!(
+            "unclassified {} {} {:?}: web {} desktop {}",
+            d.case, d.id, d.kind, d.web, d.desktop
+        ));
+    }
+    let entry = |i: usize| {
+        let a = &allowed[i];
+        format!("{} {} {:?}", a.case, a.id, a.kind)
+    };
+    for &i in &r.stale {
+        lines.push(format!("stale allowlist entry {i}: {}", entry(i)));
+    }
+    for &i in &r.too_broad {
+        lines.push(format!(
+            "allowlist entry {i} matches more than {MAX_ENTRY_NODES} nodes in one case: {}",
+            entry(i)
+        ));
+    }
+    let failures = r.unclassified.len() + one_sided + r.stale.len() + r.too_broad.len();
+    lines.push(format!(
+        "{} unclassified, {} classified, {} stale, {} too broad",
+        r.unclassified.len() + one_sided,
+        r.classified.len(),
+        r.stale.len(),
+        r.too_broad.len()
+    ));
+    Ok((lines.join("\n") + "\n", failures == 0))
+}

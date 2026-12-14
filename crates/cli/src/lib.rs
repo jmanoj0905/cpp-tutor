@@ -5,3 +5,4 @@ pub mod gate;
 pub use jsonv;
 pub mod record;
 pub mod show;
+pub mod uidiff;

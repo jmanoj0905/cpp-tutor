@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "cpp-tutor UI scene",
+  "type": "object",
+  "required": ["case", "window", "scale", "nodes"],
+  "additionalProperties": false,
+  "properties": {
+    "case": { "type": "string" },
+    "window": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+    "scale": { "type": "number" },
+    "nodes": { "type": "array", "items": { "$ref": "#/$defs/node" } }
+  },
+  "$defs": {
+    "node": {
+      "type": "object",
+      "required": ["id", "rect"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+        "fill": { "type": "string" },
+        "border": { "$ref": "#/$defs/border" },
+        "text": { "type": "string" },
+        "font": { "$ref": "#/$defs/font" },
+        "color": { "type": "string" },
+        "opacity": { "type": "number", "default": 1.0 },
+        "z": { "type": "integer", "default": 0 }
+      }
+    },
+    "border": {
+      "type": "object",
+      "required": ["style", "width", "color"],
+      "additionalProperties": false,
+      "properties": {
+        "style": { "enum": ["dotted", "solid", "dashed", "none"] },
+        "width": { "type": "number" },
+        "color": { "type": "string" }
+      }
+    },
+    "font": {
+      "type": "object",
+      "required": ["size", "weight"],
+      "additionalProperties": false,
+      "properties": {
+        "size": { "type": "number" },
+        "weight": { "type": "integer" }
+      }
+    }
+  }
+}

@@ -9,9 +9,11 @@
 //!   cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]
 //!                                           per-stage run timeline
 //!                                           (default: the six timing fixtures)
+//!   cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>]
+//!                                           compare web and desktop UI scenes
 
 use cpp_tutor_cli::record::{record, Lang};
-use cpp_tutor_cli::{bench, gate, show};
+use cpp_tutor_cli::{bench, gate, show, uidiff};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -19,7 +21,8 @@ const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>]\n       \
                      cpp-tutor gate [--group g]... [--only a,b] [--steps-only | --analyses [--kind calls|shapes|graph|heap|dp]] [--dump] [--jobs n]\n       \
                      cpp-tutor show <file> [--step n] [--stdin <s>]\n       \
                      cpp-tutor bench [--runs n] [file...]\n       \
-                     cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]";
+                     cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]\n       \
+                     cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,6 +31,7 @@ fn main() -> ExitCode {
         Some("gate") => cmd_gate(&args[1..]),
         Some("show") => cmd_show(&args[1..]),
         Some("bench") => cmd_bench(&args[1..]),
+        Some("ui-diff") => cmd_ui_diff(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(64)
@@ -254,6 +258,62 @@ fn cmd_bench(args: &[String]) -> ExitCode {
         }
         Err(e) => {
             eprintln!("cpp-tutor bench: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_ui_diff(args: &[String]) -> ExitCode {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let (mut allowed, mut only) = (None::<PathBuf>, Vec::new());
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--allowed" | "--only" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("{} needs a value\n{USAGE}", args[i]);
+                    return ExitCode::from(64);
+                };
+                if args[i] == "--allowed" {
+                    allowed = Some(PathBuf::from(v));
+                } else {
+                    only = v.split(',').filter(|p| !p.is_empty()).map(str::to_string).collect();
+                }
+                i += 2;
+            }
+            a if dirs.len() < 2 && !a.starts_with("--") => {
+                dirs.push(PathBuf::from(a));
+                i += 1;
+            }
+            a => {
+                eprintln!("unexpected argument {a:?}\n{USAGE}");
+                return ExitCode::from(64);
+            }
+        }
+    }
+    if dirs.len() != 2 {
+        eprintln!("{USAGE}");
+        return ExitCode::from(64);
+    }
+    let default = PathBuf::from("tests/ui-parity/allowed.json");
+    let allowed = allowed.or_else(|| default.exists().then_some(default));
+    let opts = uidiff::Options {
+        web_dir: &dirs[0],
+        desktop_dir: &dirs[1],
+        allowed: allowed.as_deref(),
+        only,
+    };
+    match uidiff::run(&opts) {
+        Ok((report, ok)) => {
+            print!("{report}");
+            if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(e) => {
+            eprintln!("cpp-tutor ui-diff: {e}");
             ExitCode::from(1)
         }
     }

@@ -2,6 +2,7 @@
 mod connectors;
 mod memory;
 mod metrics;
+pub mod scene;
 pub mod shape;
 pub mod tree;
 
