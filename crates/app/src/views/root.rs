@@ -161,11 +161,20 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
             if let Some(session) = s.run.session().cloned() {
                 let step = s.player.index;
                 let font = s.settings.font_size.px();
+                let error = session.error_at(step);
+                let label = session.label();
+                let diagnosis_height = (right.height() * 0.32).min(185.);
+                let diagnostics = if label.is_some() { 48. } else { 0. }
+                    + if error.is_some() {
+                        diagnosis_height + 11.
+                    } else {
+                        0.
+                    };
                 let output = Rect::from_min_size(
                     right.min + vec2(12., 10.),
                     vec2(
                         right.width() - 24.,
-                        stdout_pane::height(s.panels.stdout_fraction, right.height()),
+                        stdout_pane::height(s.panels.stdout_fraction, right.height(), diagnostics),
                     ),
                 );
                 stdout_pane::show(
@@ -177,9 +186,11 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 let grip =
                     Rect::from_center_size(pos2(right.center().x, top), vec2(right.width(), 9.));
                 let drag = ui
-                    .interact(grip, Id::new("stdout-divider"), Sense::drag())
+                    .interact(grip, Id::new("stdout-divider"), Sense::click_and_drag())
                     .on_hover_cursor(CursorIcon::ResizeVertical);
-                if drag.dragged() {
+                if drag.double_clicked() {
+                    s.panels.stdout_fraction = None;
+                } else if drag.dragged() {
                     if let Some(at) = drag.interact_pointer_pos() {
                         s.panels.stdout_fraction =
                             Some((at.y - output.top() - 8.) / right.height());
@@ -191,7 +202,7 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 } else {
                     dots(ui.painter(), grip.left_center(), grip.right_center());
                 }
-                if let Some(label) = session.label() {
+                if let Some(label) = label {
                     let rect = Rect::from_min_size(
                         pos2(right.left() + 8., top + 4.),
                         vec2(right.width() - 16., 44.),
@@ -199,10 +210,10 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                     pane(ui, rect, "label").label(RichText::new(label).color(T::RED));
                     top = rect.bottom();
                 }
-                if let Some(error) = session.error_at(step) {
+                if let Some(error) = error {
                     let rect = Rect::from_min_size(
                         pos2(right.left() + 8., top + 6.),
-                        vec2(right.width() - 16., (right.height() * 0.32).min(185.)),
+                        vec2(right.width() - 16., diagnosis_height),
                     );
                     ub_pane::show(&mut pane(ui, rect, "diagnosis"), error);
                     top = rect.bottom() + 5.;

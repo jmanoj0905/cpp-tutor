@@ -145,3 +145,29 @@ fn paste_and_undo_preserve_the_entire_editor_buffer() {
     paint(&ctx, &mut s, &mut editor, vec![key(Key::Z, true)]);
     assert_eq!(s.source, original);
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn ub_line_uses_error_highlight_during_playback() {
+    use cpp_tutor_app::{run::RunEvent, theme::Theme, views::code_pane};
+    let ctx = Context::default();
+    let mut s = AppState::new(&ctx, true);
+    let mut editor = Editor::default();
+    s.source = include_str!("../../../tests/fixtures/ub/invalid-read.cpp").into();
+    let recording = runner::record_compat(&s.source, s.lang, "").unwrap();
+    let session = std::sync::Arc::new(engine::Session::open(&recording).unwrap());
+    let step = (0..session.rows())
+        .find(|&i| session.error_at(i).and_then(engine::ub::diagnose).is_some())
+        .unwrap();
+    s.run = RunState::Indexing;
+    s.dispatch(RunEvent::Indexed(Ok(session)));
+    s.player.goto(step);
+    let frame = ctx.run(RawInput::default(), |ctx| {
+        eframe::egui::CentralPanel::default()
+            .show(ctx, |ui| code_pane::show(ui, &mut s, &mut editor));
+    });
+    assert!(frame
+        .shapes
+        .iter()
+        .any(|item| matches!(&item.shape,eframe::egui::Shape::Rect(r) if r.fill == Theme::ERROR)));
+}

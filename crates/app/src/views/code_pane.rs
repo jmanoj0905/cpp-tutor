@@ -7,7 +7,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
     let trace = state.trace();
     let lang = state.lang;
     let step = trace.then_some(state.player.index);
-    let error = matches!(state.run, RunState::CompileError { .. });
+    let error = matches!(state.run, RunState::CompileError { .. })
+        || state
+            .run
+            .session()
+            .and_then(|session| session.error_at(state.player.index))
+            .and_then(engine::ub::diagnose)
+            .is_some();
     let line = match &state.run {
         RunState::CompileError { line, .. } => line.map(|l| l as i32),
         RunState::Ready(s) => Some(s.row(state.player.index).line),

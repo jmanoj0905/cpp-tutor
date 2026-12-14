@@ -63,8 +63,19 @@ fn elapsed_resets_and_freezes() {
 #[test]
 fn resizable_stdout_reserves_space_for_the_trace() {
     use cpp_tutor_app::views::stdout_pane::height;
-    assert_eq!(height(None, 600.), 69.);
-    assert_eq!(height(Some(0.4), 600.), 240.);
-    assert!(height(Some(1.), 435.) <= 175.);
-    assert!(height(Some(-1.), 600.) >= 40.);
+    assert_eq!(height(None, 600., 0.), 69.);
+    assert_eq!(height(Some(0.4), 600., 0.), 240.);
+    assert!(height(Some(1.), 435., 0.) <= 175.);
+    assert!(height(Some(-1.), 600., 0.) >= 40.);
+}
+
+#[test]
+fn expanded_stdout_leaves_room_for_memory_on_error_steps() {
+    use cpp_tutor_app::views::stdout_pane::height;
+    for available in [390_f32, 435., 755., 1100.] {
+        let diagnostics = (available * 0.32).min(185.) + 11. + 48.;
+        let output = height(Some(1.), available, diagnostics);
+        let memory = available - output - diagnostics - 18. - 39. - 18.;
+        assert!(memory >= 80., "{memory} px of memory at {available}");
+    }
 }
