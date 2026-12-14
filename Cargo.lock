@@ -451,6 +451,7 @@ name = "cpp-tutor-cli"
 version = "0.1.0"
 dependencies = [
  "engine",
+ "image",
  "jsonv",
  "layout",
  "runner",

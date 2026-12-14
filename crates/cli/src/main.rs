@@ -9,7 +9,7 @@
 //!   cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]
 //!                                           per-stage run timeline
 //!                                           (default: the six timing fixtures)
-//!   cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>]
+//!   cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>] [--report <out.html>]
 //!                                           compare web and desktop UI scenes
 
 use cpp_tutor_cli::record::{record, Lang};
@@ -22,7 +22,7 @@ const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>]\n       \
                      cpp-tutor show <file> [--step n] [--stdin <s>]\n       \
                      cpp-tutor bench [--runs n] [file...]\n       \
                      cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]\n       \
-                     cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>]";
+                     cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>] [--report <out.html>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -266,16 +266,19 @@ fn cmd_bench(args: &[String]) -> ExitCode {
 fn cmd_ui_diff(args: &[String]) -> ExitCode {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let (mut allowed, mut only) = (None::<PathBuf>, Vec::new());
+    let mut report = None::<PathBuf>;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--allowed" | "--only" => {
+            "--allowed" | "--only" | "--report" => {
                 let Some(v) = args.get(i + 1) else {
                     eprintln!("{} needs a value\n{USAGE}", args[i]);
                     return ExitCode::from(64);
                 };
                 if args[i] == "--allowed" {
                     allowed = Some(PathBuf::from(v));
+                } else if args[i] == "--report" {
+                    report = Some(PathBuf::from(v));
                 } else {
                     only = v.split(',').filter(|p| !p.is_empty()).map(str::to_string).collect();
                 }
@@ -303,7 +306,7 @@ fn cmd_ui_diff(args: &[String]) -> ExitCode {
         allowed: allowed.as_deref(),
         only,
     };
-    match uidiff::run(&opts) {
+    match uidiff::run_report(&opts, report.as_deref()) {
         Ok((report, ok)) => {
             print!("{report}");
             if ok {

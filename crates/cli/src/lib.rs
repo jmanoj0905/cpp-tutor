@@ -6,3 +6,4 @@ pub use jsonv;
 pub mod record;
 pub mod show;
 pub mod uidiff;
+pub mod uireport;

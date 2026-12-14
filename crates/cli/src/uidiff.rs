@@ -1,5 +1,6 @@
 //! `cpp-tutor ui-diff`: compare the web and desktop UI scenes of each case,
 //! classify differences against the allowlist and report the rest.
+use crate::uireport::{make_heat_maps, write_report_with, CaseReport, Summary};
 use layout::scene::{Border, BorderStyle, Edge, Node, Scene};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -408,6 +409,13 @@ pub struct Options<'a> {
 /// Compare every case present in either directory. Returns the report and
 /// whether everything is classified (no unclassified, stale or too-broad item).
 pub fn run(opts: &Options) -> Result<(String, bool), String> {
+    run_report(opts, None)
+}
+
+/// [`run`], and when `report` is given also write the review page there with
+/// pixel heat maps beside it (`<dir of report>/heat/<case>.png`). The page is
+/// written whether or not there are diffs and never changes the result.
+pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool), String> {
     let allowed: Vec<Allowed> = match opts.allowed {
         Some(p) => {
             let t = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -419,6 +427,8 @@ pub fn run(opts: &Options) -> Result<(String, bool), String> {
     let cases: BTreeSet<&String> = web.keys().chain(desktop.keys()).collect();
     let (mut diffs, mut scenes, mut lines) = (Vec::new(), Vec::new(), Vec::new());
     let mut one_sided = 0;
+    let mut one_sided_notes = Vec::new();
+    let mut case_nodes: Vec<(String, f32, Vec<Node>, Vec<Node>)> = Vec::new();
     for case in cases {
         match (web.get(case), desktop.get(case)) {
             (Some(w), Some(d)) => {
@@ -426,17 +436,20 @@ pub fn run(opts: &Options) -> Result<(String, bool), String> {
                 filter_only(&mut w, &opts.only);
                 filter_only(&mut d, &opts.only);
                 diffs.extend(diff_scenes(&w, &d));
+                case_nodes.push((case.clone(), d.scale, w.nodes.clone(), d.nodes.clone()));
                 scenes.push(w);
                 scenes.push(d);
             }
             (Some(_), None) => {
                 one_sided += 1;
+                one_sided_notes.push(format!("{case}: only on the web side"));
                 lines.push(format!(
                     "unclassified {case}: case present only on the web side"
                 ));
             }
             _ => {
                 one_sided += 1;
+                one_sided_notes.push(format!("{case}: only on the desktop side"));
                 lines.push(format!(
                     "unclassified {case}: case present only on the desktop side"
                 ));
@@ -466,6 +479,48 @@ pub fn run(opts: &Options) -> Result<(String, bool), String> {
             "allowlist entry {i} matches more than {MAX_ENTRY_NODES} nodes in one case: {}",
             entry(i)
         ));
+    }
+    if let Some(out) = report {
+        let summary = Summary {
+            stale: r.stale.iter().map(|&i| entry(i)).collect(),
+            too_broad: r.too_broad.iter().map(|&i| entry(i)).collect(),
+            one_sided: one_sided_notes,
+            scales: case_nodes.iter().map(|c| (c.0.clone(), c.1)).collect(),
+        };
+        let reports: Vec<CaseReport> = case_nodes
+            .into_iter()
+            .map(|(case, _, nodes_web, nodes_desktop)| {
+                let mine = |d: &&Diff| d.case == case;
+                let diffs = r
+                    .unclassified
+                    .iter()
+                    .filter(mine)
+                    .map(|d| (d.clone(), None))
+                    .chain(
+                        r.classified
+                            .iter()
+                            .filter(|(d, _)| d.case == case)
+                            .map(|(d, i)| (d.clone(), Some(allowed[*i].reason.clone()))),
+                    )
+                    .collect();
+                CaseReport {
+                    web_png: opts.web_dir.join(format!("{case}.png")),
+                    desktop_png: opts.desktop_dir.join(format!("{case}.png")),
+                    heat_png: out
+                        .parent()
+                        .unwrap_or(Path::new(""))
+                        .join("heat")
+                        .join(format!("{case}.png")),
+                    case,
+                    diffs,
+                    nodes_web,
+                    nodes_desktop,
+                }
+            })
+            .collect();
+        make_heat_maps(&reports);
+        write_report_with(out, &reports, &summary)
+            .map_err(|e| format!("{}: {e}", out.display()))?;
     }
     let failures = r.unclassified.len() + one_sided + r.stale.len() + r.too_broad.len();
     lines.push(format!(
