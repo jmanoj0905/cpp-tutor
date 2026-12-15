@@ -33,7 +33,10 @@ pub struct Summary {
 /// Per-pixel difference over the intersection of the two images: red with
 /// alpha equal to the largest channel delta; unchanged pixels are transparent.
 pub fn heatmap(web: &RgbaImage, desktop: &RgbaImage) -> RgbaImage {
-    let (w, h) = (web.width().min(desktop.width()), web.height().min(desktop.height()));
+    let (w, h) = (
+        web.width().min(desktop.width()),
+        web.height().min(desktop.height()),
+    );
     let mut out = RgbaImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
@@ -121,7 +124,10 @@ fn kind_name(k: DiffKind) -> &'static str {
 
 /// JSON safe to embed in a `<script>` element.
 fn script_json(v: &serde_json::Value) -> String {
-    v.to_string().replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026")
+    v.to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
 }
 
 fn rects(nodes: &[Node]) -> serde_json::Value {
@@ -147,18 +153,31 @@ fn list(title: &str, items: &[String]) -> String {
     if items.is_empty() {
         return String::new();
     }
-    let li: String = items.iter().map(|i| format!("<li>{}</li>", esc(i))).collect();
-    format!("<div class=\"note\"><b>{}</b><ul>{li}</ul></div>", esc(title))
+    let li: String = items
+        .iter()
+        .map(|i| format!("<li>{}</li>", esc(i)))
+        .collect();
+    format!(
+        "<div class=\"note\"><b>{}</b><ul>{li}</ul></div>",
+        esc(title)
+    )
 }
 
 pub fn write_report_with(out: &Path, cases: &[CaseReport], summary: &Summary) -> io::Result<()> {
     let base = out.parent().map(Path::to_path_buf).unwrap_or_default();
-    let base = if base.as_os_str().is_empty() { PathBuf::from(".") } else { base };
+    let base = if base.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        base
+    };
     let unclassified: usize = cases
         .iter()
         .map(|c| c.diffs.iter().filter(|(_, r)| r.is_none()).count())
         .sum();
-    let classified: usize = cases.iter().map(|c| c.diffs.iter().filter(|(_, r)| r.is_some()).count()).sum();
+    let classified: usize = cases
+        .iter()
+        .map(|c| c.diffs.iter().filter(|(_, r)| r.is_some()).count())
+        .sum();
     let mut body = String::new();
     body.push_str(&format!(
         "<header><h1>ui-diff review</h1><p>{} cases, <span class=\"bad\">{unclassified} unclassified</span>, {classified} classified, {} stale, {} too broad. Left/Right arrows move between cases.</p>",
@@ -167,7 +186,10 @@ pub fn write_report_with(out: &Path, cases: &[CaseReport], summary: &Summary) ->
         summary.too_broad.len()
     ));
     body.push_str(&list("Stale allowlist entries", &summary.stale));
-    body.push_str(&list("Allowlist entries matching too many nodes", &summary.too_broad));
+    body.push_str(&list(
+        "Allowlist entries matching too many nodes",
+        &summary.too_broad,
+    ));
     body.push_str(&list("Cases present on one side only", &summary.one_sided));
     body.push_str("</header>");
     let mut data = serde_json::Map::new();
@@ -194,8 +216,13 @@ pub fn write_report_with(out: &Path, cases: &[CaseReport], summary: &Summary) ->
         if has_both {
             // Overlaid images are sized against the web image's natural size so
             // screenshots of different sizes line up at the top-left corner.
-            let pct = |p: &Path| match (image::image_dimensions(p), image::image_dimensions(&c.web_png)) {
-                (Ok((w, _)), Ok((ww, _))) if ww > 0 => format!("width:{}%", fmt_pct(w as f64 / ww as f64 * 100.0)),
+            let pct = |p: &Path| match (
+                image::image_dimensions(p),
+                image::image_dimensions(&c.web_png),
+            ) {
+                (Ok((w, _)), Ok((ww, _))) if ww > 0 => {
+                    format!("width:{}%", fmt_pct(w as f64 / ww as f64 * 100.0))
+                }
                 _ => "width:100%".to_string(),
             };
             s.push_str(&format!(

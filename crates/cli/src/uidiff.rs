@@ -429,7 +429,11 @@ fn whole_case(case: &str, on_web: bool) -> Diff {
     Diff {
         case: case.into(),
         id: "(whole case)".into(),
-        kind: if on_web { DiffKind::Missing } else { DiffKind::Extra },
+        kind: if on_web {
+            DiffKind::Missing
+        } else {
+            DiffKind::Extra
+        },
         web: if on_web { "present" } else { "absent" }.into(),
         desktop: if on_web { "absent" } else { "present" }.into(),
     }
@@ -481,7 +485,13 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
             }
             (Some(w), None) => {
                 one_sided += 1;
-                one_sided_diffs.push((case.clone(), whole_case(case, true), w.scale, w.nodes.clone(), true));
+                one_sided_diffs.push((
+                    case.clone(),
+                    whole_case(case, true),
+                    w.scale,
+                    w.nodes.clone(),
+                    true,
+                ));
                 one_sided_notes.push(format!("{case}: only on the web side"));
                 lines.push(format!(
                     "unclassified {case}: case present only on the web side"
@@ -490,7 +500,13 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
             (None, d) => {
                 let d = d.expect("case came from one of the two maps");
                 one_sided += 1;
-                one_sided_diffs.push((case.clone(), whole_case(case, false), d.scale, d.nodes.clone(), false));
+                one_sided_diffs.push((
+                    case.clone(),
+                    whole_case(case, false),
+                    d.scale,
+                    d.nodes.clone(),
+                    false,
+                ));
                 one_sided_notes.push(format!("{case}: only on the desktop side"));
                 lines.push(format!(
                     "unclassified {case}: case present only on the desktop side"
@@ -572,7 +588,11 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
             reports.push(CaseReport {
                 web_png: opts.web_dir.join(format!("{case}.png")),
                 desktop_png: opts.desktop_dir.join(format!("{case}.png")),
-                heat_png: out.parent().unwrap_or(Path::new("")).join("heat").join(format!("{case}.png")),
+                heat_png: out
+                    .parent()
+                    .unwrap_or(Path::new(""))
+                    .join("heat")
+                    .join(format!("{case}.png")),
                 case,
                 diffs: vec![(diff, None)],
                 nodes_web: if on_web { nodes.clone() } else { Vec::new() },

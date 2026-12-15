@@ -280,7 +280,11 @@ fn cmd_ui_diff(args: &[String]) -> ExitCode {
                 } else if args[i] == "--report" {
                     report = Some(PathBuf::from(v));
                 } else {
-                    only = v.split(',').filter(|p| !p.is_empty()).map(str::to_string).collect();
+                    only = v
+                        .split(',')
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_string)
+                        .collect();
                 }
                 i += 2;
             }

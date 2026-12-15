@@ -250,7 +250,9 @@ pub struct WallLimit(std::sync::Arc<AtomicU64>);
 
 impl WallLimit {
     pub fn new(limit: Duration) -> Self {
-        WallLimit(std::sync::Arc::new(AtomicU64::new(limit.as_millis() as u64)))
+        WallLimit(std::sync::Arc::new(
+            AtomicU64::new(limit.as_millis() as u64),
+        ))
     }
     pub fn get(&self) -> Duration {
         Duration::from_millis(self.0.load(Ordering::Acquire))

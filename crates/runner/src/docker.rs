@@ -1,6 +1,6 @@
 use crate::{
-    parse_timings, recording_at, servable, CancelToken, Limits, Phase, RecordError, RecordRequest, Recording, StageTimes, WallLimit, LOG_BUDGET,
-    WALL_TIMEOUT,
+    parse_timings, recording_at, servable, CancelToken, Limits, Phase, RecordError, RecordRequest,
+    Recording, StageTimes, WallLimit, LOG_BUDGET, WALL_TIMEOUT,
 };
 use std::{
     fs,
@@ -168,9 +168,9 @@ impl WarmContainer {
         };
         match agent.lines.recv_timeout(Duration::from_secs(10)) {
             Ok(line)
-                if line.strip_prefix("ready ").is_some_and(|p| {
-                    !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
-                }) =>
+                if line
+                    .strip_prefix("ready ")
+                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) =>
             {
                 agent.pid = line["ready ".len()..].to_string();
                 Ok(agent)
@@ -278,7 +278,8 @@ impl WarmContainer {
             fs::write(self.scratch.join(req.lang.file_name()), &req.src)?;
             let agent = slot.as_mut().unwrap();
             let exec_start = asked.elapsed();
-            let sent = writeln!(agent.stdin, "{}", req.lang.arg()).and_then(|_| agent.stdin.flush());
+            let sent =
+                writeln!(agent.stdin, "{}", req.lang.arg()).and_then(|_| agent.stdin.flush());
             let run = match sent {
                 Ok(()) => self.watch(agent, cancel, progress, &target, wall),
                 Err(_) => Watched::Ended(JobEnd::AgentLost),

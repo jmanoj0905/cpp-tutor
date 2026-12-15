@@ -264,10 +264,18 @@ fn no_speculation_while_playing_back() {
 
 #[test]
 fn edit_cancels_running_speculation() {
-    let (spec, fx) = reduce_spec(&spec_of("a", 7, false), &RunState::Idle, &RunEvent::Edited, IMG);
+    let (spec, fx) = reduce_spec(
+        &spec_of("a", 7, false),
+        &RunState::Idle,
+        &RunEvent::Edited,
+        IMG,
+    );
     // Nothing live remains, and the stale key isn't remembered as recorded.
     assert!(spec.is_none_or(|s| s.done && s.key != runner::run_key_for(&req("a"), IMG)));
-    assert!(matches!(fx.as_slice(), [Effect::CancelSpeculate(7)]), "{fx:?}");
+    assert!(
+        matches!(fx.as_slice(), [Effect::CancelSpeculate(7)]),
+        "{fx:?}"
+    );
     // A finished speculation stays: its run is in the cache.
     let done = spec_of("a", 7, true);
     let (spec, fx) = reduce_spec(&done, &RunState::Idle, &RunEvent::Edited, IMG);
@@ -279,7 +287,12 @@ fn edit_cancels_running_speculation() {
 fn speculation_ids_never_repeat() {
     // An id reused after a cancel would be routed to an earlier adoption
     // of the same id, losing its result (Visualize then hangs).
-    let (spec, _) = reduce_spec(&spec_of("a", 7, false), &RunState::Idle, &RunEvent::Edited, IMG);
+    let (spec, _) = reduce_spec(
+        &spec_of("a", 7, false),
+        &RunState::Idle,
+        &RunEvent::Edited,
+        IMG,
+    );
     let (spec, _) = reduce_spec(&spec, &RunState::Idle, &due_event("b", false), IMG);
     assert!(spec.as_ref().unwrap().id > 7, "{spec:?}");
     let (_, spec, _) = reduce_with_spec(
@@ -291,7 +304,15 @@ fn speculation_ids_never_repeat() {
     let (spec, _) = reduce_spec(&spec, &RunState::Idle, &due_event("c", false), IMG);
     assert!(spec.as_ref().unwrap().id > 7, "{spec:?}");
     // A cancelled speculation's key may be speculated again.
-    let (spec, _) = reduce_spec(&spec_of("a", 7, false), &RunState::Idle, &RunEvent::Edited, IMG);
+    let (spec, _) = reduce_spec(
+        &spec_of("a", 7, false),
+        &RunState::Idle,
+        &RunEvent::Edited,
+        IMG,
+    );
     let (spec, fx) = reduce_spec(&spec, &RunState::Idle, &due_event("a", false), IMG);
-    assert!(matches!(fx.as_slice(), [Effect::StartSpeculate(..)]), "{fx:?} {spec:?}");
+    assert!(
+        matches!(fx.as_slice(), [Effect::StartSpeculate(..)]),
+        "{fx:?} {spec:?}"
+    );
 }

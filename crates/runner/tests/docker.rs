@@ -178,8 +178,7 @@ fn agent_runs_two_jobs_back_to_back() {
     assert_eq!(program_stdout(&b), "2\n");
     // stdin still reaches the program through the agent.
     let echo = RecordRequest {
-        src: "#include <iostream>\nint main() { int x; std::cin >> x; std::cout << x * 2; }"
-            .into(),
+        src: "#include <iostream>\nint main() { int x; std::cin >> x; std::cout << x * 2; }".into(),
         lang: Lang::Cpp,
         stdin: "21".into(),
     };
@@ -281,7 +280,8 @@ fn speculative_wall_timeout_not_served_from_cache() {
     assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
     let warm = WarmContainer::start().expect("warm container");
     let mut req = spin();
-    req.src.push_str(&format!("\n// {:?}\n", std::time::Instant::now()));
+    req.src
+        .push_str(&format!("\n// {:?}\n", std::time::Instant::now()));
     let key = runner::run_key_for(&req, warm.image_id());
     let t = std::time::Instant::now();
     let result = warm.record_with_wall(
@@ -428,8 +428,14 @@ fn speculative_runs_respect_cache_cap() {
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
     runner::enforce_cap(&root, sizes[1] + 1).unwrap();
-    assert!(!root.join(dirs[0].file_name().unwrap()).exists(), "oldest kept");
-    assert!(root.join(dirs[1].file_name().unwrap()).exists(), "newest evicted");
+    assert!(
+        !root.join(dirs[0].file_name().unwrap()).exists(),
+        "oldest kept"
+    );
+    assert!(
+        root.join(dirs[1].file_name().unwrap()).exists(),
+        "newest evicted"
+    );
     let _ = std::fs::remove_dir_all(&root);
     for d in dirs {
         let _ = std::fs::remove_dir_all(d);

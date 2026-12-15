@@ -1,5 +1,5 @@
-use cpp_tutor_cli::uireport::{heatmap, write_report, CaseReport};
 use cpp_tutor_cli::uidiff::{run_report, Diff, DiffKind, Options};
+use cpp_tutor_cli::uireport::{heatmap, write_report, CaseReport};
 use image::{Rgba, RgbaImage};
 use layout::scene::{Node, Scene};
 use std::path::{Path, PathBuf};
@@ -95,7 +95,10 @@ fn report_has_one_section_per_case_and_works_offline() {
     assert!(!html.contains(dir.to_str().unwrap()), "no absolute paths");
     assert!(html.contains("known &lt;b&gt;reason"), "reason is escaped");
     // unclassified comes before classified
-    assert!(html.find("class=\"diff unclassified\"").unwrap() < html.find("class=\"diff classified\"").unwrap());
+    assert!(
+        html.find("class=\"diff unclassified\"").unwrap()
+            < html.find("class=\"diff classified\"").unwrap()
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -124,7 +127,11 @@ fn run_report_writes_page_and_heat_maps_and_keeps_exit_status() {
             scale: 2.0,
             nodes: vec![node("a", [x, 0.0, 5.0, 5.0])],
         };
-        std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string(&s).unwrap()).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.json")),
+            serde_json::to_string(&s).unwrap(),
+        )
+        .unwrap();
         RgbaImage::from_pixel(2, 2, Rgba([px, 0, 0, 255]))
             .save(dir.join(format!("{name}.png")))
             .unwrap();
@@ -132,7 +139,12 @@ fn run_report_writes_page_and_heat_maps_and_keeps_exit_status() {
     put(&web, "c", 0.0, 0);
     put(&desk, "c", 9.0, 40);
     let out = root.join("rep/report.html");
-    let opts = Options { web_dir: &web, desktop_dir: &desk, allowed: None, only: vec![] };
+    let opts = Options {
+        web_dir: &web,
+        desktop_dir: &desk,
+        allowed: None,
+        only: vec![],
+    };
     let (_, ok) = run_report(&opts, Some(&out)).unwrap();
     assert!(!ok);
     let html = std::fs::read_to_string(&out).unwrap();
@@ -147,15 +159,25 @@ fn run_report_writes_page_and_heat_maps_and_keeps_exit_status() {
 fn overlay_sizes_images_against_the_web_image() {
     let dir = tmp("overlay");
     let c = case(&dir, "a");
-    for (p, w, h) in [(&c.web_png, 100, 50), (&c.desktop_png, 50, 50), (&c.heat_png, 50, 50)] {
+    for (p, w, h) in [
+        (&c.web_png, 100, 50),
+        (&c.desktop_png, 50, 50),
+        (&c.heat_png, 50, 50),
+    ] {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         RgbaImage::new(w, h).save(p).unwrap();
     }
     let out = dir.join("out/report.html");
     write_report(&out, &[c]).unwrap();
     let html = std::fs::read_to_string(&out).unwrap();
-    assert!(html.contains("alt=\"desktop\" style=\"width:50%;opacity:0.5\""), "{html}");
-    assert!(html.contains("alt=\"heat map\" style=\"width:50%\""), "{html}");
+    assert!(
+        html.contains("alt=\"desktop\" style=\"width:50%;opacity:0.5\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("alt=\"heat map\" style=\"width:50%\""),
+        "{html}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -166,20 +188,37 @@ fn header_totals_match_the_cli_and_one_sided_cases_get_a_section() {
     std::fs::create_dir_all(&web).unwrap();
     std::fs::create_dir_all(&desk).unwrap();
     let put = |dir: &Path, name: &str| {
-        let s = Scene { case: name.into(), window: [4.0, 4.0], scale: 2.0, nodes: vec![node("a", [0.0; 4])] };
-        std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string(&s).unwrap()).unwrap();
+        let s = Scene {
+            case: name.into(),
+            window: [4.0, 4.0],
+            scale: 2.0,
+            nodes: vec![node("a", [0.0; 4])],
+        };
+        std::fs::write(
+            dir.join(format!("{name}.json")),
+            serde_json::to_string(&s).unwrap(),
+        )
+        .unwrap();
     };
     put(&web, "same");
     put(&desk, "same");
     put(&web, "lonely");
     RgbaImage::new(2, 2).save(web.join("lonely.png")).unwrap();
     let out = root.join("report.html");
-    let opts = Options { web_dir: &web, desktop_dir: &desk, allowed: None, only: vec![] };
+    let opts = Options {
+        web_dir: &web,
+        desktop_dir: &desk,
+        allowed: None,
+        only: vec![],
+    };
     let (cli, ok) = run_report(&opts, Some(&out)).unwrap();
     assert!(!ok);
     assert!(cli.contains("1 unclassified, 0 classified"), "{cli}");
     let html = std::fs::read_to_string(&out).unwrap();
-    assert!(html.contains("1 unclassified</span>, 0 classified"), "{html}");
+    assert!(
+        html.contains("1 unclassified</span>, 0 classified"),
+        "{html}"
+    );
     assert!(html.contains("data-case=\"lonely\""));
     assert!(html.contains("src=\"web/lonely.png\""));
     assert!(html.contains("no desktop screenshot"));

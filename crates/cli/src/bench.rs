@@ -398,7 +398,11 @@ pub fn stages(repo: &Path, files: &[PathBuf], runs: usize, cold: bool) -> Result
                 if c.is_empty() {
                     "-".into()
                 } else {
-                    format!("{:.0} / {:.0}", ms_f(median(c.clone())), ms_f(p95(c.clone())))
+                    format!(
+                        "{:.0} / {:.0}",
+                        ms_f(median(c.clone())),
+                        ms_f(p95(c.clone()))
+                    )
                 }
             })
             .collect();
