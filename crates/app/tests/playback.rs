@@ -450,13 +450,24 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
     // Edit-mode clicks place the cursor and never toggle; breakpoints
     // survive Stop and the next trace.
     click_node(&ctx, &mut s, &mut ed, "code.line[7]");
+    click_node(&ctx, &mut s, &mut ed, "code.line[2]");
     s.dispatch(RunEvent::Esc);
     paint(&ctx, &mut s, &mut ed, vec![]);
     click_node(&ctx, &mut s, &mut ed, "code.line[4]");
     assert_eq!(
         s.player.breakpoints.iter().copied().collect::<Vec<_>>(),
-        [7]
+        [2, 7]
     );
+    // While editing the bars stay (the site hands the editor its
+    // breakpoints too); none is dead without a trace.
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    for line in [2, 7] {
+        let bar = get(&nodes, &format!("code.breakpoint[{line}]"));
+        assert_eq!(bar.fill, Some(css(Theme::RED)));
+        assert_eq!(get(&nodes, &format!("code.line[{line}]")).opacity, 1.);
+    }
+    assert!(find(&nodes, "code.dead[2]").is_none());
+    s.player.toggle_breakpoint(2);
     let recording = runner::record_compat(&s.source, s.lang, "").unwrap();
     let session = std::sync::Arc::new(engine::Session::open(&recording).unwrap());
     s.run = RunState::Indexing;
@@ -506,17 +517,4 @@ fn compile_error_marks_its_line_until_the_next_visualize() {
     let nodes = scene(&ctx, &mut s, &mut ed);
     assert!(find(&nodes, "code.marker.error").is_none());
     assert!(nodes.iter().all(|n| !n.id.ends_with(".inset")));
-}
-
-/// The web case loads a fixture's `.json` `code`; the desktop opens the
-/// `.cpp`. For ub/invalid-read only the `.cpp` ends in a newline, so the
-/// desktop has an empty seventh line the site does not (allowlisted).
-#[test]
-fn ub_fixture_web_code_lacks_the_cpp_trailing_newline() {
-    let cpp = include_str!("../../../tests/fixtures/ub/invalid-read.cpp");
-    let json: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/ub/invalid-read.json")).unwrap();
-    let web = json["code"].as_str().unwrap();
-    assert_eq!(format!("{web}\n"), cpp);
-    assert_eq!((web.split('\n').count(), cpp.split('\n').count()), (6, 7));
 }

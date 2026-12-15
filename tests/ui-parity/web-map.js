@@ -475,8 +475,9 @@ function uiParityWalk(opts) {
   // inside .cm-scroller (z-index 0), so the whole editor, gutter included,
   // still paints under the help backdrop (z-index 50). Nested orders are not
   // recorded; ui-diff compares z only across those outermost contexts.
-  // (Every element that sets z-index here is positioned or a flex item, so a
-  // set z-index is what makes the stacking context.)
+  // Only a positioned element with a z-index counts. Stacking contexts made
+  // any other way (a z-index on a static flex item, opacity, transform) are
+  // not seen, so a node inside one takes the z of the next counted ancestor.
   function zIndex(el) {
     let z = 0;
     for (let n = el; n && n.nodeType === 1; n = n.parentElement) {

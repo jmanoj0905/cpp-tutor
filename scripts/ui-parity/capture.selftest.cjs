@@ -14,7 +14,7 @@ const os = require('os');
 const path = require('path');
 
 const CAPTURE = path.join(__dirname, 'capture.cjs');
-const CASES = ['stl-node-containers', 'dp-compile-error'];
+const CASES = ['stl-node-containers', 'dp-compile-error', 'stl-node-containers-help'];
 // The site's stylesheet puts all data and chrome text at 11-13px. Two families
 // sit outside that range on purpose and are named here so nothing else can:
 // the CodeMirror editor (14px: code lines, gutters, fold markers and the
@@ -23,6 +23,8 @@ const CASES = ['stl-node-containers', 'dp-compile-error'];
 const DATA_SIZES = new Set([11, 12, 13]);
 const EDITOR_14 = /^code\.((line|gutter|fold)\[\d+\]|marker\.error)$/;
 const CAPTION_10 = /\/(type|label)$/;
+// The help panel's × is a bare <button> at the UA's 13.33px.
+const UA_BUTTON = new Set(['help.close']);
 
 let failures = 0;
 function check(ok, message) {
@@ -57,12 +59,36 @@ try {
     check(scene.case === id, `${id}: scene.case is ${scene.case}`);
     check(scene.nodes.length > 20, `${id}: only ${scene.nodes.length} nodes`);
     check(ids.size === scene.nodes.length, `${id}: duplicate node ids`);
-    const required = id === 'stl-node-containers'
-      ? ['topbar', 'vcr.next', 'code.line[1]']
-      : ['topbar', 'code.line[1]', 'error'];
+    const required = {
+      'stl-node-containers': ['topbar', 'vcr.next', 'code.line[1]'],
+      'dp-compile-error': ['topbar', 'code.line[1]', 'error'],
+      'stl-node-containers-help': ['help', 'help.backdrop', 'code.gutters'],
+    }[id];
     for (const want of required) check(ids.has(want), `${id}: no node ${want}`);
     if (id === 'stl-node-containers') {
       check([...ids].some((n) => n.startsWith('frame[0:main]/')), `${id}: no frame[0:main]/... node`);
+    }
+    const byId = new Map(scene.nodes.map((n) => [n.id, n]));
+    if (id === 'stl-node-containers') {
+      // z is the outermost stacking context's: CodeMirror's gutter (z-index
+      // 200) is inside .cm-scroller (z-index 0), so no code node has a z.
+      const zs = scene.nodes.filter((n) => n.id.startsWith('code') && n.z !== undefined);
+      check(zs.length === 0, `${id}: code nodes with z: ${zs.map((n) => `${n.id}=${n.z}`).join(', ')}`);
+      // textStyle: the current line number (the just-executed line 21) is
+      // the bold ink span, not the dimmed gutter cell around it.
+      const cur = byId.get('code.gutter[21]');
+      check(cur && cur.text === '21' && cur.font && cur.font.weight === 700 && cur.color === '#111111',
+        `${id}: current line number is ${JSON.stringify(cur)}`);
+      const other = byId.get('code.gutter[20]');
+      check(other && other.font && other.font.weight === 400 && other.color !== '#111111',
+        `${id}: a non-current line number is ${JSON.stringify(other)}`);
+    }
+    if (id === 'stl-node-containers-help') {
+      const backdrop = byId.get('help.backdrop');
+      const gutters = byId.get('code.gutters');
+      check(backdrop && backdrop.z === 50, `${id}: help.backdrop z is ${backdrop && backdrop.z}`);
+      check(gutters && (gutters.z || 0) < (backdrop && backdrop.z),
+        `${id}: code.gutters (z ${gutters && gutters.z}) is not below help.backdrop`);
     }
     for (const n of scene.nodes) {
       if (n.font) check([400, 500, 700].includes(n.font.weight), `${id}: ${n.id} has font weight ${n.font.weight}, not a loaded face`);
@@ -70,7 +96,8 @@ try {
       const size = n.font && n.font.size;
       const ok = DATA_SIZES.has(size)
         || (size === 14 && EDITOR_14.test(n.id))
-        || (size === 10 && CAPTION_10.test(n.id));
+        || (size === 10 && CAPTION_10.test(n.id))
+        || (size === 13.33 && UA_BUTTON.has(n.id));
       check(ok, `${id}: ${n.id} has text at font size ${size}`);
     }
   }

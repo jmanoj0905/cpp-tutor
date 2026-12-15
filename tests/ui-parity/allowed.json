@@ -3,21 +3,21 @@
     "case": "*",
     "id": "vcr.counter",
     "kind": "Text",
-    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: the counter reads one less (\"Step 8 of 9\" for the site's \"Step 9 of 10\"). The wording itself matches.",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652), so the counter's step and total differ (\"Step 8 of 9\" for the site's \"Step 9 of 10\"). The wording matches.",
     "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › counter_reads_step_k_of_n_beside_slider"
   },
   {
     "case": "*",
     "id": "vcr.mark[*]",
     "kind": "Geometry",
-    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's. A mark sits at step/(n-1) of the thumb's travel, so with n one less every mark moves; the desktop places them with the site's markLeft formula for its own n.",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n.",
     "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
   },
   {
     "case": "*",
     "id": "vcr.mark[*]",
     "kind": "Missing",
-    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: one step fewer is one step mark fewer.",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer.",
     "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
   },
   {
@@ -168,20 +168,6 @@
     "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
   },
   {
-    "case": "ub-invalid-read-5",
-    "id": "code.line[7]",
-    "kind": "Extra",
-    "reason": "The web case loads the fixture's .json code, which lacks the .cpp's trailing newline the desktop opens, so the desktop shows an empty seventh line.",
-    "test": "crates/app/tests/playback.rs › ub_fixture_web_code_lacks_the_cpp_trailing_newline"
-  },
-  {
-    "case": "ub-invalid-read-5",
-    "id": "code.gutter[7]",
-    "kind": "Extra",
-    "reason": "The web case loads the fixture's .json code, which lacks the .cpp's trailing newline the desktop opens, so the desktop shows an empty seventh line.",
-    "test": "crates/app/tests/playback.rs › ub_fixture_web_code_lacks_the_cpp_trailing_newline"
-  },
-  {
     "case": "ub-invalid-read-5@1280",
     "id": "code.gutter[*]",
     "kind": "Text",
@@ -215,19 +201,5 @@
     "kind": "Extra",
     "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: the green just-executed arrow is on line 3 (on the site the red arrow and the cross cover line 4 alone).",
     "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
-  },
-  {
-    "case": "ub-invalid-read-5@1280",
-    "id": "code.line[7]",
-    "kind": "Extra",
-    "reason": "The web case loads the fixture's .json code, which lacks the .cpp's trailing newline the desktop opens, so the desktop shows an empty seventh line.",
-    "test": "crates/app/tests/playback.rs › ub_fixture_web_code_lacks_the_cpp_trailing_newline"
-  },
-  {
-    "case": "ub-invalid-read-5@1280",
-    "id": "code.gutter[7]",
-    "kind": "Extra",
-    "reason": "The web case loads the fixture's .json code, which lacks the .cpp's trailing newline the desktop opens, so the desktop shows an empty seventh line.",
-    "test": "crates/app/tests/playback.rs › ub_fixture_web_code_lacks_the_cpp_trailing_newline"
   }
 ]

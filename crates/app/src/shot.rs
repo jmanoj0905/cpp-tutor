@@ -91,6 +91,20 @@ pub struct Automation {
     /// real pointer event must not end it with `PointerGone`.
     parked: bool,
 }
+/// The source a UI parity case shows: like `capture.cjs`'s `loadFixture`,
+/// the fixture JSON's `code` when it has one, else the `.cpp` beside it.
+/// (Some JSON `code` lacks the `.cpp`'s trailing newline.)
+fn case_source(cpp: &Path) -> std::io::Result<String> {
+    let code = std::fs::read_to_string(cpp.with_extension("json"))
+        .ok()
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+        .and_then(|v| v["code"].as_str().map(str::to_owned))
+        .filter(|c| !c.is_empty());
+    match code {
+        Some(code) => Ok(code),
+        None => std::fs::read_to_string(cpp),
+    }
+}
 fn fixture(name: &str) -> PathBuf {
     if Path::new(name).is_file() {
         return name.into();
@@ -285,7 +299,13 @@ impl Automation {
                     }
                 }
             }
-            s.source = match std::fs::read_to_string(&path) {
+            // A UI parity case loads the text the web capture loads.
+            let read = if matches!(self.mode, Mode::Dump { .. }) {
+                case_source(&path)
+            } else {
+                std::fs::read_to_string(&path)
+            };
+            s.source = match read {
                 Ok(src) => src,
                 Err(e) => return self.fail(ctx, &format!("{} {e}", path.display())),
             };
@@ -808,4 +828,23 @@ fn is_user_input(e: &Event) -> bool {
             | Event::Rotate(_)
             | Event::Touch { .. }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A parity dump shows exactly the text the web capture loads: the
+    /// fixture JSON's `code` (ub/invalid-read's lacks the `.cpp`'s final
+    /// newline), else the `.cpp` (dp/compile-error has no `code`).
+    #[test]
+    fn case_source_matches_the_web_capture() {
+        let ub = case_source(&fixture("ub/invalid-read")).unwrap();
+        let cpp = std::fs::read_to_string(fixture("ub/invalid-read")).unwrap();
+        assert_eq!((ub.split('\n').count(), format!("{ub}\n")), (6, cpp));
+        let ce = fixture("dp/compile-error");
+        assert_eq!(
+            case_source(&ce).unwrap(),
+            std::fs::read_to_string(&ce).unwrap()
+        );
+    }
 }

@@ -172,13 +172,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             }
 
             // Over the text: breakpoint bars and the dead line's dimming.
-            let dead = state.player.dead_breakpoint_lines();
+            // The site draws breakpoints in edit mode too; only a trace can
+            // make one dead (edit mode passes no dead lines).
+            let dead = if trace {
+                state.player.dead_breakpoint_lines()
+            } else {
+                Vec::new()
+            };
             let bar = |i: i32| Rect::from_min_size(row(i).min, vec2(geo::BAR_W, lh));
             for i in first..=last {
                 let p = ui.painter();
                 if marks.error == Some(i) {
                     p.rect_filled(bar(i), 0., T::RED);
-                } else if trace && state.player.breakpoints.contains(&i) {
+                } else if state.player.breakpoints.contains(&i) {
                     if dead.contains(&i) {
                         // `opacity: 0.75` over the white pane.
                         p.rect_filled(row(i), 0., T::PANEL.gamma_multiply(0.25));
@@ -196,7 +202,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     if !text.trim().is_empty() {
                         style = style.text(text, FontSpec::mono(px), T::INK);
                     }
-                    let is_dead = trace && dead.contains(&i);
+                    let is_dead = dead.contains(&i);
                     if is_dead {
                         style.opacity = 0.75;
                     }
@@ -215,7 +221,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                         state
                             .scene
                             .node(|| format!("code.dead[{i}]"), bar(i), style);
-                    } else if trace && state.player.breakpoints.contains(&i) {
+                    } else if state.player.breakpoints.contains(&i) {
                         state.scene.node(
                             || format!("code.breakpoint[{i}]"),
                             bar(i),
