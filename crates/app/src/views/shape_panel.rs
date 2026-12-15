@@ -16,12 +16,24 @@ pub struct State {
     pub pan: egui::Vec2,
 }
 
-/// The border of a shape node, when it is not the dotted ink one:
-/// `.shape-node-terminal` is `border-style: double` in `--blue`. At the 1px
-/// width the site gives it, a browser draws a double border as a single solid
-/// line, so it is drawn solid here.
-pub fn node_border(terminal: bool) -> Option<eframe::egui::Color32> {
-    terminal.then_some(T::BLUE)
+/// A terminal shape node's outline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerminalBorder {
+    /// Drawn inside the node, in place of the dotted ink border.
+    pub border: Stroke,
+    /// Drawn outside the node.
+    pub ring: Stroke,
+}
+/// The outline of a shape node, when it is not the dotted ink border.
+/// `.shape-node-terminal` is `border-style: double` in `--blue` plus
+/// `box-shadow: 0 0 0 2px var(--blue)`. At the 1px width the site gives the
+/// border, a browser draws a double border as a single solid line, so it is
+/// drawn solid here; the box-shadow is a 2px blue ring outside the node.
+pub fn node_border(terminal: bool) -> Option<TerminalBorder> {
+    terminal.then_some(TerminalBorder {
+        border: Stroke::new(1., T::BLUE),
+        ring: Stroke::new(2., T::BLUE),
+    })
 }
 pub fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut State) {
     let shapes = shapes_at(s, step);
@@ -152,8 +164,9 @@ fn paint_shape(ui: &mut egui::Ui, shape: &ShapeModel, state: &mut State) {
             );
             painter.rect_filled(r, 0.0, T::PANEL);
             match node_border(n.terminal) {
-                Some(color) => {
-                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+                Some(t) => {
+                    painter.rect_stroke(r, 0.0, t.border, egui::StrokeKind::Inside);
+                    painter.rect_stroke(r, 0.0, t.ring, egui::StrokeKind::Outside);
                 }
                 None => dotted(&painter, r),
             }

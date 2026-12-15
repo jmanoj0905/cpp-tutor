@@ -2,7 +2,7 @@ use cpp_tutor_app::{
     theme::Theme,
     views::{
         graph_panel::{node_look, NodeCues},
-        shape_panel::node_border,
+        shape_panel::{node_border, TerminalBorder},
     },
 };
 use eframe::egui::Stroke;
@@ -58,10 +58,17 @@ fn graph_node_state_cues_follow_the_site() {
     assert_eq!(detached.text, Theme::INK.gamma_multiply(0.4));
 }
 
-/// `.shape-node-terminal`: a double blue border; other nodes keep the dotted
-/// ink one (None).
+/// `.shape-node-terminal`: a blue border (double, drawn solid at 1px) plus
+/// a 2px blue ring outside the node (`box-shadow: 0 0 0 2px`); other nodes
+/// keep the dotted ink border (None).
 #[test]
-fn shape_terminal_node_has_a_double_blue_border() {
-    assert_eq!(node_border(true), Some(Theme::BLUE));
+fn shape_terminal_node_has_a_blue_border_and_outer_ring() {
+    assert_eq!(
+        node_border(true),
+        Some(TerminalBorder {
+            border: Stroke::new(1., Theme::BLUE),
+            ring: Stroke::new(2., Theme::BLUE),
+        })
+    );
     assert_eq!(node_border(false), None);
 }
