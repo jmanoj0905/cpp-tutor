@@ -295,6 +295,36 @@ fn allowlist_case_and_exact_id() {
 }
 
 #[test]
+fn allowlist_index_wildcard_matches_one_indexed_family() {
+    // `vcr.mark[*]` is every step mark: any index, nothing else.
+    let diffs = vec![
+        diff("c", "vcr.mark[0]", DiffKind::Geometry),
+        diff("c", "vcr.mark[16]", DiffKind::Geometry),
+        diff("c", "vcr.mark[x]", DiffKind::Geometry),
+        diff("c", "vcr.mark[3]/y", DiffKind::Geometry),
+        diff("c", "vcr.marks[3]", DiffKind::Geometry),
+        diff("c", "vcr.mark[]", DiffKind::Geometry),
+    ];
+    let allowed = vec![allow("*", "vcr.mark[*]", DiffKind::Geometry)];
+    let r = classify(diffs, &allowed, &[scene(vec![])]);
+    let ids: Vec<&str> = r.classified.iter().map(|(d, _)| d.id.as_str()).collect();
+    assert_eq!(ids, ["vcr.mark[0]", "vcr.mark[16]"]);
+    assert_eq!(r.unclassified.len(), 4);
+    // The 20-node limit still holds per case.
+    let marks = |n: usize| {
+        scene(
+            (0..n)
+                .map(|i| node(&format!("vcr.mark[{i}]"), [0.0; 4]))
+                .collect(),
+        )
+    };
+    assert_eq!(classify(vec![], &allowed, &[marks(21)]).too_broad, vec![0]);
+    assert!(classify(vec![], &allowed, &[marks(20)])
+        .too_broad
+        .is_empty());
+}
+
+#[test]
 fn unused_allowlist_entry_is_stale() {
     let allowed = vec![allow("c", "gone", DiffKind::Missing)];
     let r = classify(vec![], &allowed, &[scene(vec![])]);

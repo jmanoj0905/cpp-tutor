@@ -39,7 +39,8 @@ pub struct Diff {
 #[serde(deny_unknown_fields)]
 pub struct Allowed {
     pub case: String,
-    /// Exact id, or `prefix/**` for the prefix node and its whole subtree.
+    /// Exact id, `prefix/**` for the prefix node and its whole subtree, or
+    /// `name[*]` for every index of one family (see `id_matches`).
     pub id: String,
     pub kind: DiffKind,
     pub reason: String,
@@ -335,11 +336,22 @@ pub fn diff_scenes(web: &Scene, desktop: &Scene) -> Vec<Diff> {
     out
 }
 
+/// An allowlist id pattern: an exact id; `prefix/**` for the prefix node
+/// and its whole subtree; or `name[*]suffix` for one indexed family (any
+/// decimal index, the rest exact), such as `vcr.mark[*]`.
 fn id_matches(pattern: &str, id: &str) -> bool {
-    match pattern.strip_suffix("/**") {
-        Some(prefix) => id == prefix || id.strip_prefix(prefix).is_some_and(|r| r.starts_with('/')),
-        None => pattern == id,
+    if let Some(prefix) = pattern.strip_suffix("/**") {
+        return id == prefix || id.strip_prefix(prefix).is_some_and(|r| r.starts_with('/'));
     }
+    if let Some((head, tail)) = pattern.split_once("[*]") {
+        return id
+            .strip_prefix(head)
+            .and_then(|r| r.strip_prefix('['))
+            .and_then(|r| r.strip_suffix(tail))
+            .and_then(|r| r.strip_suffix(']'))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    }
+    pattern == id
 }
 
 fn case_matches(entry: &str, case: &str) -> bool {
@@ -389,6 +401,7 @@ pub fn classify(diffs: Vec<Diff>, allowed: &[Allowed], scenes: &[Scene]) -> Clas
 /// prefixes: its literal prefix and an `--only` prefix start with one another.
 fn pattern_in_scope(pattern: &str, only: &[String]) -> bool {
     let lit = pattern.strip_suffix("/**").unwrap_or(pattern);
+    let lit = lit.split_once("[*]").map_or(lit, |(head, _)| head);
     only.iter()
         .any(|p| lit.starts_with(p.as_str()) || p.starts_with(lit))
 }

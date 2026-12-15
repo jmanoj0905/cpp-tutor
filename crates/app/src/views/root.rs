@@ -172,8 +172,10 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
             s.scene.node(|| "split".into(), area, NodeStyle::new());
             let (mut left, right) = divider::show(ui, area, s);
             if s.trace() {
-                let bar =
-                    Rect::from_min_max(pos2(left.left(), left.bottom() - vcr::height(s)), left.max);
+                let bar = Rect::from_min_max(
+                    pos2(left.left(), left.bottom() - vcr::height(s, left.width())),
+                    left.max,
+                );
                 left.max.y = bar.top();
                 vcr::show(&mut pane(ui, bar, "vcr"), s)
             } else if reads_stdin(&s.source) {

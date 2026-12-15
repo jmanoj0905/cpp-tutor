@@ -27,3 +27,9 @@ After the actions the pointer is parked at (0, 0) and the scene is taken
 once it is stable. A desktop dump whose state cannot be reached yet (a
 click on an id it does not draw) fails loudly; `ui-parity.sh` lists it and
 `ui-diff` reports the case as present on the web side only.
+
+`allowed.json` classifies known differences. Each entry names a `case` (or
+`*`), a `kind`, a `reason`, the `test` that pins it, and an `id`: exact,
+`prefix/**` for a node and its subtree, or `name[*]` for every index of one
+family (`vcr.mark[*]`). An entry that matches nothing is stale, and one
+that covers more than 20 nodes of a case is too broad; both fail the run.

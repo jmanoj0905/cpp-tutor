@@ -1,1 +1,233 @@
-[]
+[
+  {
+    "case": "*",
+    "id": "vcr.counter",
+    "kind": "Text",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: the counter reads one less (\"Step 8 of 9\" for the site's \"Step 9 of 10\"). The wording itself matches.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › counter_reads_step_k_of_n_beside_slider"
+  },
+  {
+    "case": "*",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's. A mark sits at step/(n-1) of the thumb's travel, so with n one less every mark moves; the desktop places them with the site's markLeft formula for its own n.",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "*",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: one step fewer is one step mark fewer.",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "vcr.slider",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "vcr.counter",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "vcr.slider",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "vcr.counter",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "vcr.slider",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "vcr.counter",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "vcr.slider",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "vcr.counter",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "vcr.slider",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "vcr.counter",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "vcr.slider",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "vcr.counter",
+    "kind": "Geometry",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: \"Step 8 of 9\" is one glyph (7.2 pt) narrower than the site's \"Step 9 of 10\", so the counter, and the slider that fills the rest of the row, differ by that much.",
+    "test": "crates/layout/src/vcr.rs › bar_matches_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "vcr.tick[*]",
+    "kind": "Missing",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: the breakpoint on line 7 is hit at step 5 on the site and step 4 here, so the tick's id (its step) differs.",
+    "test": "crates/app/tests/playback.rs › breakpoints_mark_lines_ticks_and_the_dead_notice; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "vcr.tick[*]",
+    "kind": "Extra",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: the breakpoint on line 7 is hit at step 5 on the site and step 4 here, so the tick's id (its step) differs.",
+    "test": "crates/app/tests/playback.rs › breakpoints_mark_lines_ticks_and_the_dead_notice; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "vcr.tick[*]",
+    "kind": "Missing",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: the breakpoint on line 7 is hit at step 5 on the site and step 4 here, so the tick's id (its step) differs.",
+    "test": "crates/app/tests/playback.rs › breakpoints_mark_lines_ticks_and_the_dead_notice; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "vcr.tick[*]",
+    "kind": "Extra",
+    "reason": "The engine drops the old tracer's duplicated first line stop (gate class S5; MIGRATION.md: Rust omits repeated line stops), so each trace is one step shorter than the site's: the breakpoint on line 7 is hit at step 5 on the site and step 4 here, so the tick's id (its step) differs.",
+    "test": "crates/app/tests/playback.rs › breakpoints_mark_lines_ticks_and_the_dead_notice; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "ub-invalid-read-5",
+    "id": "code.gutter[*]",
+    "kind": "Text",
+    "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: the relative numbers count from line 3, which is the bold current number.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "ub-invalid-read-5",
+    "id": "code.gutter[*]",
+    "kind": "Paint",
+    "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: the relative numbers count from line 3, which is the bold current number.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "ub-invalid-read-5",
+    "id": "code.gutter[*]",
+    "kind": "Type",
+    "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: the relative numbers count from line 3, which is the bold current number.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "ub-invalid-read-5",
+    "id": "code.line[3]",
+    "kind": "Paint",
+    "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: line 3 gets the just-executed tint.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "ub-invalid-read-5",
+    "id": "code.marker.prev",
+    "kind": "Extra",
+    "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: the green just-executed arrow is on line 3 (on the site the red arrow and the cross cover line 4 alone).",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "ub-invalid-read-5",
+    "id": "code.line[7]",
+    "kind": "Extra",
+    "reason": "The web case loads the fixture's .json code, which lacks the .cpp's trailing newline the desktop opens, so the desktop shows an empty seventh line.",
+    "test": "crates/app/tests/playback.rs › ub_fixture_web_code_lacks_the_cpp_trailing_newline"
+  },
+  {
+    "case": "ub-invalid-read-5",
+    "id": "code.gutter[7]",
+    "kind": "Extra",
+    "reason": "The web case loads the fixture's .json code, which lacks the .cpp's trailing newline the desktop opens, so the desktop shows an empty seventh line.",
+    "test": "crates/app/tests/playback.rs › ub_fixture_web_code_lacks_the_cpp_trailing_newline"
+  },
+  {
+    "case": "ub-invalid-read-5@1280",
+    "id": "code.gutter[*]",
+    "kind": "Text",
+    "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: the relative numbers count from line 3, which is the bold current number.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "ub-invalid-read-5@1280",
+    "id": "code.gutter[*]",
+    "kind": "Paint",
+    "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: the relative numbers count from line 3, which is the bold current number.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "ub-invalid-read-5@1280",
+    "id": "code.gutter[*]",
+    "kind": "Type",
+    "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: the relative numbers count from line 3, which is the bold current number.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "ub-invalid-read-5@1280",
+    "id": "code.line[3]",
+    "kind": "Paint",
+    "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: line 3 gets the just-executed tint.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "ub-invalid-read-5@1280",
+    "id": "code.marker.prev",
+    "kind": "Extra",
+    "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: the green just-executed arrow is on line 3 (on the site the red arrow and the cross cover line 4 alone).",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "ub-invalid-read-5@1280",
+    "id": "code.line[7]",
+    "kind": "Extra",
+    "reason": "The web case loads the fixture's .json code, which lacks the .cpp's trailing newline the desktop opens, so the desktop shows an empty seventh line.",
+    "test": "crates/app/tests/playback.rs › ub_fixture_web_code_lacks_the_cpp_trailing_newline"
+  },
+  {
+    "case": "ub-invalid-read-5@1280",
+    "id": "code.gutter[7]",
+    "kind": "Extra",
+    "reason": "The web case loads the fixture's .json code, which lacks the .cpp's trailing newline the desktop opens, so the desktop shows an empty seventh line.",
+    "test": "crates/app/tests/playback.rs › ub_fixture_web_code_lacks_the_cpp_trailing_newline"
+  }
+]

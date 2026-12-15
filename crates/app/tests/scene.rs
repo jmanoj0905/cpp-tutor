@@ -85,21 +85,13 @@ fn scene_rects_independent_of_scale() {
     let b = dump("stl-node-containers", 2, &two);
     let again = dump("stl-node-containers", 2, &dir.join("again"));
     let _ = std::fs::remove_dir_all(&dir);
-    // Nothing time- or pointer-dependent leaks into a scene, except the
-    // elapsed recording time, which is its own node.
-    let timeless = |s: &Scene| {
-        let mut s = s.clone();
-        for n in &mut s.nodes {
-            if n.id == "vcr.elapsed" {
-                n.text = None
-            }
-        }
-        serde_json::to_string(&s).unwrap()
-    };
+    // Nothing time- or pointer-dependent leaks into a scene: the recording
+    // time is only the counter's hover text, as the site shows none.
     assert!(
-        timeless(&b) == timeless(&again),
+        serde_json::to_string(&b).unwrap() == serde_json::to_string(&again).unwrap(),
         "two dumps of one case differ"
     );
+    assert!(!b.nodes.iter().any(|n| n.id == "vcr.elapsed"));
     let text = |id: &str| {
         b.nodes
             .iter()
@@ -113,11 +105,6 @@ fn scene_rects_independent_of_scale() {
         text("vcr.counter")
     );
     assert!(!text("vcr.counter").contains('·'));
-    assert!(
-        text("vcr.elapsed").ends_with(" s"),
-        "{}",
-        text("vcr.elapsed")
-    );
     assert_eq!(
         (a.case.as_str(), a.window, a.scale),
         ("stl-node-containers", [1440., 900.], 1.)

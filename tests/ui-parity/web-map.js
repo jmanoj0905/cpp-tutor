@@ -299,7 +299,8 @@ function uiParityWalk(opts) {
       strip: (el) => el.classList.contains('cm-bp-dead') ? `code.dead[${lineNumber(el)}]`
         : el.classList.contains('cm-bp') ? `code.breakpoint[${lineNumber(el)}]` : null },
     { sel: '.codepanel .cm-cursor-primary', id: 'code.cursor' },
-    { sel: '.codepanel .cm-lineNumbers .cm-gutterElement', id: (el) => { const n = lineAtY(el); return n && `code.gutter[${n}]`; }, text: true },
+    { sel: '.codepanel .cm-lineNumbers .cm-gutterElement', id: (el) => { const n = lineAtY(el); return n && `code.gutter[${n}]`; }, text: true,
+      textStyle: (el) => el.querySelector('.cm-lineNumber-current') || el },
     // A fold gutter row without a marker draws nothing and is skipped.
     { sel: '.codepanel .cm-foldGutter .cm-gutterElement', id: (el) => { const n = label(el) && lineAtY(el); return n && `code.fold[${n}]`; }, text: true, optional: (el) => !label(el) },
     { sel: '.codepanel .exec-arrow.red', id: 'code.marker.next', text: true },
@@ -468,12 +469,21 @@ function uiParityWalk(opts) {
     for (let n = el; n && n.nodeType === 1; n = n.parentElement) o *= parseFloat(getComputedStyle(n).opacity);
     return round(o);
   }
+  // The z-index of the outermost stacking context the element sits in, the
+  // one whose order the page root decides. A z-index only orders siblings
+  // inside its own stacking context: CodeMirror's gutter is z-index 200, but
+  // inside .cm-scroller (z-index 0), so the whole editor, gutter included,
+  // still paints under the help backdrop (z-index 50). Nested orders are not
+  // recorded; ui-diff compares z only across those outermost contexts.
+  // (Every element that sets z-index here is positioned or a flex item, so a
+  // set z-index is what makes the stacking context.)
   function zIndex(el) {
+    let z = 0;
     for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
       const cs = getComputedStyle(n);
-      if (cs.position !== 'static' && cs.zIndex !== 'auto') return parseInt(cs.zIndex, 10) || 0;
+      if (cs.position !== 'static' && cs.zIndex !== 'auto') z = parseInt(cs.zIndex, 10) || 0;
     }
-    return 0;
+    return z;
   }
   // Skip what the learner cannot see: no box, hidden, or clipped away
   // entirely by the viewport or a scrolling ancestor.
@@ -607,9 +617,12 @@ function uiParityWalk(opts) {
       const wantText = typeof rule.text === 'function' ? rule.text(el) : rule.text;
       const text = wantText ? collapse(el.innerText) : '';
       if (text) {
+        // textStyle: the element that actually paints the text, when a child
+        // restyles it (the current line number's bold span).
+        const ts = rule.textStyle ? getComputedStyle(rule.textStyle(el)) : cs;
         node.text = text;
-        node.font = { size: round(parseFloat(cs.fontSize)), weight: drawnWeight(parseInt(cs.fontWeight, 10) || 400) };
-        node.color = hex(cs.color);
+        node.font = { size: round(parseFloat(ts.fontSize)), weight: drawnWeight(parseInt(ts.fontWeight, 10) || 400) };
+        node.color = hex(ts.color);
       }
       extra = decorations(el, id, r, cs, rule);
     }

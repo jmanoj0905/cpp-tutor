@@ -90,8 +90,9 @@ fn cpp_preserves_text_and_colors() {
     }
     assert_eq!(layout(&mut p, "std::vector<λ", 14.).text, "std::vector<λ");
 }
+/// CodeMirror's line box: 1.4 em on Chrome's 1/64 px grid.
 pub fn line_height(size: f32) -> f32 {
-    (size * 1.4).round()
+    layout::code::line_h(size)
 }
 /// Avoid running Tree-sitter on every step and blink of the cursor.
 #[derive(Default)]

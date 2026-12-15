@@ -1,182 +1,197 @@
+//! The step controls under the code, as the site's `Vcr.tsx` draws them:
+//! the slider (dotted track, step marks, breakpoint ticks, square thumb)
+//! with "Step N of M" beside it, the dead-breakpoint notice, and the
+//! button row. Geometry is `layout::vcr`.
 use crate::{
     keymap::Action,
-    scene::{self, glyph_span, FontSpec, Line, NodeStyle},
+    scene::{FontSpec, Line, NodeStyle},
     state::AppState,
-    theme::{dots, Theme as T},
+    theme::{css_text, dots, dotted_in, Theme as T},
 };
 use eframe::egui::*;
-pub fn height(s: &AppState) -> f32 {
-    if s.player.breakpoints.is_empty() {
-        92.
-    } else {
-        126.
-    }
+use layout::vcr;
+
+fn rect(r: layout::Rect) -> Rect {
+    Rect::from_min_max(pos2(r.left, r.top), pos2(r.right, r.bottom))
 }
+
+fn notice(s: &AppState) -> Option<String> {
+    vcr::notice_text(&s.player.dead_breakpoint_lines())
+}
+
+/// The bar's height in a column `width` wide.
+pub fn height(s: &AppState, width: f32) -> f32 {
+    vcr::height(
+        width,
+        notice(s).as_deref(),
+        !s.player.breakpoints.is_empty(),
+    )
+}
+
+/// `.vcr button`: white with a dotted border and 13px ink text; ink with
+/// white text under the pointer; 35% opacity when disabled. Labels that do
+/// not fit break at their space, one line box (17px) each.
+fn button(
+    ui: &mut Ui,
+    s: &mut AppState,
+    id: &'static str,
+    b: vcr::Button,
+    label: &str,
+    enabled: bool,
+) -> bool {
+    let r = rect(b.rect);
+    let response = ui.interact(r, Id::new(id), Sense::click());
+    let response = if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response.on_hover_cursor(CursorIcon::NotAllowed)
+    };
+    let hot = enabled && response.hovered();
+    let alpha = if enabled { 1. } else { 0.35 };
+    let (fill, ink) = if hot {
+        (T::INK, T::WHITE)
+    } else {
+        (T::PANEL, T::INK)
+    };
+    let p = ui.painter();
+    p.rect_filled(r, 0., fill.gamma_multiply(alpha));
+    dotted_in(p, r, T::INK.gamma_multiply(alpha));
+    let font = FontSpec::mono(13.);
+    let parts: Vec<&str> = if b.lines > 1 {
+        label.splitn(2, ' ').collect()
+    } else {
+        vec![label]
+    };
+    for (i, part) in parts.iter().enumerate() {
+        let w = part.chars().count() as f32 * 13. * 0.6;
+        let at = pos2(r.center().x - w / 2., r.top() + 6. + 17. * i as f32);
+        css_text(p, at, part, font, 0., 17., ink.gamma_multiply(alpha), None);
+    }
+    let mut style = NodeStyle::new()
+        .fill(fill)
+        .border(Line::dotted(T::INK))
+        .text(label, font, ink);
+    style.opacity = alpha;
+    s.scene.node(|| id.into(), r, style);
+    enabled && response.clicked()
+}
+
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let r = ui.max_rect();
     let p = ui.painter().clone();
     let n = s.player.len;
+    let index = s.player.index;
     dots(&p, r.left_top(), r.right_top());
     s.scene.node(
         || "vcr".into(),
         r,
         NodeStyle::new().sides(Line::dotted(T::INK), Line::NONE, Line::NONE, Line::NONE),
     );
-    let track = Rect::from_min_max(r.min + vec2(14., 7.), pos2(r.right() - 14., r.top() + 26.));
+    let counter = vcr::counter_text(index, n);
+    let message = notice(s);
+    let clear = !s.player.breakpoints.is_empty();
+    let v = vcr::layout(
+        r.left(),
+        r.top(),
+        r.width(),
+        &counter,
+        message.as_deref(),
+        clear,
+    );
+
+    // The range input: a dotted track through its middle; pressing or
+    // dragging anywhere on it scrubs.
+    let slider = rect(v.slider);
     let drag = ui
-        .interact(track, Id::new("scrub"), Sense::click_and_drag())
+        .interact(slider, Id::new("scrub"), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand);
     if let Some(at) = drag.interact_pointer_pos() {
-        s.player.goto(
-            (remap_clamp(at.x, track.x_range(), 0.0..=1.) * n.saturating_sub(1) as f32).round()
-                as usize,
-        )
+        s.player.goto(vcr::step_at(at.x, n, v.slider))
     }
-    dots(&p, track.left_center(), track.right_center());
-    // The track; its dotted line runs through the middle.
+    let mid = slider.center().y.floor();
+    dots(&p, pos2(slider.left(), mid), pos2(slider.right(), mid));
     s.scene
-        .node(|| "vcr.slider".into(), track, NodeStyle::new());
-    if (2..=60).contains(&n) {
-        for i in 0..n {
-            let x = track.left() + track.width() * i as f32 / (n - 1) as f32;
-            s.scene.node(
-                || format!("vcr.mark[{i}]"),
-                Rect::from_min_max(
-                    pos2(x - 0.5, track.center().y - 2.),
-                    pos2(x + 0.5, track.center().y + 2.),
-                ),
-                NodeStyle::new().fill(T::INK_SOFT),
-            );
-            p.vline(
-                x,
-                track.center().y - 2. ..=track.center().y + 2.,
-                Stroke::new(1., T::INK_SOFT),
-            );
-        }
-    }
-    if !s.player.breakpoints.is_empty() {
-        let clear = Rect::from_min_size(pos2(r.left() + 8., r.top() + 94.), vec2(66., 24.));
-        let dead = s.player.dead_breakpoint_lines();
-        let message = if dead.is_empty() {
-            format!("{} marked", s.player.breakpoints.len())
-        } else {
-            format!(
-                "Unreached {}",
-                dead.iter()
-                    .map(i32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
-        let notice = Rect::from_min_max(clear.right_top() + vec2(7., 0.), r.max);
-        let color = if dead.is_empty() { T::INK_SOFT } else { T::RED };
-        let at = crate::theme::text(
-            &ui.painter_at(notice),
-            notice.left_center(),
-            &message,
-            11.,
-            color,
-        );
-        let viewport = s.scene.clip(notice);
+        .node(|| "vcr.slider".into(), slider, NodeStyle::new());
+    for (i, _) in vcr::marks(n, v.slider.left, slider.width())
+        .iter()
+        .enumerate()
+    {
+        let m = rect(vcr::mark(i, n, v.slider));
+        p.rect_filled(m, 0., T::INK_SOFT);
         s.scene.node(
-            || "vcr.notice".into(),
-            at,
-            NodeStyle::new().text(&message, FontSpec::mono(11.), color),
+            || format!("vcr.mark[{i}]"),
+            m,
+            NodeStyle::new().fill(T::INK_SOFT),
         );
-        s.scene.clip(viewport);
-        ui.interact(notice, Id::new("breakpoint-status"), Sense::hover())
-            .on_hover_text(message);
-        if scene::button(
-            ui,
-            &mut s.scene,
-            || "vcr.clear".into(),
-            clear,
-            "Clear",
-            None,
-        ) {
-            s.player.clear();
-        }
     }
     for &i in s.player.hits() {
-        let x = track.left() + track.width() * i as f32 / (n - 1).max(1) as f32;
+        let t = rect(vcr::tick_on(i, n, v.slider));
+        p.rect_filled(t, 0., T::RED);
         s.scene.node(
             || format!("vcr.tick[{i}]"),
-            Rect::from_min_max(
-                pos2(x - 0.5, track.center().y - 4.),
-                pos2(x + 0.5, track.center().y + 4.),
-            ),
+            t,
             NodeStyle::new().fill(T::RED),
         );
-        p.vline(
-            x,
-            track.center().y - 4. ..=track.center().y + 4.,
-            Stroke::new(1., T::RED),
+    }
+    // The thumb is the input's own pseudo-element on the site, so the web
+    // scene has no node for it; `vcr.slider` stands for the whole input.
+    p.rect_filled(rect(vcr::thumb(index, n, v.slider)), 0., T::INK);
+
+    let font = FontSpec::mono(12.);
+    let at = rect(v.counter);
+    css_text(&p, at.min, &counter, font, 0., 18., T::INK_SOFT, None);
+    // The site shows the recording time only on the Visualize button while
+    // it runs; here it stays one hover away.
+    let took = s.elapsed.at(std::time::Instant::now()).as_secs_f32();
+    ui.interact(at, Id::new("vcr-counter"), Sense::hover())
+        .on_hover_text(format!("Recorded in {took:.2} s"));
+    s.scene.node(
+        || "vcr.counter".into(),
+        at,
+        NodeStyle::new().text(&counter, font, T::INK_SOFT),
+    );
+
+    // `.bp-dead-notice`: ink on the notice yellow, padding 4px 8px.
+    if let (Some(message), Some(box_)) = (&message, v.notice) {
+        let b = rect(box_);
+        p.rect_filled(b, 0., T::NOTICE);
+        css_text(
+            &p,
+            b.min + vec2(8., 4.),
+            message,
+            font,
+            0.,
+            18.,
+            T::INK,
+            Some(b.width() - 16.),
         );
-    }
-    let x = track.left() + track.width() * s.player.index as f32 / (n - 1).max(1) as f32;
-    let thumb = Rect::from_center_size(pos2(x, track.center().y), Vec2::splat(11.));
-    p.rect_filled(thumb, 0., T::INK);
-    s.scene
-        .node(|| "vcr.thumb".into(), thumb, NodeStyle::new().fill(T::INK));
-    let compact = r.width() < 345.;
-    let w = ((r.width() - 24.) / 4.).min(79.);
-    let x = r.center().x - 2. * w - 6.;
-    for (i, (label, short, action, id)) in [
-        ("<< First", "<<", Action::First, "vcr.first"),
-        ("< Prev", "<", Action::Prev, "vcr.prev"),
-        ("Next >", ">", Action::Next, "vcr.next"),
-        ("Last >>", ">>", Action::Last, "vcr.last"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if scene::button(
-            ui,
-            &mut s.scene,
-            || id.into(),
-            Rect::from_min_size(pos2(x + i as f32 * (w + 4.), r.top() + 32.), vec2(w, 29.)),
-            if compact { short } else { label },
-            None,
-        ) {
-            s.act(action)
-        }
-    }
-    let label = if compact {
-        format!("{} / {}", s.player.index + 1, n)
-    } else {
-        format!(
-            "Step {} of {n}    ·    {:.2} s",
-            s.player.index + 1,
-            s.elapsed.at(std::time::Instant::now()).as_secs_f32()
-        )
-    };
-    // `Painter::text`, unrolled to keep the galley for the scene.
-    let galley = p.layout_no_wrap(label, FontId::monospace(12.), T::INK_SOFT);
-    let at = Align2::CENTER_CENTER.anchor_size(pos2(r.center().x, r.top() + 77.), galley.size());
-    if s.scene.recording() {
-        // One drawn text, recorded as the site's two: the step counter and,
-        // after the `·`, the elapsed time.
-        let text = galley.text();
-        let (counter, elapsed) = match text.split_once('·') {
-            Some((a, b)) => (a.trim_end(), Some(b.trim_start())),
-            None => (text, None),
-        };
-        let font = FontSpec::mono(12.);
-        let n = counter.chars().count();
         s.scene.node(
-            || "vcr.counter".into(),
-            glyph_span(at.min, &galley, 0..n),
-            NodeStyle::new().text(counter, font, T::INK_SOFT),
+            || "vcr.notice".into(),
+            b,
+            NodeStyle::new().fill(T::NOTICE).text(message, font, T::INK),
         );
-        if let Some(elapsed) = elapsed {
-            let total = text.chars().count();
-            let start = total - elapsed.chars().count();
-            s.scene.node(
-                || "vcr.elapsed".into(),
-                glyph_span(at.min, &galley, start..total),
-                NodeStyle::new().text(elapsed, font, T::INK_SOFT),
-            );
+    }
+
+    let last = n.saturating_sub(1);
+    let ids = ["vcr.first", "vcr.prev", "vcr.next", "vcr.last", "vcr.clear"];
+    let actions = [
+        Some(Action::First),
+        Some(Action::Prev),
+        Some(Action::Next),
+        Some(Action::Last),
+        None,
+    ];
+    for (i, b) in v.buttons.iter().enumerate() {
+        let enabled = match i {
+            0 | 1 => index > 0,
+            2 | 3 => index < last,
+            _ => true,
+        };
+        if button(ui, s, ids[i], *b, vcr::LABELS[i], enabled) {
+            match actions[i] {
+                Some(a) => s.act(a),
+                None => s.player.clear(),
+            }
         }
     }
-    p.galley(at.min, galley, T::INK_SOFT);
 }

@@ -170,3 +170,353 @@ fn ub_line_uses_error_highlight_during_playback() {
         |item| matches!(&item.shape,eframe::egui::Shape::Rect(r) if r.fill == Theme::ERROR_LINE)
     ));
 }
+
+// ── The code pane and the step controls, as the site draws them ──────────
+
+use cpp_tutor_app::{run::RunEvent, scene::css, scene::SceneRecorder, theme::Theme};
+use eframe::egui::{PointerButton, Pos2};
+use layout::scene::Node;
+
+/// A fresh state traced over `src` at step 0, painted once.
+fn traced(src: &str) -> (Context, AppState, Editor) {
+    let ctx = Context::default();
+    let mut s = AppState::new(&ctx, true);
+    let mut editor = Editor::default();
+    s.source = src.into();
+    let recording = runner::record_compat(&s.source, s.lang, "").unwrap();
+    let session = std::sync::Arc::new(engine::Session::open(&recording).unwrap());
+    s.run = RunState::Indexing;
+    s.dispatch(RunEvent::Indexed(Ok(session)));
+    paint(&ctx, &mut s, &mut editor, vec![]);
+    (ctx, s, editor)
+}
+
+/// The nodes one frame draws.
+fn scene(ctx: &Context, s: &mut AppState, editor: &mut Editor) -> Vec<Node> {
+    s.scene = SceneRecorder::on();
+    paint(ctx, s, editor, vec![]);
+    let nodes = s.scene.take();
+    s.scene = SceneRecorder::off();
+    nodes
+}
+
+fn find<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
+    nodes.iter().find(|n| n.id == id)
+}
+
+fn get<'a>(nodes: &'a [Node], id: &str) -> &'a Node {
+    find(nodes, id).unwrap_or_else(|| panic!("no node {id}"))
+}
+
+fn centre(n: &Node) -> Pos2 {
+    pos2(n.rect[0] + n.rect[2] / 2., n.rect[1] + n.rect[3] / 2.)
+}
+
+/// A press and release at `at`, the pointer resting there in between.
+fn click(ctx: &Context, s: &mut AppState, editor: &mut Editor, at: Pos2) {
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::default(),
+    };
+    for events in [
+        vec![Event::PointerMoved(at)],
+        vec![button(true)],
+        vec![button(false)],
+        vec![Event::PointerMoved(pos2(1., 1.))],
+    ] {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 800.))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            s.poll(ctx);
+            root::show(ctx, s, editor)
+        });
+    }
+}
+
+fn click_node(ctx: &Context, s: &mut AppState, editor: &mut Editor, id: &str) {
+    let nodes = scene(ctx, s, editor);
+    let at = centre(get(&nodes, id));
+    click(ctx, s, editor, at)
+}
+
+fn rect_of(n: &Node) -> layout::Rect {
+    layout::Rect {
+        left: n.rect[0],
+        top: n.rect[1],
+        right: n.rect[0] + n.rect[2],
+        bottom: n.rect[1] + n.rect[3],
+    }
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn counter_reads_step_k_of_n_beside_slider() {
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let (ctx, mut s, mut ed) = traced(include_str!("../../../tests/fixtures/stl/vector-bool.cpp"));
+    let n = s.player.len;
+    assert!(n > 4 && n <= layout::vcr::STEP_MARK_LIMIT);
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    let (bar, slider, counter) = (
+        get(&nodes, "vcr"),
+        get(&nodes, "vcr.slider"),
+        get(&nodes, "vcr.counter"),
+    );
+    // "Step N of M" on the timeline row, right of the slider (gap 10),
+    // ending at the bar's 12px padding.
+    assert_eq!(
+        counter.text.as_deref(),
+        Some(format!("Step 1 of {n}").as_str())
+    );
+    assert_eq!(counter.rect[1], slider.rect[1]);
+    assert!((counter.rect[0] - (slider.rect[0] + slider.rect[2] + 10.)).abs() < 0.01);
+    assert!((counter.rect[0] + counter.rect[2] - (bar.rect[0] + bar.rect[2] - 12.)).abs() < 0.01);
+    assert_eq!(
+        counter.color.as_deref(),
+        Some(css(Theme::INK_SOFT).as_str())
+    );
+    // One mark per step on the thumb's travel range.
+    for i in 0..n {
+        let m = get(&nodes, &format!("vcr.mark[{i}]"));
+        let want = layout::vcr::mark(i, n, rect_of(slider));
+        assert!((m.rect[0] - want.left).abs() < 0.01, "mark {i}");
+    }
+    assert!(find(&nodes, &format!("vcr.mark[{n}]")).is_none());
+    // First/Prev are disabled on the first step, Next/Last on the last.
+    let opacity = |nodes: &[Node], id: &str| get(nodes, id).opacity;
+    assert_eq!(opacity(&nodes, "vcr.first"), 0.35);
+    assert_eq!(opacity(&nodes, "vcr.prev"), 0.35);
+    assert_eq!(opacity(&nodes, "vcr.next"), 1.);
+    click_node(&ctx, &mut s, &mut ed, "vcr.prev");
+    assert_eq!(s.player.index, 0, "a disabled button does nothing");
+    click_node(&ctx, &mut s, &mut ed, "vcr.next");
+    assert_eq!(s.player.index, 1);
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    assert_eq!(
+        get(&nodes, "vcr.counter").text.as_deref(),
+        Some(format!("Step 2 of {n}").as_str())
+    );
+    click_node(&ctx, &mut s, &mut ed, "vcr.last");
+    assert_eq!(s.player.index, n - 1);
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    assert_eq!(opacity(&nodes, "vcr.next"), 0.35);
+    assert_eq!(opacity(&nodes, "vcr.last"), 0.35);
+    assert_eq!(opacity(&nodes, "vcr.first"), 1.);
+    click_node(&ctx, &mut s, &mut ed, "vcr.next");
+    assert_eq!(s.player.index, n - 1, "clamped at the end");
+    click_node(&ctx, &mut s, &mut ed, "vcr.first");
+    assert_eq!(s.player.index, 0);
+    // Pressing on the slider scrubs to the step under the pointer.
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    let m = layout::vcr::mark(3, n, rect_of(get(&nodes, "vcr.slider")));
+    click(
+        &ctx,
+        &mut s,
+        &mut ed,
+        pos2((m.left + m.right) / 2., (m.top + m.bottom) / 2.),
+    );
+    assert_eq!(s.player.index, 3);
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn relative_line_numbers_match_site() {
+    use cpp_tutor_app::settings::LineNumbers;
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let (ctx, mut s, mut ed) = traced(include_str!("../../../tests/fixtures/stl/vector-bool.cpp"));
+    let session = s.run.session().unwrap().clone();
+    let label = |nodes: &[Node], line: i32| {
+        let n = get(nodes, &format!("code.gutter[{line}]"));
+        (
+            n.text.clone().unwrap(),
+            n.font.unwrap().weight,
+            n.color.clone().unwrap(),
+        )
+    };
+    let ink = css(Theme::INK);
+    let dim = css(Theme::GUTTER);
+    // Step 0: nothing ran yet, so the next line is current.
+    let next = session.row(0).line;
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    assert_eq!(label(&nodes, next), (next.to_string(), 700, ink.clone()));
+    assert!(find(&nodes, "code.marker.prev").is_none());
+    // Later: the just-executed line is current (bold ink, its own number),
+    // every other line shows its distance; green arrow and tint on it, the
+    // red arrow on the next line.
+    let k = (2..session.rows())
+        .find(|&i| session.row(i).line != session.row(i - 1).line)
+        .unwrap();
+    s.player.goto(k);
+    let (just, next) = (session.row(k - 1).line, session.row(k).line);
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    assert_eq!(label(&nodes, just), (just.to_string(), 700, ink.clone()));
+    for line in 1..=10 {
+        if line != just {
+            assert_eq!(
+                label(&nodes, line),
+                ((line - just).abs().to_string(), 400, dim.clone())
+            );
+        }
+    }
+    let row = |line: i32| get(&nodes, &format!("code.line[{line}]")).rect;
+    let inside = |marker: &Node, line: i32| {
+        let c = centre(marker).y;
+        c > row(line)[1] && c < row(line)[1] + row(line)[3]
+    };
+    let prev = get(&nodes, "code.marker.prev");
+    assert!(inside(prev, just));
+    assert_eq!(prev.color.as_deref(), Some(css(Theme::GREEN).as_str()));
+    let red = get(&nodes, "code.marker.next");
+    assert!(inside(red, next));
+    assert_eq!(red.color.as_deref(), Some(css(Theme::RED).as_str()));
+    let tint = |nodes: &[Node], line: i32| get(nodes, &format!("code.line[{line}]")).fill.clone();
+    assert_eq!(tint(&nodes, just), Some(css(Theme::JUST_EXECUTED)));
+    assert_eq!(tint(&nodes, next), None, "the next line is not tinted");
+    // Absolute numbering is the stock gutter.
+    s.settings.line_numbers = LineNumbers::Absolute;
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    for line in 1..=10 {
+        assert_eq!(label(&nodes, line), (line.to_string(), 400, dim.clone()));
+    }
+    // Editing: the cursor line is current and gets the active-line tint;
+    // no arrows.
+    s.settings.line_numbers = LineNumbers::Relative;
+    s.dispatch(RunEvent::Esc);
+    paint(&ctx, &mut s, &mut ed, vec![]);
+    click_node(&ctx, &mut s, &mut ed, "code.line[5]");
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    assert_eq!(label(&nodes, 5), ("5".into(), 700, ink.clone()));
+    assert_eq!(label(&nodes, 3), ("2".into(), 400, dim.clone()));
+    assert_eq!(tint(&nodes, 5), Some(css(Theme::ACTIVE_LINE)));
+    assert!(find(&nodes, "code.marker.next").is_none());
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let src = include_str!("../../../tests/fixtures/stl/vector-bool.cpp");
+    let (ctx, mut s, mut ed) = traced(src);
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    assert!(
+        find(&nodes, "vcr.clear").is_none(),
+        "no Clear without breakpoints"
+    );
+    // A click on a line in trace mode toggles a breakpoint: a 3px red bar.
+    click_node(&ctx, &mut s, &mut ed, "code.line[7]");
+    assert!(s.player.breakpoints.contains(&7));
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    let bar = get(&nodes, "code.breakpoint[7]");
+    assert_eq!((bar.rect[2], bar.fill.clone()), (3., Some(css(Theme::RED))));
+    assert_eq!(bar.rect[0], get(&nodes, "code.line[7]").rect[0]);
+    // One red tick per step on the line.
+    let ticks: Vec<&Node> = nodes
+        .iter()
+        .filter(|n| n.id.starts_with("vcr.tick["))
+        .collect();
+    assert_eq!(ticks.len(), s.player.hits().len());
+    assert!(!ticks.is_empty() && ticks.iter().all(|t| t.fill == Some(css(Theme::RED))));
+    assert!(find(&nodes, "vcr.clear").is_some());
+    assert!(find(&nodes, "vcr.notice").is_none());
+    // Line 2 never runs: a dead breakpoint, grey bar, dimmed line, and the
+    // notice under the slider in ink on the notice yellow.
+    click_node(&ctx, &mut s, &mut ed, "code.line[2]");
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    let dead = get(&nodes, "code.dead[2]");
+    assert_eq!(
+        (dead.fill.clone(), dead.opacity),
+        (Some(css(Theme::INK_SOFT)), 0.75)
+    );
+    assert_eq!(get(&nodes, "code.line[2]").opacity, 0.75);
+    assert!(find(&nodes, "code.breakpoint[2]").is_none());
+    let notice = get(&nodes, "vcr.notice");
+    assert_eq!(
+        notice.text.as_deref(),
+        Some("Breakpoint on line 2 is never reached in this trace.")
+    );
+    assert_eq!(notice.fill, Some(css(Theme::NOTICE)));
+    assert_eq!(notice.color, Some(css(Theme::INK)));
+    assert!(notice.rect[1] > get(&nodes, "vcr.slider").rect[1]);
+    assert!(notice.rect[1] < get(&nodes, "vcr.first").rect[1]);
+    // Clear removes them all, and itself.
+    click_node(&ctx, &mut s, &mut ed, "vcr.clear");
+    assert!(s.player.breakpoints.is_empty());
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    assert!(find(&nodes, "vcr.clear").is_none() && find(&nodes, "code.breakpoint[7]").is_none());
+    // Edit-mode clicks place the cursor and never toggle; breakpoints
+    // survive Stop and the next trace.
+    click_node(&ctx, &mut s, &mut ed, "code.line[7]");
+    s.dispatch(RunEvent::Esc);
+    paint(&ctx, &mut s, &mut ed, vec![]);
+    click_node(&ctx, &mut s, &mut ed, "code.line[4]");
+    assert_eq!(
+        s.player.breakpoints.iter().copied().collect::<Vec<_>>(),
+        [7]
+    );
+    let recording = runner::record_compat(&s.source, s.lang, "").unwrap();
+    let session = std::sync::Arc::new(engine::Session::open(&recording).unwrap());
+    s.run = RunState::Indexing;
+    s.dispatch(RunEvent::Indexed(Ok(session)));
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    assert!(find(&nodes, "code.breakpoint[7]").is_some());
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn compile_error_marks_its_line_until_the_next_visualize() {
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let ctx = Context::default();
+    let mut s = AppState::new(&ctx, true);
+    let mut ed = Editor::default();
+    let broken = include_str!("../../../tests/fixtures/dp/compile-error.cpp");
+    let visualize = |s: &mut AppState, ed: &mut Editor| {
+        paint(&ctx, s, ed, vec![key(Key::Enter, true)]);
+        let start = Instant::now();
+        while s.run.busy() && start.elapsed() < Duration::from_secs(55) {
+            std::thread::sleep(Duration::from_millis(30));
+            paint(&ctx, s, ed, vec![]);
+        }
+    };
+    s.source = broken.into();
+    paint(&ctx, &mut s, &mut ed, vec![]);
+    visualize(&mut s, &mut ed);
+    let line = match s.run {
+        RunState::CompileError { line: Some(l), .. } => l as i32,
+        _ => panic!("expected a compile error, got {}", s.run.stage()),
+    };
+    assert_eq!(line, 10);
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    let cross = get(&nodes, "code.marker.error");
+    assert_eq!(cross.text.as_deref(), Some("\u{2716}"));
+    assert_eq!(cross.color, Some(css(Theme::RED)));
+    let row = get(&nodes, "code.line[10]");
+    assert!(centre(cross).y > row.rect[1] && centre(cross).y < row.rect[1] + row.rect[3]);
+    assert_eq!(row.fill, Some(css(Theme::ERROR_LINE)));
+    assert_eq!(
+        get(&nodes, "code.line[10].inset").fill,
+        Some(css(Theme::RED))
+    );
+    s.source = format!("#include <climits>\n{broken}");
+    visualize(&mut s, &mut ed);
+    assert!(s.trace(), "{}", s.run.stage());
+    let nodes = scene(&ctx, &mut s, &mut ed);
+    assert!(find(&nodes, "code.marker.error").is_none());
+    assert!(nodes.iter().all(|n| !n.id.ends_with(".inset")));
+}
+
+/// The web case loads a fixture's `.json` `code`; the desktop opens the
+/// `.cpp`. For ub/invalid-read only the `.cpp` ends in a newline, so the
+/// desktop has an empty seventh line the site does not (allowlisted).
+#[test]
+fn ub_fixture_web_code_lacks_the_cpp_trailing_newline() {
+    let cpp = include_str!("../../../tests/fixtures/ub/invalid-read.cpp");
+    let json: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/ub/invalid-read.json")).unwrap();
+    let web = json["code"].as_str().unwrap();
+    assert_eq!(format!("{web}\n"), cpp);
+    assert_eq!((web.split('\n').count(), cpp.split('\n').count()), (6, 7));
+}
