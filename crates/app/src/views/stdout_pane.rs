@@ -1,57 +1,162 @@
+//! The stdout region, as the site's `.stdout-region`: the right column's
+//! top, sized to its output between 10 % and 60 % of the column (or pinned
+//! by a drag of the divider under it), a grey "STDOUT" title, the output in
+//! a scrolling 12px `pre`, and a dotted bottom border.
 use crate::{
-    scene::{FontSpec, NodeStyle, SceneRecorder},
-    theme::Theme,
+    scene::{FontSpec, Line, NodeStyle, SceneRecorder},
+    theme::{css_galley, css_text, dots, Theme},
 };
 use eframe::egui::*;
-pub fn height(fraction: Option<f32>, available: f32, diagnostics: f32) -> f32 {
-    // Leave room for diagnostics, the view switcher and the visualizer
-    // even after shrinking a window with a manually enlarged stdout pane.
-    // Top and bottom spacing, view tabs, body insets and at least 85 px
-    // of visible content, even with both a limit label and an error.
-    let reserved = (18. + 39. + 18. + 85. + diagnostics).max(260.);
-    fraction
-        .map_or(69., |v| available * v)
-        .clamp(44., (available - reserved).min(available * 0.60).max(44.))
+use layout::shell::{flex_shrink, stdout_content_height, stdout_height, FlexItem, LINE};
+
+const TITLE_H: f32 = 8. + 11. * LINE;
+/// What a dragged stdout region always leaves under it: the tabs, their
+/// margins and 80 px of memory.
+pub const KEEP_BELOW: f32 = 18. + 39. + 18. + 80.;
+
+/// Lines the output takes at `size` px in a column `width` wide (wrapped as
+/// `white-space: pre-wrap` wraps; a final newline adds none).
+fn lines(ctx: &Context, output: &str, size: f32, width: f32) -> usize {
+    let text = output.strip_suffix('\n').unwrap_or(output);
+    if text.is_empty() {
+        return 0;
+    }
+    let font = FontSpec::mono(size);
+    css_galley(
+        ctx,
+        text,
+        font,
+        0.,
+        size * LINE,
+        Theme::INK,
+        Some(width - 24.),
+    )
+    .rows
+    .len()
 }
+
+/// The region's content height for this output in a right column `width`
+/// wide (before the column's flex sizing).
+pub fn content_height(ctx: &Context, output: &str, size: f32, width: f32) -> f32 {
+    let n = lines(ctx, output, size, width);
+    // The site's text is 12px; a bigger font setting grows the lines.
+    stdout_content_height(n) + n as f32 * (size - 12.) * LINE
+}
+
+/// The region's height in a right column `column` high: its content held
+/// between 10 % and 60 % of the column, or the dragged fraction; then, when
+/// the column overflows, shrunk with the region below it (`flex-shrink`,
+/// down to the 10 %). `fixed` is what sits between them and never shrinks
+/// (the divider, notices); `below` is the content height of the region
+/// below, when known.
+pub fn height(
+    content: f32,
+    column: f32,
+    pinned: Option<f32>,
+    fixed: f32,
+    below: Option<f32>,
+) -> f32 {
+    if pinned.is_some() {
+        // The desktop keeps the memory in view (bb1e431): a pinned region
+        // leaves the tabs and some memory below whatever sits under it.
+        return stdout_height(content, column, pinned)
+            .min(column - fixed - KEEP_BELOW)
+            .max(column * 0.08);
+    }
+    let basis = stdout_height(content, column, None);
+    let items = [
+        FlexItem {
+            basis,
+            shrink: 1.,
+            min: column * 0.1,
+        },
+        FlexItem {
+            basis: fixed,
+            shrink: 0.,
+            min: fixed,
+        },
+        FlexItem {
+            basis: below.unwrap_or(0.),
+            shrink: 1.,
+            min: 0.,
+        },
+    ];
+    flex_shrink(&items, column)[0]
+}
+
 pub fn show(ui: &mut Ui, output: &str, size: f32, rec: &mut SceneRecorder) {
-    rec.node(|| "stdout".into(), ui.max_rect(), NodeStyle::new());
+    let r = ui.max_rect();
+    let p = ui.painter();
+    p.rect_filled(r, 0., Theme::CODE_BG);
+    dots(
+        p,
+        pos2(r.left(), r.bottom() - 1.),
+        pos2(r.right(), r.bottom() - 1.),
+    );
+    rec.node(
+        || "stdout".into(),
+        r,
+        NodeStyle::new().fill(Theme::CODE_BG).sides(
+            Line::NONE,
+            Line::NONE,
+            Line::dotted(Theme::INK),
+            Line::NONE,
+        ),
+    );
     let title = "STDOUT";
     let font = FontSpec::new(11., 700);
-    // A fixed row, so the output below does not move with the glyph row
-    // height egui snaps to physical pixels.
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.), Sense::hover());
-    let shown = ui.painter().text(
-        row.left_center(),
-        Align2::LEFT_CENTER,
+    let title_box = Rect::from_min_size(r.min, vec2(r.width(), TITLE_H));
+    css_text(
+        p,
+        r.min + vec2(12., 8.),
         title,
-        font.id(),
+        font,
+        1.,
+        11. * LINE,
         Theme::STDOUT_TITLE,
+        None,
     );
     rec.node(
         || "stdout.title".into(),
-        shown,
+        title_box,
         NodeStyle::new().text(title, font, Theme::STDOUT_TITLE),
     );
-    let area = ScrollArea::both()
+    let pre = Rect::from_min_max(
+        pos2(r.left(), title_box.bottom()),
+        pos2(r.right(), r.bottom() - 1.),
+    );
+    let mut body = ui.new_child(
+        UiBuilder::new()
+            .id_salt("stdout")
+            .max_rect(pre)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    body.set_clip_rect(pre.intersect(ui.clip_rect()));
+    ScrollArea::both()
         .id_salt("stdout")
         .stick_to_bottom(true)
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.add(
-                Label::new(
-                    RichText::new(output)
-                        .monospace()
-                        .size(size)
-                        .color(Theme::INK),
-                )
-                .extend()
-                .selectable(true),
-            );
+        .show(&mut body, |ui| {
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                ui.add_space(12.);
+                let text = output.strip_suffix('\n').unwrap_or(output);
+                let galley = css_galley(
+                    ui.ctx(),
+                    text,
+                    FontSpec::mono(size),
+                    0.,
+                    size * LINE,
+                    Theme::INK,
+                    Some(pre.width() - 24.),
+                );
+                ui.add(Label::new(galley).selectable(true));
+            });
+            ui.add_space(8.);
         });
-    // The scroll viewport and the output in it, as the site's `stdout.text`.
     let mut style = NodeStyle::new();
     if !output.trim().is_empty() {
         style = style.text(output, FontSpec::mono(size), Theme::INK);
     }
-    rec.node(|| "stdout.text".into(), area.inner_rect, style);
+    rec.node(|| "stdout.text".into(), pre, style);
 }

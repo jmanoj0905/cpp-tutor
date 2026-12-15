@@ -10,6 +10,8 @@ struct Tutor {
     state: AppState,
     editor: Editor,
     automation: shot::Automation,
+    #[cfg(target_os = "macos")]
+    menu: Option<cpp_tutor_app::menu::MenuBar>,
 }
 impl eframe::App for Tutor {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
@@ -18,6 +20,10 @@ impl eframe::App for Tutor {
         self.state.speculate(ctx);
         if self.automation.before(ctx, &mut self.state) {
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = self.menu.as_mut() {
+            menu.poll(&mut self.state)
         }
         root::show(ctx, &mut self.state, &mut self.editor);
         self.automation.after(ctx, &mut self.state, t)
@@ -97,6 +103,9 @@ fn main() -> eframe::Result<()> {
                 state: AppState::new(ctx, test),
                 editor: Editor::default(),
                 automation,
+                // Scripted runs (dumps, benches) keep the default menu.
+                #[cfg(target_os = "macos")]
+                menu: (!test).then(|| cpp_tutor_app::menu::MenuBar::install(ctx)),
             }))
         }),
     )?;

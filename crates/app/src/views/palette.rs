@@ -1,41 +1,52 @@
-use crate::{commands::commands, keymap::Action, state::AppState, theme::Theme as T};
+//! The command palette. The site defines one (`palette/CommandPalette.tsx`,
+//! `commands.ts`) but never mounts it and gives it no CSS, so this is
+//! desktop-only (ruling R19): it keeps the site's behaviour and order and
+//! borrows the look of the site's other overlay, the help panel (dimmed
+//! backdrop, white panel with a 2px ink border, 12px text, dotted rules).
+//!
+//! One row is highlighted, the selection: ↑/↓ move it, and pointing at a
+//! row moves it there, as the site's `onMouseEnter` does. A resting pointer
+//! does not fight the arrow keys: only entering a row selects it.
+use crate::{
+    commands::commands,
+    keymap::Action,
+    scene::{FontSpec, Line, NodeStyle},
+    state::AppState,
+    theme::{css_text, dots, dotted, Theme as T},
+};
 use eframe::egui::*;
+
+const W: f32 = 560.;
+const PAD: f32 = 14. + 2.;
+const PAD_X: f32 = 18. + 2.;
+const ROW_H: f32 = 26.;
+const LINE_H: f32 = 18.;
+const TEXT: FontSpec = FontSpec::mono(12.);
+const Z: i32 = 60;
+
 pub fn show(ctx: &Context, s: &mut AppState) {
     let trace = s.trace();
+    let screen = ctx.content_rect();
     let palette = s.palette.as_mut().unwrap();
-    let mut chosen = None;
-    let modal = Modal::new(Id::new("commands")).show(ctx, |ui| {
-        ui.set_width(478.);
-        let (up, down, enter) = ui.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                i.consume_key(Modifiers::NONE, Key::Enter),
-            )
-        });
-        let input = ui.add(
-            TextEdit::singleline(&mut palette.query)
-                .font(TextStyle::Monospace)
-                .desired_width(f32::INFINITY)
-                .hint_text(if trace {
-                    "Search commands or type a step number"
-                } else {
-                    "Search commands and settings"
-                }),
-        );
-        if palette.focus {
-            input.request_focus();
-            palette.focus = false
+    let (up, down, enter) = ctx.input_mut(|i| {
+        (
+            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+            i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            i.consume_key(Modifiers::NONE, Key::Enter),
+        )
+    });
+    let choices = commands(trace, &s.settings, s.lang, &palette.query);
+    let n = choices.len();
+    let grouped = palette.query.trim().is_empty();
+    // Visible lines: a header before each group on an empty query.
+    let mut lines: Vec<(Option<usize>, &str)> = vec![];
+    for (i, c) in choices.iter().enumerate() {
+        if grouped && (i == 0 || choices[i - 1].group != c.group) {
+            lines.push((None, c.group));
         }
-        if input.changed() {
-            palette.selection = 0
-        }
-        let choices = commands(trace, &s.settings, &palette.query);
-        let n = choices.len();
-        if n == 0 {
-            ui.label("No matching commands");
-            return;
-        }
+        lines.push((Some(i), ""));
+    }
+    if n > 0 {
         if down {
             palette.selection = (palette.selection + 1) % n
         }
@@ -43,56 +54,199 @@ pub fn show(ctx: &Context, s: &mut AppState) {
             palette.selection = (palette.selection + n - 1) % n
         }
         palette.selection = palette.selection.min(n - 1);
-        ScrollArea::vertical()
-            .max_height((ctx.content_rect().height() - 120.).min(445.))
-            .show(ui, |ui| {
-                for (i, c) in choices.iter().enumerate() {
-                    let (r, hit) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
-                    let selected = palette.selection == i;
-                    if selected || hit.hovered() {
-                        ui.painter().rect_filled(r, 0., T::BLUE_PALE);
-                    }
-                    if selected && (up || down || input.changed()) {
-                        hit.scroll_to_me(None)
-                    }
-                    let group = if palette.query.is_empty()
-                        && s.settings.recent.iter().any(|id| id == c.id)
-                    {
-                        "Recent"
-                    } else {
-                        c.group
-                    };
-                    ui.painter().text(
-                        r.left_center() + vec2(6., 0.),
-                        Align2::LEFT_CENTER,
-                        group,
-                        FontId::monospace(11.),
-                        T::INK_SOFT,
-                    );
-                    ui.painter().text(
-                        r.left_center() + vec2(87., 0.),
-                        Align2::LEFT_CENTER,
-                        &c.title,
-                        FontId::monospace(13.),
-                        T::INK,
-                    );
-                    ui.painter().text(
-                        r.right_center() - vec2(8., 0.),
-                        Align2::RIGHT_CENTER,
-                        c.hint,
-                        FontId::monospace(12.),
-                        T::BLUE,
-                    );
-                    if hit.clicked() || (selected && enter) {
-                        chosen = Some((c.id, c.jump))
-                    }
-                }
-            });
-    });
+    }
+    let list_h = (lines.len().max(1) as f32 * ROW_H).min((screen.height() - 220.).max(ROW_H));
+    let input_h = LINE_H + 2. * 6. + 2.;
+    let height = 2. * PAD + input_h + 8. + list_h;
+    let panel = Rect::from_min_size(
+        pos2(screen.center().x - W / 2., screen.top() + 80.),
+        vec2(W, height),
+    );
+    let mut chosen = None;
+    let mut close = false;
+    let rec = &mut s.scene;
+    Area::new(Id::new("commands"))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let backdrop = ui.interact(screen, Id::new("palette-backdrop"), Sense::click());
+            let on_panel = ui.interact(panel, Id::new("palette-panel"), Sense::click());
+            ui.painter().rect_filled(screen, 0., T::BACKDROP);
+            ui.painter().rect_filled(panel, 0., T::PANEL);
+            ui.painter().rect_stroke(
+                panel.shrink(1.),
+                0.,
+                Stroke::new(2., T::INK),
+                StrokeKind::Middle,
+            );
+            rec.node(
+                || "palette".into(),
+                panel,
+                NodeStyle::new()
+                    .fill(T::PANEL)
+                    .border(Line::solid(2., T::INK))
+                    .z(Z),
+            );
+            let left = panel.left() + PAD_X;
+            let inner_w = W - 2. * PAD_X;
+            let field = Rect::from_min_size(pos2(left, panel.top() + PAD), vec2(inner_w, input_h));
+            dotted(ui.painter(), field);
+            let mut child = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(field.shrink2(vec2(9., 7.)))
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            let input = child.add(
+                TextEdit::singleline(&mut palette.query)
+                    .frame(false)
+                    .font(TEXT.id())
+                    .text_color(T::INK)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(
+                        RichText::new("Type a command, or a step number…").color(T::INK_SOFT),
+                    ),
+            );
+            rec.node(
+                || "palette.input".into(),
+                field,
+                NodeStyle::new()
+                    .border(Line::dotted(T::INK))
+                    .text(&palette.query, TEXT, T::INK)
+                    .z(Z),
+            );
+            if palette.focus {
+                input.request_focus();
+                palette.focus = false
+            }
+            if input.changed() {
+                palette.selection = 0;
+                palette.hover = None;
+            }
+            let list = Rect::from_min_size(pos2(left, field.bottom() + 8.), vec2(inner_w, list_h));
+            if n == 0 {
+                // `.empty-state`: centred 12px ink-soft.
+                let text = "No matching commands";
+                let g =
+                    crate::theme::css_galley(ui.ctx(), text, TEXT, 0., LINE_H, T::INK_SOFT, None);
+                let at = list.center() - g.size() / 2.;
+                let r = Rect::from_min_size(at, g.size());
+                let lead = crate::theme::half_leading(ui.ctx(), TEXT, LINE_H);
+                ui.painter().galley(at + vec2(0., lead), g, T::INK_SOFT);
+                rec.node(
+                    || "palette.empty".into(),
+                    r,
+                    NodeStyle::new().text(text, TEXT, T::INK_SOFT).z(Z),
+                );
+            } else {
+                let mut body = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(list)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                ScrollArea::vertical()
+                    .max_height(list_h)
+                    .auto_shrink([false, true])
+                    .show(&mut body, |ui| {
+                        let viewport = rec.clip(ui.clip_rect());
+                        let mut shown = 0;
+                        for &(line, group) in &lines {
+                            let (r, hit) = ui.allocate_exact_size(
+                                vec2(inner_w, ROW_H),
+                                if line.is_some() {
+                                    Sense::click()
+                                } else {
+                                    Sense::hover()
+                                },
+                            );
+                            let p = ui.painter();
+                            let Some(i) = line else {
+                                // `.stack-pane h3`'s look: 11px bold
+                                // uppercase, ink-soft.
+                                let font = FontSpec::new(11., 700);
+                                let title = group.to_uppercase();
+                                let at = pos2(r.left() + 8., r.center().y - 16.5 / 2.);
+                                let d = css_text(p, at, &title, font, 1., 16.5, T::INK_SOFT, None);
+                                rec.node(
+                                    || format!("palette.group[{group}]"),
+                                    d,
+                                    NodeStyle::new().text(&title, font, T::INK_SOFT).z(Z),
+                                );
+                                continue;
+                            };
+                            let c = &choices[i];
+                            if hit.hovered() && palette.hover != Some(i) {
+                                palette.hover = Some(i);
+                                palette.selection = i;
+                            } else if !hit.hovered() && palette.hover == Some(i) {
+                                palette.hover = None;
+                            }
+                            let selected = palette.selection == i;
+                            if selected {
+                                p.rect_filled(r, 0., T::BLUE_PALE);
+                                p.rect_filled(
+                                    Rect::from_min_size(r.min, vec2(2., r.height())),
+                                    0.,
+                                    T::BLUE,
+                                );
+                                if up || down || input.changed() {
+                                    hit.scroll_to_me(None)
+                                }
+                            }
+                            dots(
+                                p,
+                                pos2(r.left(), r.bottom() - 1.),
+                                pos2(r.right(), r.bottom() - 1.),
+                            );
+                            let y = r.center().y - LINE_H / 2.;
+                            css_text(
+                                p,
+                                pos2(r.left() + 8., y),
+                                &c.title,
+                                TEXT,
+                                0.,
+                                LINE_H,
+                                T::INK,
+                                None,
+                            );
+                            if !c.hint.is_empty() {
+                                let g = crate::theme::css_galley(
+                                    ui.ctx(),
+                                    c.hint,
+                                    TEXT,
+                                    0.,
+                                    LINE_H,
+                                    T::INK_SOFT,
+                                    None,
+                                );
+                                let lead = crate::theme::half_leading(ui.ctx(), TEXT, LINE_H);
+                                p.galley(
+                                    pos2(r.right() - 8. - g.size().x, y + lead),
+                                    g,
+                                    T::INK_SOFT,
+                                );
+                            }
+                            rec.node(
+                                || format!("palette.row[{shown}]"),
+                                r,
+                                NodeStyle::new()
+                                    .fill_if(selected, T::BLUE_PALE)
+                                    .sides(Line::NONE, Line::NONE, Line::dotted(T::INK), Line::NONE)
+                                    .text(&c.title, TEXT, T::INK)
+                                    .z(Z),
+                            );
+                            shown += 1;
+                            if hit.clicked() || (selected && enter) {
+                                chosen = Some((c.id, c.jump))
+                            }
+                        }
+                        rec.clip(viewport);
+                    });
+            }
+            close = backdrop.clicked() && !on_panel.hovered();
+        });
     if let Some((id, jump)) = chosen {
         s.command(id, jump)
-    } else if modal.should_close() {
+    } else if close {
         s.act(Action::ClosePalette)
     }
 }

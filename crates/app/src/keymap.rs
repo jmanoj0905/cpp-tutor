@@ -33,18 +33,25 @@ pub enum Action {
     TogglePalette,
     ClosePalette,
     ToggleTree,
+    /// Cmd/Ctrl + (`=`, `+` or the keypad plus): the font size one step up.
+    FontBigger,
+    /// Cmd/Ctrl −: one step down.
+    FontSmaller,
+    /// Cmd/Ctrl 0: back to M.
+    FontReset,
 }
+/// The help overlay's rows, verbatim from the site's `SHORTCUT_TABLE`
+/// (`legacy-web:frontend/src/shortcuts/keymap.ts`). The desktop's own keys
+/// (Shift+←/→ between breakpoints, Cmd +/−/0 for the font size) are shown
+/// in the palette's hints and the View menu instead.
 pub const SHORTCUT_TABLE: &[(&str, &str)] = &[
-    ("Cmd + Enter", "Visualize or restart execution"),
-    ("Left / Right", "Previous step / next step or breakpoint"),
-    ("T", "Toggle memory and call tree"),
+    ("Ctrl/Cmd+Enter", "Visualize execution"),
+    ("← / →", "Previous / next step"),
     ("Home / End", "First / last step"),
-    ("Shift + Left / Right", "Previous / next breakpoint"),
-    ("Click code line", "Toggle a breakpoint in playback"),
-    ("Esc", "Close popup, cancel run or stop playback"),
-    ("?", "Keyboard help outside the editor"),
-    ("Cmd + Shift + K", "Command palette and settings"),
-    ("Cmd + K", "Command palette"),
+    ("Esc", "Stop trace (or close an open popup)"),
+    ("T", "Toggle Memory / Call Tree panel"),
+    ("?", "Toggle this help"),
+    ("Cmd/Ctrl+Shift+K", "Open command palette"),
 ];
 pub fn resolve_shortcut(e: &KeyDescriptor<'_>, c: &ShortcutContext) -> Option<Action> {
     use Action::*;
@@ -67,6 +74,16 @@ pub fn resolve_shortcut(e: &KeyDescriptor<'_>, c: &ShortcutContext) -> Option<Ac
     }
     if e.key.eq_ignore_ascii_case("k") && !e.repeat && (e.meta ^ e.ctrl) && (e.meta || e.shift) {
         return Some(TogglePalette);
+    }
+    // Font size, from anywhere (the editor has no use for these chords).
+    // Shift is whatever produced "+" on this layout.
+    if e.meta ^ e.ctrl {
+        match e.key {
+            "+" | "=" => return Some(FontBigger),
+            "-" if !e.shift => return Some(FontSmaller),
+            "0" if !e.shift => return Some(FontReset),
+            _ => {}
+        }
     }
     if c.palette {
         return None;

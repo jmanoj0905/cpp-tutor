@@ -78,10 +78,12 @@ pub fn layout_memory(
     out.ports.reserve(expected);
     out.targets.reserve(expected);
     out.id_to_cell.reserve(expected);
-    let gap = 12.0;
-    let col_w = ((viewport_w - gap) / 2.0).max(164.0);
+    // The site's `.panes`: the stack half, a 6px divider, the heap.
+    let panes = crate::shell::panes(viewport_w.max(2.0 * 164.0 + crate::shell::DIVIDER));
+    let col_w = panes.left;
     let left_x = 0.0;
-    let right_x = col_w + gap;
+    let right_x = panes.right;
+    let heap_w = viewport_w.max(2.0 * 164.0 + crate::shell::DIVIDER) - right_x;
     let title_h = 24.0;
     let mut left_y = 0.0;
     let mut heap_y = title_h;
@@ -117,13 +119,13 @@ pub fn layout_memory(
         rect: Rect {
             left: right_x,
             top: 0.,
-            right: right_x + col_w,
+            right: right_x + heap_w,
             bottom: 0.,
         },
         title_rect: Rect {
             left: right_x,
             top: 0.,
-            right: right_x + col_w,
+            right: right_x + heap_w,
             bottom: title_h,
         },
     };
@@ -183,14 +185,14 @@ pub fn layout_memory(
         m.heap,
         right_x + 8.0,
         heap_y,
-        col_w - 16.0,
+        heap_w - 16.0,
         0,
         &mut out,
     ) + 6.0;
     out.sections[2].rect.bottom = heap_y;
     out.sections[0].rect.bottom = out.sections[0].rect.bottom.max(title_h);
     let height = left_y.max(heap_y).max(title_h);
-    out.content_size = (viewport_w.max(right_x + col_w), height);
+    out.content_size = (viewport_w.max(right_x + heap_w), height);
     out
 }
 

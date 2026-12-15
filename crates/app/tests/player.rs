@@ -60,21 +60,28 @@ fn elapsed_resets_and_freezes() {
     assert_eq!(timer.at(later).as_secs(), 0);
 }
 
+/// The site's `.stdout-region`: content-sized between 10 % and 60 % of the
+/// column, or pinned by a drag (8–60 %, see `divider.stdout`).
 #[test]
 fn resizable_stdout_reserves_space_for_the_trace() {
     use cpp_tutor_app::views::stdout_pane::height;
-    assert_eq!(height(None, 600., 0.), 69.);
-    assert_eq!(height(Some(0.4), 600., 0.), 240.);
-    assert!(height(Some(1.), 435., 0.) <= 175.);
-    assert!(height(Some(-1.), 600., 0.) >= 40.);
+    let one_line = layout::shell::stdout_content_height(1);
+    assert_eq!(height(one_line, 600., None, 6., None), 60.);
+    assert_eq!(height(200., 600., None, 6., None), 200.);
+    assert_eq!(height(1000., 600., None, 6., None), 360.);
+    assert_eq!(height(one_line, 600., Some(0.4), 6., None), 240.);
+    assert!(height(one_line, 435., Some(0.6), 6., None) <= 435. * 0.6);
+    assert!(height(one_line, 600., Some(0.08), 6., None) >= 48.);
 }
 
+/// A pinned region still leaves the tabs and some memory under the
+/// diagnostics (a desktop rule the site does not have: bb1e431).
 #[test]
 fn expanded_stdout_leaves_room_for_memory_on_error_steps() {
     use cpp_tutor_app::views::stdout_pane::height;
     for available in [390_f32, 435., 755., 1100.] {
-        let diagnostics = (available * 0.32).min(185.) + 11. + 48.;
-        let output = height(Some(1.), available, diagnostics);
+        let diagnostics = (available * 0.32).min(185.) + 11. + 48. + 6.;
+        let output = height(40., available, Some(0.6), diagnostics, None);
         let memory = available - output - diagnostics - 18. - 39. - 18.;
         assert!(memory >= 80., "{memory} px of memory at {available}");
     }

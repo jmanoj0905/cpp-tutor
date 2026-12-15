@@ -1,4 +1,5 @@
 use crate::settings::{FontSize, LineNumbers, Settings};
+use runner::Lang;
 #[derive(Debug)]
 pub struct Command {
     pub id: &'static str,
@@ -27,7 +28,16 @@ pub fn fuzzy(query: &str, text: &str) -> Option<i64> {
     }
     Some(best * 1000 - first? as i64 * 10 - text.chars().count() as i64)
 }
-pub fn commands(trace: bool, s: &Settings, query: &str) -> Vec<Command> {
+/// The palette's group headers, in the order the site's `CommandPalette`
+/// shows them on an empty query.
+pub const GROUP_ORDER: [&str; 5] = ["Navigation", "Actions", "View", "Settings", "Help"];
+/// The palette's commands in the order it shows them: on an empty query,
+/// recent commands first within each group and the groups in
+/// [`GROUP_ORDER`] (the site's `emptyOrder` then its grouped list); while
+/// typing, a flat list ranked by [`fuzzy`], ties in declared order (the
+/// site's `rank`). Declared order is the site's `commands.ts`, with the
+/// desktop's own commands after the site's in each group.
+pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Command> {
     let mut out = vec![];
     let mut add = |id, title: &str, keywords, hint, group| {
         out.push(Command {
@@ -39,77 +49,119 @@ pub fn commands(trace: bool, s: &Settings, query: &str) -> Vec<Command> {
             jump: None,
         })
     };
-    if trace {
-        for (id, title, key) in [
-            ("show-memory", "Memory", ""),
-            ("toggle-tree", "Call tree", "T"),
-            ("call-log", "Call log", ""),
-            ("show-shapes", "Lists, trees and tries", ""),
-            ("show-graph", "Graph and grid", ""),
-            ("show-dp", "DP tables", ""),
-            ("show-heap", "Priority queue tree", ""),
-        ] {
-            add(id, title, "", key, "Views");
-        }
-        add("stop", "Stop trace", "", "Esc", "Actions");
-        add("clear-bp", "Clear all breakpoints", "remove", "", "Actions");
-        for (id, title, hint) in [
-            ("next", "Next step", "Right"),
-            ("prev", "Previous step", "Left"),
-            ("first", "First step", "Home"),
-            ("last", "Last step", "End"),
-            ("prev-hit", "Previous breakpoint", "Shift+Left"),
-            ("next-hit", "Next breakpoint", "Shift+Right"),
-        ] {
-            add(id, title, "", hint, "Navigation");
-        }
-    } else {
+    // The site's mark is ✓, which JetBrains Mono (and egui's fallbacks)
+    // lack; ✔ is the nearest glyph the app can draw.
+    let check = |b| if b { "✔" } else { "" };
+    let edit = !trace;
+    // Actions
+    if edit {
         add(
             "visualize",
             "Visualize execution",
             "run",
-            "Cmd+Enter",
+            "Ctrl+↵",
             "Actions",
         );
     }
-    let mark = |b| if b { "●" } else { "" };
+    if trace {
+        add("stop", "Stop trace", "", "Esc", "Actions");
+        add("clear-bp", "Clear all breakpoints", "remove", "", "Actions");
+    }
+    if edit {
+        add("open", "Open file…", "file load", "⌘O", "Actions");
+        add("save", "Save file…", "file write", "⌘S", "Actions");
+    }
+    // Navigation
+    if trace {
+        for (id, title, hint) in [
+            ("next", "Next step", "→"),
+            ("prev", "Previous step", "←"),
+            ("first", "First step", "Home"),
+            ("last", "Last step", "End"),
+            ("prev-hit", "Previous breakpoint", "Shift+←"),
+            ("next-hit", "Next breakpoint", "Shift+→"),
+        ] {
+            add(id, title, "", hint, "Navigation");
+        }
+    }
+    // View
+    if trace {
+        add(
+            "toggle-tree",
+            "Toggle Memory / Call Tree",
+            "graph calltree",
+            "T",
+            "View",
+        );
+        for (id, title) in [
+            ("show-memory", "Memory"),
+            ("call-log", "Call log"),
+            ("show-shapes", "Lists, trees and tries"),
+            ("show-graph", "Graph and grid"),
+            ("show-dp", "DP tables"),
+            ("show-heap", "Priority queue tree"),
+        ] {
+            add(id, title, "", "", "View");
+        }
+    }
+    // Settings
     for (id, title, size) in [
-        ("font-S", "Font size · Small", FontSize::S),
-        ("font-M", "Font size · Medium", FontSize::M),
-        ("font-L", "Font size · Large", FontSize::L),
+        ("font-S", "Font size: Small", FontSize::S),
+        ("font-M", "Font size: Medium", FontSize::M),
+        ("font-L", "Font size: Large", FontSize::L),
     ] {
-        add(id, title, "text", mark(s.font_size == size), "Settings");
+        add(id, title, "text", check(s.font_size == size), "Settings");
     }
     add(
         "ln-rel",
-        "Line numbers · Relative",
+        "Line numbers: Relative",
         "gutter vim",
-        mark(s.line_numbers == LineNumbers::Relative),
+        check(s.line_numbers == LineNumbers::Relative),
         "Settings",
     );
     add(
         "ln-abs",
-        "Line numbers · Absolute",
+        "Line numbers: Absolute",
         "gutter",
-        mark(s.line_numbers == LineNumbers::Absolute),
+        check(s.line_numbers == LineNumbers::Absolute),
         "Settings",
     );
+    if edit {
+        add(
+            "lang-c",
+            "Language: C",
+            "",
+            check(lang == Lang::C),
+            "Settings",
+        );
+        add(
+            "lang-cpp",
+            "Language: C++",
+            "cpp",
+            check(lang == Lang::Cpp),
+            "Settings",
+        );
+    }
     add(
         "record-ahead",
         "Record ahead while typing",
         "speculate cache",
-        mark(s.record_ahead),
+        check(s.record_ahead),
         "Settings",
     );
+    // Help
     add("help", "Toggle keyboard help", "shortcuts", "?", "Help");
     let q = query.trim();
     if q.is_empty() {
+        // Recent first (most recent first), then the rest in declared
+        // order; then grouped, which keeps that order within each group.
         out.sort_by_key(|c| {
             s.recent
                 .iter()
                 .position(|x| x == c.id)
                 .unwrap_or(usize::MAX)
         });
+        out.sort_by_key(|c| GROUP_ORDER.iter().position(|g| *g == c.group));
         return out;
     }
     let mut candidates: Vec<_> = out

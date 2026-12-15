@@ -27,11 +27,20 @@ impl Generation {
         self.1 = false
     }
 }
+/// A file dialog asked for by the menu or the palette; the frame loop
+/// shows it (it blocks, and tests must never open one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileRequest {
+    Open,
+    Save,
+}
 #[derive(Default)]
 pub struct Palette {
     pub query: String,
     pub selection: usize,
     pub focus: bool,
+    /// The row under the pointer, so that only entering a row selects it.
+    pub hover: Option<usize>,
 }
 /// A detached build can finish after the user stops. Dropping the receiver
 /// discards its result and never joins a worker on the UI thread.
@@ -78,6 +87,9 @@ pub enum View {
 #[derive(Default)]
 pub struct Panels {
     pub stdout_fraction: Option<f32>,
+    /// The content height of the region under stdout (tabs and memory) as
+    /// last drawn, which the column's flex sizing shrinks with stdout.
+    pub below: Option<f32>,
     pub view: View,
     pub calls: crate::views::call_tree::State,
     pub shapes: crate::views::shape_panel::State,
@@ -119,6 +131,7 @@ pub struct AppState {
     pub frames: Frames,
     pub env: Option<EnvStatus>,
     pub palette: Option<Palette>,
+    pub file_request: Option<FileRequest>,
     pub help: bool,
     pub focus: bool,
     pub error: Option<String>,
@@ -158,6 +171,9 @@ impl AppState {
         // Here rather than in `main`, so every context the views draw in
         // (tests included) has the named weight families they use.
         ctx.set_fonts(crate::theme::fonts());
+        // Cmd/Ctrl +, − and 0 step the font size setting (`Action::Font*`),
+        // not egui's whole-UI zoom.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let settings = if automated {
             Settings::default()
         } else {
@@ -183,6 +199,7 @@ impl AppState {
             frames: Frames::default(),
             env: None,
             palette: None,
+            file_request: None,
             help: false,
             focus: true,
             error: None,
@@ -437,6 +454,17 @@ impl AppState {
                 }
             }
             CloseHeap => self.panels.heap = None,
+            FontBigger | FontSmaller | FontReset => {
+                let f = self.settings.font_size;
+                self.settings.font_size = match a {
+                    FontBigger => f.bigger(),
+                    FontSmaller => f.smaller(),
+                    _ => FontSize::M,
+                };
+                if self.settings.font_size != f {
+                    self.persist()
+                }
+            }
             Prev => self.player.prev(),
             Next | NextHit => self.player.next_breakpoint(),
             First => self.player.first(),
@@ -445,6 +473,8 @@ impl AppState {
             _ => {}
         }
     }
+    /// Runs a palette command: closes the palette, remembers the command
+    /// as recent, then does what it names.
     pub fn command(&mut self, id: &str, jump: Option<usize>) {
         self.act(Action::ClosePalette);
         if let Some(n) = jump {
@@ -452,7 +482,32 @@ impl AppState {
             return;
         }
         self.settings.remember(id);
+        self.perform(id);
+    }
+    /// Runs a menu bar item: the same action as the palette command of that
+    /// id, without touching the palette or its recents. `palette` toggles it.
+    pub fn menu(&mut self, id: &str) {
         match id {
+            "palette" => self.act(Action::TogglePalette),
+            "help" => self.act(Action::ToggleHelp),
+            _ => self.perform(id),
+        }
+    }
+    fn perform(&mut self, id: &str) {
+        match id {
+            "open" if self.editable() => self.file_request = Some(FileRequest::Open),
+            "save" if self.editable() => self.file_request = Some(FileRequest::Save),
+            "lang-c" | "lang-cpp" if self.editable() => {
+                let lang = if id == "lang-c" { Lang::C } else { Lang::Cpp };
+                if self.lang != lang {
+                    self.lang = lang;
+                    self.run = RunState::Idle;
+                    self.edited();
+                }
+            }
+            "font-bigger" => self.act(Action::FontBigger),
+            "font-smaller" => self.act(Action::FontSmaller),
+            "font-reset" => self.act(Action::FontReset),
             "font-S" => self.settings.font_size = FontSize::S,
             "font-M" => self.settings.font_size = FontSize::M,
             "font-L" => self.settings.font_size = FontSize::L,

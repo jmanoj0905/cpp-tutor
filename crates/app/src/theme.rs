@@ -37,6 +37,13 @@ impl Theme {
     pub const ACTIVE_LINE: Color32 = Color32::from_rgba_unmultiplied_const(244, 194, 13, 46);
     /// `.help-backdrop`: rgba(26, 26, 26, 0.35).
     pub const BACKDROP: Color32 = Color32::from_rgba_unmultiplied_const(26, 26, 26, 89);
+    /// `.run:hover` text: `#fff`.
+    pub const WHITE: Color32 = Color32::WHITE;
+    /// The browser's default button face (`.help-close` has no rule of its
+    /// own, so Chrome draws it): `#efefef` …
+    pub const BUTTON_FACE: Color32 = Color32::from_rgb(0xef, 0xef, 0xef);
+    /// … with a 2px `#000000` border and black text.
+    pub const BUTTON_INK: Color32 = Color32::BLACK;
 
     // Syntax colours: `cppHighlight` in `legacy-web:frontend/src/CodePanel.tsx`
     // (comments and preprocessor lines use `INK_SOFT`).
@@ -153,6 +160,61 @@ pub fn dotted_in(p: &Painter, r: Rect, color: Color32) {
     dots_in(p, r.left_bottom(), r.right_bottom(), color);
     dots_in(p, r.left_top(), r.left_bottom(), color);
     dots_in(p, r.right_top(), r.right_bottom(), color);
+}
+/// Text as the site sets it: JetBrains Mono at `size`/`weight`, CSS
+/// `letter-spacing` after every glyph, each line `line_h` high (the CSS line
+/// box), wrapped at `wrap` when given.
+pub fn css_galley(
+    ctx: &Context,
+    text: &str,
+    font: crate::scene::FontSpec,
+    spacing: f32,
+    line_h: f32,
+    color: Color32,
+    wrap: Option<f32>,
+) -> std::sync::Arc<Galley> {
+    let mut job = text::LayoutJob::default();
+    job.append(
+        text,
+        0.,
+        TextFormat {
+            font_id: font.id(),
+            extra_letter_spacing: spacing,
+            line_height: Some(line_h),
+            color,
+            valign: Align::Center,
+            ..Default::default()
+        },
+    );
+    if let Some(w) = wrap {
+        job.wrap = text::TextWrapping::wrap_at_width(w);
+    }
+    ctx.fonts_mut(|f| f.layout_job(job))
+}
+/// Paints [`css_galley`] text with its first line box's top-left at `at`;
+/// returns the galley's rect (line boxes, `line_h` per line).
+#[allow(clippy::too_many_arguments)]
+pub fn css_text(
+    p: &Painter,
+    at: Pos2,
+    text: &str,
+    font: crate::scene::FontSpec,
+    spacing: f32,
+    line_h: f32,
+    color: Color32,
+    wrap: Option<f32>,
+) -> Rect {
+    let g = css_galley(p.ctx(), text, font, spacing, line_h, color, wrap);
+    let r = Rect::from_min_size(at, g.size());
+    p.galley(at + vec2(0., half_leading(p.ctx(), font, line_h)), g, color);
+    r
+}
+/// CSS centres the font's ascent + descent in each line box; egui puts the
+/// glyphs at the top of a taller row. The offset that moves them to where
+/// the browser draws them.
+pub fn half_leading(ctx: &Context, font: crate::scene::FontSpec, line_h: f32) -> f32 {
+    let natural = ctx.fonts_mut(|f| f.row_height(&font.id()));
+    ((line_h - natural) / 2.).max(0.)
 }
 /// Paints left-centred monospace text; returns the text's rect.
 pub fn text(p: &Painter, at: Pos2, s: &str, size: f32, color: Color32) -> Rect {

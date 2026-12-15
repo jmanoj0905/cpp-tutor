@@ -5,12 +5,13 @@ use super::{
 use crate::{
     keymap::*,
     run::{reads_stdin, RunState},
-    scene::{self, FontSpec, Line, NodeStyle},
-    state::{AppState, View},
-    theme::{dots, text, Theme as T},
+    scene::{self, FontSpec, Line, NodeStyle, SceneRecorder},
+    state::{AppState, FileRequest, View},
+    theme::{css_galley, css_text, half_leading, text, Theme as T},
 };
 use eframe::egui::*;
-use runner::{EnvStatus, Lang};
+use layout::shell;
+use runner::EnvStatus;
 use std::time::Instant;
 fn pane(ui: &mut Ui, r: Rect, id: &str) -> Ui {
     let mut child = ui.new_child(
@@ -53,6 +54,10 @@ fn shortcuts(ctx: &Context, s: &mut AppState) {
                 Key::End => "End",
                 Key::T => "t",
                 Key::K => "k",
+                Key::Plus => "+",
+                Key::Equals => "=",
+                Key::Minus => "-",
+                Key::Num0 => "0",
                 Key::Questionmark => "?",
                 Key::Slash if m.shift => "?",
                 _ => return true,
@@ -113,16 +118,23 @@ fn shortcuts(ctx: &Context, s: &mut AppState) {
 }
 pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
     shortcuts(ctx, s);
+    if let Some(request) = s.file_request.take() {
+        files::choose(s, request == FileRequest::Save)
+    }
+    window_title(ctx, s);
     s.rendered = false;
     CentralPanel::default()
         .frame(Frame::NONE.fill(T::PANEL))
         .show(ctx, |ui| {
             let r = ui.max_rect();
             if s.palette.is_some() || s.help {
+                // Inert under an overlay, but not faded: the overlay's
+                // backdrop is the only dimming, as on the site.
+                ui.style_mut().visuals.disabled_alpha = 1.;
                 ui.disable();
             }
             toolbar(ui, s, r);
-            let mut area = Rect::from_min_max(r.min + vec2(0., 45.), r.max);
+            let mut area = Rect::from_min_max(r.min + vec2(0., shell::TOPBAR_H), r.max);
             if let Some(status) = s.env.as_ref().filter(|st| **st != EnvStatus::Ready) {
                 let msg = format!("{}  {}", status.message(), status.action().unwrap_or(""));
                 let bar = Rect::from_min_size(area.min, vec2(area.width(), 45.));
@@ -154,6 +166,9 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 }
                 area.min.y += 45.;
             }
+            if let Some(msg) = error_message(s) {
+                area.min.y += error_banner(ui, &mut s.scene, area.min, area.width(), &msg);
+            }
             s.scene.node(|| "split".into(), area, NodeStyle::new());
             let (mut left, right) = divider::show(ui, area, s);
             if s.trace() {
@@ -184,28 +199,32 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 let error = session.error_at(step);
                 let label = session.label();
                 let diagnosis_height = (right.height() * 0.32).min(185.);
-                let diagnostics = if label.is_some() { 48. } else { 0. }
+                let output = session.stdout_at(step);
+                let fixed = shell::DIVIDER
+                    + if label.is_some() { 48. } else { 0. }
                     + if error.is_some() {
                         diagnosis_height + 11.
                     } else {
                         0.
                     };
-                let output = Rect::from_min_size(
-                    right.min + vec2(12., 10.),
-                    vec2(
-                        right.width() - 24.,
-                        stdout_pane::height(s.panels.stdout_fraction, right.height(), diagnostics),
-                    ),
+                let output_h = stdout_pane::height(
+                    stdout_pane::content_height(ctx, output, font, right.width()),
+                    right.height(),
+                    s.panels.stdout_fraction,
+                    fixed,
+                    s.panels.below,
                 );
+                let region = Rect::from_min_size(right.min, vec2(right.width(), output_h));
                 stdout_pane::show(
-                    &mut pane(ui, output, "stdout-pane"),
-                    session.stdout_at(step),
+                    &mut pane(ui, region, "stdout-pane"),
+                    output,
                     font,
                     &mut s.scene,
                 );
-                let mut top = output.bottom() + 8.;
+                // `.divider-h` under it: drags the region between 8 % and
+                // 60 % of the column; a double click returns it to auto.
                 let grip =
-                    Rect::from_center_size(pos2(right.center().x, top), vec2(right.width(), 9.));
+                    Rect::from_min_size(region.left_bottom(), vec2(right.width(), shell::DIVIDER));
                 let drag = ui
                     .interact(grip, Id::new("stdout-divider"), Sense::click_and_drag())
                     .on_hover_cursor(CursorIcon::ResizeVertical);
@@ -213,32 +232,22 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                     s.panels.stdout_fraction = None;
                 } else if drag.dragged() {
                     if let Some(at) = drag.interact_pointer_pos() {
-                        s.panels.stdout_fraction =
-                            Some((at.y - output.top() - 8.) / right.height());
+                        s.panels.stdout_fraction = Some(shell::split_from_pointer(
+                            at.y,
+                            right.top(),
+                            right.height(),
+                            0.08,
+                            0.6,
+                        ));
                     }
                 }
-                let active = drag.hovered() || drag.dragged();
-                if active {
-                    ui.painter()
-                        .hline(right.x_range(), top, Stroke::new(2., T::BLUE));
-                } else {
-                    dots(ui.painter(), grip.left_center(), grip.right_center());
-                }
-                // The grip; what is drawn is a line through its middle.
-                s.scene.node(
-                    || "divider.stdout".into(),
-                    grip,
-                    NodeStyle::new().sides(
-                        Line::NONE,
-                        Line::NONE,
-                        if active {
-                            Line::solid(2., T::BLUE)
-                        } else {
-                            Line::dotted(T::INK)
-                        },
-                        Line::NONE,
-                    ),
-                );
+                s.scene
+                    .node(|| "divider.stdout".into(), grip, NodeStyle::new());
+                // The panels below scroll, and egui snaps a scroll area's
+                // content to whole pixels: start them on a whole point so a
+                // scene is the same at every scale (the stdout region keeps
+                // its exact, fractional height).
+                let mut top = grip.bottom().round();
                 if let Some(label) = label {
                     let rect = Rect::from_min_size(
                         pos2(right.left() + 8., top + 4.),
@@ -325,6 +334,8 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                                     None,
                                 );
                             } else {
+                                panels.below =
+                                    Some(rect.top() - top + frame.geometry.content_size.1);
                                 let clicked = memory_pane::paint(
                                     &mut pane(ui, rect, "memory"),
                                     &frame.model,
@@ -422,42 +433,11 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                     }
                 }
             } else {
-                let mut body = pane(ui, right.shrink(20.), "status");
-                let mono = FontSpec::ui_mono(&body);
-                let msg = match &s.run {
-                    RunState::CompileError { message, .. } | RunState::Failed(message) => {
-                        Some(message)
-                    }
-                    _ => s.error.as_ref(),
-                };
                 let rec = &mut s.scene;
                 let id = |id: &'static str| move || id.to_owned();
-                if let Some(msg) = msg {
-                    let title = s.run.stage().to_uppercase();
-                    rec.node(id("error"), body.max_rect(), NodeStyle::new());
-                    let (title, kept) = rec.keep(title);
-                    let shown = body.label(RichText::new(title).monospace().color(T::RED));
-                    rec.node(
-                        id("error.title"),
-                        shown.rect,
-                        NodeStyle::new().text(kept.as_deref().unwrap_or(""), mono, T::RED),
-                    );
-                    body.add_space(10.);
-                    ScrollArea::both().show(&mut body, |ui| {
-                        let viewport = rec.clip(ui.clip_rect());
-                        let shown = ui.add(
-                            Label::new(RichText::new(msg).monospace().color(T::INK))
-                                .extend()
-                                .selectable(true),
-                        );
-                        rec.node(
-                            id("error.text"),
-                            shown.rect,
-                            NodeStyle::new().text(msg, mono, T::INK),
-                        );
-                        rec.clip(viewport);
-                    });
-                } else if s.run.busy() {
+                if s.run.busy() {
+                    let mut body = pane(ui, right.shrink(20.), "status");
+                    let mono = FontSpec::ui_mono(&body);
                     let stage = format!(
                         "{}   {:.1} s",
                         s.run.stage(),
@@ -479,45 +459,95 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                         NodeStyle::new().text(hint, FontSpec::ui_body(&body), T::INK),
                     );
                 } else {
-                    rec.node(id("empty"), body.max_rect(), NodeStyle::new());
-                    let title = "EXECUTION";
-                    let shown = body.label(RichText::new(title).monospace().color(T::INK_SOFT));
+                    // `.empty-state`: one centred 12px ink-soft line.
+                    let text = "Click Visualize Execution to trace your code.";
+                    let font = FontSpec::mono(12.);
+                    let g = css_galley(ctx, text, font, 0., 12. * shell::LINE, T::INK_SOFT, None);
+                    let at = right.center() - g.size() / 2.;
+                    let lead = half_leading(ctx, font, 12. * shell::LINE);
+                    ui.painter().galley(at + vec2(0., lead), g, T::INK_SOFT);
                     rec.node(
-                        id("empty.title"),
-                        shown.rect,
-                        NodeStyle::new().text(title, mono, T::INK_SOFT),
-                    );
-                    body.add_space(14.);
-                    let hint = "Press Cmd + Enter to visualize your program.";
-                    let shown = body.label(RichText::new(hint).monospace().color(T::INK));
-                    rec.node(
-                        id("empty.hint"),
-                        shown.rect,
-                        NodeStyle::new().text(hint, mono, T::INK),
-                    );
-                    let detail =
-                        "Step through the source to inspect variables, pointers and output.";
-                    let shown = body.label(detail);
-                    rec.node(
-                        id("empty.detail"),
-                        shown.rect,
-                        NodeStyle::new().text(detail, FontSpec::ui_body(&body), T::INK),
+                        id("empty"),
+                        right,
+                        NodeStyle::new().text(text, font, T::INK_SOFT),
                     );
                 }
                 s.rendered = true;
             }
         });
-    if s.help && s.palette.is_none() && help::show(ctx) {
+    if s.help && s.palette.is_none() && help::show(ctx, &mut s.scene) {
         s.act(Action::CloseHelp)
     }
     if s.palette.is_some() {
         palette::show(ctx, s)
     }
 }
+/// The message the site's `.error` banner shows: a compile error, a failed
+/// run, or a desktop error (a file that would not open, say).
+fn error_message(s: &AppState) -> Option<String> {
+    match &s.run {
+        RunState::CompileError { message, .. } | RunState::Failed(message) => Some(message.clone()),
+        _ => s.error.clone(),
+    }
+}
+
+/// `pre.error` under the top bar: 13px ink on a pale red wash, a dotted red
+/// border, 16px padding, wrapped. Returns its height.
+fn error_banner(ui: &mut Ui, rec: &mut SceneRecorder, at: Pos2, width: f32, msg: &str) -> f32 {
+    let font = FontSpec::mono(13.);
+    let pad = 16. + 1.;
+    let g = css_galley(
+        ui.ctx(),
+        msg.trim_end_matches('\n'),
+        font,
+        0.,
+        13. * shell::LINE,
+        T::INK,
+        Some(width - 2. * pad),
+    );
+    // Line boxes of 19.5 (egui rounds a row to whole pixels).
+    let lines = g.rows.len().max(1) as f32;
+    let r = Rect::from_min_size(at, vec2(width, lines * 13. * shell::LINE + 2. * pad));
+    let p = ui.painter();
+    p.rect_filled(r, 0., T::ERROR_BG);
+    crate::theme::dotted_in(p, r, T::RED);
+    let lead = half_leading(ui.ctx(), font, 13. * shell::LINE);
+    p.galley(at + vec2(pad, pad + lead), g, T::INK);
+    rec.node(
+        || "error".into(),
+        r,
+        NodeStyle::new()
+            .fill(T::ERROR_BG)
+            .border(Line::dotted(T::RED))
+            .text(msg, font, T::INK),
+    );
+    r.height()
+}
+
+/// The window's title names the open file; the site shows none in the page.
+fn window_title(ctx: &Context, s: &AppState) {
+    let name = s.path.as_ref().and_then(|p| p.file_name());
+    let title = match name {
+        Some(n) => format!("{} — cpp-tutor", n.to_string_lossy()),
+        None => "cpp-tutor".to_owned(),
+    };
+    let id = Id::new("window-title");
+    if ctx.data(|d| d.get_temp::<String>(id)).as_deref() != Some(title.as_str()) {
+        ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+        ctx.data_mut(|d| d.insert_temp(id, title));
+    }
+}
+
+/// The site's top bar: the title, the trace hint while recording, and the
+/// Visualize / Stop button. Files, the language and the palette are in the
+/// menu bar and the palette (`menu.rs`).
 fn toolbar(ui: &mut Ui, s: &mut AppState, r: Rect) {
+    let bar = Rect::from_min_size(r.min, vec2(r.width(), shell::TOPBAR_H));
+    ui.painter()
+        .hline(r.x_range(), bar.bottom() - 0.5, Stroke::new(1., T::INK));
     s.scene.node(
         || "topbar".into(),
-        Rect::from_min_size(r.min, vec2(r.width(), 44.)),
+        bar,
         NodeStyle::new().fill(T::PANEL).sides(
             Line::NONE,
             Line::NONE,
@@ -525,131 +555,100 @@ fn toolbar(ui: &mut Ui, s: &mut AppState, r: Rect) {
             Line::NONE,
         ),
     );
+    let er = |b: layout::Rect| {
+        Rect::from_min_max(pos2(b.left, b.top), pos2(b.right, b.bottom)).translate(r.min.to_vec2())
+    };
     let title = "CPP-TUTOR";
     let font = FontSpec::new(13., 500);
-    let at = ui.painter().text(
-        r.min + vec2(15., 22.),
-        Align2::LEFT_CENTER,
+    let at = er(shell::title(title));
+    css_text(
+        ui.painter(),
+        at.min,
         title,
-        font.id(),
+        font,
+        2.,
+        at.height(),
         T::INK,
+        None,
     );
     s.scene.node(
         || "topbar.title".into(),
         at,
         NodeStyle::new().text(title, font, T::INK),
     );
-    ui.painter()
-        .hline(r.x_range(), r.top() + 44., Stroke::new(1., T::INK));
-    let b = |x: f32, w: f32| Rect::from_min_size(r.min + vec2(x, 7.), vec2(w, 30.));
-    let lang = if s.lang == Lang::Cpp { "C++" } else { "C" };
-    if s.editable() {
-        if scene::button(
-            ui,
-            &mut s.scene,
-            || "topbar.open".into(),
-            b(122., 55.),
-            "Open",
-            None,
-        ) {
-            files::choose(s, false)
-        }
-        if scene::button(
-            ui,
-            &mut s.scene,
-            || "topbar.save".into(),
-            b(185., 55.),
-            "Save",
-            None,
-        ) {
-            files::choose(s, true)
-        }
-        if scene::button(
-            ui,
-            &mut s.scene,
-            || "topbar.lang".into(),
-            b(248., 53.),
-            lang,
-            None,
-        ) {
-            s.lang = if s.lang == Lang::Cpp {
-                Lang::C
-            } else {
-                Lang::Cpp
-            };
-            s.run = RunState::Idle;
-        }
-    } else {
-        let at = text(
-            ui.painter(),
-            r.min + vec2(126., 22.),
-            lang,
-            13.,
-            T::INK_SOFT,
-        );
-        s.scene.node(
-            || "topbar.lang".into(),
-            at,
-            NodeStyle::new().text(lang, FontSpec::mono(13.), T::INK_SOFT),
-        );
-    }
-    if let Some(name) = s.path.as_ref().and_then(|p| p.file_name()) {
-        let clip = Rect::from_min_max(
-            r.min + vec2(312., 0.),
-            pos2(r.right() - 320., r.top() + 42.),
-        );
-        let name = name.to_string_lossy();
-        let at = text(
-            &ui.painter_at(clip),
-            clip.left_center(),
-            &name,
-            12.,
-            T::INK_SOFT,
-        );
-        let viewport = s.scene.clip(clip);
-        s.scene.node(
-            || "topbar.file".into(),
-            at,
-            NodeStyle::new().text(&name, FontSpec::mono(12.), T::INK_SOFT),
-        );
-        s.scene.clip(viewport);
-    }
-    let w = r.width();
-    if scene::button(
-        ui,
-        &mut s.scene,
-        || "topbar.commands".into(),
-        b(w - 312., 107.),
-        "Commands",
-        None,
-    ) {
-        s.act(Action::TogglePalette)
-    }
-    if scene::button(
-        ui,
-        &mut s.scene,
-        || "topbar.help".into(),
-        b(w - 197., 34.),
-        "?",
-        None,
-    ) {
-        s.act(Action::ToggleHelp)
-    }
+    let busy = s.run.busy();
     let label = if s.trace() {
-        "STOP"
-    } else if s.run.busy() {
-        "CANCEL"
+        "STOP".to_owned()
+    } else if busy {
+        format!("VISUALIZING… {}S", s.elapsed.at(Instant::now()).as_secs())
     } else {
-        "VISUALIZE"
+        "VISUALIZE EXECUTION".to_owned()
     };
-    if scene::button(
-        ui,
-        &mut s.scene,
+    let button = er(shell::run_button(r.width(), &label));
+    if busy {
+        let hint = "Tracing can take up to ~45s for heavy or looping code.";
+        let at = er(shell::trace_hint(
+            shell::run_button(r.width(), &label),
+            hint,
+        ));
+        let font = FontSpec::mono(12.);
+        css_text(
+            ui.painter(),
+            at.min,
+            hint,
+            font,
+            0.,
+            at.height(),
+            T::INK_SOFT,
+            None,
+        );
+        s.scene.node(
+            || "topbar.hint".into(),
+            at,
+            NodeStyle::new().text(hint, font, T::INK_SOFT),
+        );
+    }
+    // `.run`: white with a solid ink border; inverted on hover; ink-soft
+    // and inert while recording.
+    let response = ui
+        .interact(
+            button,
+            Id::new("run"),
+            if busy { Sense::hover() } else { Sense::click() },
+        )
+        .on_hover_cursor(if busy {
+            CursorIcon::Default
+        } else {
+            CursorIcon::PointingHand
+        });
+    let hover = response.hovered() && !busy;
+    let (fill, ink, edge) = if hover {
+        (T::INK, T::WHITE, T::INK)
+    } else if busy {
+        (T::PANEL, T::INK_SOFT, T::INK_SOFT)
+    } else {
+        (T::PANEL, T::INK, T::INK)
+    };
+    let p = ui.painter();
+    p.rect_filled(button, 0., fill);
+    p.rect_stroke(
+        button.shrink(0.5),
+        0.,
+        Stroke::new(1., edge),
+        StrokeKind::Middle,
+    );
+    let font = FontSpec::new(13., 500);
+    let g = css_galley(ui.ctx(), &label, font, 1., 17., ink, None);
+    p.galley(button.center() - g.size() / 2., g, ink);
+    s.scene.node(
         || "topbar.run".into(),
-        b(w - 155., 140.),
-        label,
-        None,
-    ) {
+        button,
+        NodeStyle::new()
+            .fill(fill)
+            .border(Line::solid(1., edge))
+            .text(&label, font, ink),
+    );
+    if response.clicked() {
         if s.editable() {
             s.act(Action::Visualize)
         } else {

@@ -11,7 +11,8 @@
 # Output in $HOME/.cache/cpp-tutor/ui-parity/:
 #   desktop/<case>.{png,json}   report.html (+ heat/)
 # Exits with ui-diff's status: 1 while any difference is unclassified (a case
-# whose dump failed is one).
+# whose dump could not reach its state is one). Exits 2 at once when a dump
+# fails any other way (a panic, a recording error).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/cpp-tutor/target}"
@@ -38,14 +39,25 @@ rm -rf "$cache/desktop"
 mkdir -p "$cache/desktop"
 cases=$(python3 -c 'import json, sys; print("\n".join(c["id"] for c in json.load(open(sys.argv[1]))))' \
   tests/ui-parity/cases.json)
-# A dump fails when the desktop cannot reach the case's state yet (a click
-# on an id it does not draw). That case is then listed as failed here and
-# reported by ui-diff as present only on the web side, an unclassified
-# difference, so the run still exits 1.
+# A dump may fail because the desktop cannot reach the case's state yet (a
+# click or drag on an id it does not draw: "no node ... to click/drag").
+# That case is listed as failed here and reported by ui-diff as present only
+# on the web side, an unclassified difference, so the run still exits 1. Any
+# other failure is a real error: print its output and stop.
 failed=()
 for id in $cases; do
-  "$app" --dump-scene "$id" --out "$cache/desktop" 2>&1 | grep -E '^(DUMP|ERROR)' || true
-  [[ -f $cache/desktop/$id.json ]] || failed+=("$id")
+  status=0
+  out=$("$app" --dump-scene "$id" --out "$cache/desktop" 2>&1) || status=$?
+  grep -E '^(DUMP|ERROR)' <<<"$out" || true
+  if [[ $status -ne 0 || ! -f $cache/desktop/$id.json ]]; then
+    if grep -qE '^ERROR no node .+ to (click|drag)$' <<<"$out"; then
+      failed+=("$id")
+    else
+      echo "$out" >&2
+      echo "DUMP FAILED for $id (exit $status): not an unreachable state" >&2
+      exit 2
+    fi
+  fi
 done
 if [[ ${#failed[@]} -gt 0 ]]; then
   echo "DUMP FAILED for ${#failed[@]} case(s): ${failed[*]}" >&2

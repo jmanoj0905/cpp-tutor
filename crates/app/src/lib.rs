@@ -2,6 +2,7 @@ pub mod charview;
 pub mod commands;
 pub mod frames;
 pub mod keymap;
+pub mod menu;
 pub mod player;
 pub mod run;
 pub mod scene;

@@ -167,3 +167,67 @@ fn help_and_unbound_keys() {
     }
     assert!(SHORTCUT_TABLE.len() >= 7);
 }
+/// Ctrl/Cmd+Enter does nothing while a run is loading; Esc does nothing in
+/// edit mode with a modifier or on key repeat; Cmd/Ctrl +, − and 0 resolve
+/// to the font size actions even while typing, and only with one of Cmd or
+/// Ctrl.
+#[test]
+fn loading_escape_edges_and_font_keys() {
+    let enter = KeyDescriptor {
+        meta: true,
+        ..key("Enter")
+    };
+    let loading = ShortcutContext {
+        loading: true,
+        ..Default::default()
+    };
+    assert_eq!(resolve_shortcut(&enter, &loading), None);
+    let trace = ShortcutContext {
+        trace: true,
+        ..Default::default()
+    };
+    for e in [
+        KeyDescriptor {
+            repeat: true,
+            ..key("Escape")
+        },
+        KeyDescriptor {
+            shift: true,
+            ..key("Escape")
+        },
+        KeyDescriptor {
+            meta: true,
+            ..key("Escape")
+        },
+    ] {
+        assert_eq!(resolve_shortcut(&e, &trace), None);
+    }
+    let typing = ShortcutContext {
+        editable: true,
+        ..Default::default()
+    };
+    for (k, shift, a) in [
+        ("=", false, Action::FontBigger),
+        ("+", true, Action::FontBigger),
+        ("+", false, Action::FontBigger),
+        ("-", false, Action::FontSmaller),
+        ("0", false, Action::FontReset),
+    ] {
+        for (meta, ctrl) in [(true, false), (false, true)] {
+            let e = KeyDescriptor {
+                meta,
+                ctrl,
+                shift,
+                ..key(k)
+            };
+            assert_eq!(resolve_shortcut(&e, &typing), Some(a), "{k}");
+        }
+        assert_eq!(resolve_shortcut(&key(k), &typing), None, "plain {k}");
+        let both = KeyDescriptor {
+            meta: true,
+            ctrl: true,
+            ..key(k)
+        };
+        assert_eq!(resolve_shortcut(&both, &typing), None);
+    }
+}

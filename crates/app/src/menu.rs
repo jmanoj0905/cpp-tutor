@@ -1,0 +1,194 @@
+//! The macOS menu bar. The site has no menus; the desktop functions it lacks
+//! (opening and saving files, the language) leave the window's chrome so the
+//! window matches the site, and live here and in the palette instead. Every
+//! item runs [`AppState::menu`] with a palette command id, so a menu item
+//! and its palette command are one action.
+use crate::state::AppState;
+
+/// One menu item: the palette command id it runs, its title, and the
+/// shortcut it shows (`Cmd+<key>`). A `check` item shows a tick when its
+/// setting is the current one.
+#[derive(Debug, Clone, Copy)]
+pub struct Item {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub key: Option<&'static str>,
+    pub check: bool,
+}
+const fn item(id: &'static str, title: &'static str, key: Option<&'static str>) -> Item {
+    Item {
+        id,
+        title,
+        key,
+        check: false,
+    }
+}
+const fn check(id: &'static str, title: &'static str) -> Item {
+    Item {
+        id,
+        title,
+        key: None,
+        check: true,
+    }
+}
+
+/// The menus after the application menu, in order. `None` is a separator.
+pub const MENUS: &[(&str, &[Option<Item>])] = &[
+    (
+        "File",
+        &[
+            Some(item("open", "Open…", Some("o"))),
+            Some(item("save", "Save…", Some("s"))),
+        ],
+    ),
+    (
+        "Language",
+        &[Some(check("lang-c", "C")), Some(check("lang-cpp", "C++"))],
+    ),
+    (
+        "View",
+        &[
+            Some(item("palette", "Commands…", Some("k"))),
+            None,
+            Some(item("font-bigger", "Bigger Text", Some("+"))),
+            Some(item("font-smaller", "Smaller Text", Some("-"))),
+            Some(item("font-reset", "Actual Size", Some("0"))),
+        ],
+    ),
+];
+
+/// Whether a menu item applies now: files and the language only while the
+/// source is editable.
+pub fn enabled(id: &str, s: &AppState) -> bool {
+    match id {
+        "open" | "save" | "lang-c" | "lang-cpp" => s.editable(),
+        _ => true,
+    }
+}
+
+/// Whether a check item is ticked.
+pub fn checked(id: &str, s: &AppState) -> bool {
+    match id {
+        "lang-c" => s.lang == runner::Lang::C,
+        "lang-cpp" => s.lang == runner::Lang::Cpp,
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use native::MenuBar;
+
+#[cfg(target_os = "macos")]
+mod native {
+    use super::{checked, enabled, MENUS};
+    use crate::state::AppState;
+    use muda::{
+        accelerator::{Key, KeyAccelerator, Modifiers},
+        AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
+    };
+    use std::sync::mpsc;
+
+    enum Entry {
+        Plain(MenuItem),
+        Check(CheckMenuItem),
+    }
+    /// The installed menu bar. Lives on the main thread for the app's life.
+    pub struct MenuBar {
+        _menu: Menu,
+        items: Vec<(&'static str, Entry)>,
+        rx: mpsc::Receiver<String>,
+        /// The (editable, language) the items last showed.
+        shown: Option<(bool, runner::Lang)>,
+    }
+    impl MenuBar {
+        /// Builds the menu bar and makes it the application's. A menu click
+        /// wakes the UI, which runs it on its next frame ([`MenuBar::poll`]).
+        pub fn install(ctx: &eframe::egui::Context) -> Self {
+            let menu = Menu::new();
+            let name = "cpp-tutor";
+            let app = Submenu::new(name, true);
+            let _ = app.append_items(&[
+                &PredefinedMenuItem::about(
+                    Some("About cpp-tutor"),
+                    Some(AboutMetadata {
+                        name: Some(name.into()),
+                        ..Default::default()
+                    }),
+                ),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::hide(None),
+                &PredefinedMenuItem::hide_others(None),
+                &PredefinedMenuItem::show_all(None),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::quit(None),
+            ]);
+            let _ = menu.append(&app);
+            let mut items = vec![];
+            for (title, entries) in MENUS {
+                let sub = Submenu::new(*title, true);
+                for entry in *entries {
+                    let Some(e) = entry else {
+                        let _ = sub.append(&PredefinedMenuItem::separator());
+                        continue;
+                    };
+                    let accel = e
+                        .key
+                        .map(|k| KeyAccelerator::new(Modifiers::META, Key::Character(k.into())));
+                    if e.check {
+                        let c = CheckMenuItem::with_id(e.id, e.title, true, false, None);
+                        let _ = c.set_key_accelerator(accel);
+                        let _ = sub.append(&c);
+                        items.push((e.id, Entry::Check(c)));
+                    } else {
+                        let m = MenuItem::with_id(e.id, e.title, true, None);
+                        let _ = m.set_key_accelerator(accel);
+                        let _ = sub.append(&m);
+                        items.push((e.id, Entry::Plain(m)));
+                    }
+                }
+                let _ = menu.append(&sub);
+            }
+            let window = Submenu::new("Window", true);
+            let _ = window.append_items(&[
+                &PredefinedMenuItem::minimize(None),
+                &PredefinedMenuItem::maximize(None),
+            ]);
+            let _ = menu.append(&window);
+            window.set_as_windows_menu_for_nsapp();
+            menu.init_for_nsapp();
+            let (tx, rx) = mpsc::channel();
+            let ctx = ctx.clone();
+            MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
+                let _ = tx.send(e.id.0);
+                ctx.request_repaint();
+            })));
+            Self {
+                _menu: menu,
+                items,
+                rx,
+                shown: None,
+            }
+        }
+        /// Runs the clicked items, then brings the ticks and the enabled
+        /// states up to date (only when they changed).
+        pub fn poll(&mut self, s: &mut AppState) {
+            while let Ok(id) = self.rx.try_recv() {
+                s.menu(&id)
+            }
+            let now = (s.editable(), s.lang);
+            if self.shown == Some(now) {
+                return;
+            }
+            self.shown = Some(now);
+            for (id, entry) in &self.items {
+                match entry {
+                    Entry::Plain(m) => m.set_enabled(enabled(id, s)),
+                    Entry::Check(c) => {
+                        c.set_enabled(enabled(id, s));
+                        c.set_checked(checked(id, s));
+                    }
+                }
+            }
+        }
+    }
+}

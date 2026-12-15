@@ -18,6 +18,20 @@ impl FontSize {
             Self::L => 14.,
         }
     }
+    /// One step up (S → M → L), staying at L.
+    pub fn bigger(self) -> Self {
+        match self {
+            Self::S => Self::M,
+            _ => Self::L,
+        }
+    }
+    /// One step down (L → M → S), staying at S.
+    pub fn smaller(self) -> Self {
+        match self {
+            Self::L => Self::M,
+            _ => Self::S,
+        }
+    }
 }
 #[derive(Default, Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "lowercase")]

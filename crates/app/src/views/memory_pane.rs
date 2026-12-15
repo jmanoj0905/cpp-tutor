@@ -64,6 +64,21 @@ pub fn paint(
                     ui.scroll_to_rect(target, None);
                 }
             }
+            // `divider.memory`: the 6px gap between the stack and heap panes,
+            // as tall as the taller pane's content (`.panes` has no definite
+            // height to stretch to).
+            let (stack, heap) = (layout.sections[1].rect, layout.sections[2].rect);
+            rec.node(
+                || "divider.memory".into(),
+                ERect::from_min_max(
+                    Pos2::new(canvas.left() + stack.right, canvas.top()),
+                    Pos2::new(
+                        canvas.left() + heap.left,
+                        canvas.top() + layout.content_size.1,
+                    ),
+                ),
+                NodeStyle::new(),
+            );
             for (i, section) in layout.sections.iter().enumerate() {
                 if i == 0 && mem.globals.len == 0 {
                     continue;
