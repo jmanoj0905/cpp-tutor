@@ -1,4 +1,4 @@
-use crate::theme::{dotted, Theme as T};
+use crate::theme::{dotted_in, Theme as T};
 use eframe::egui::*;
 use engine::{
     analysis::graph::{graph_as, GraphScene},
@@ -6,6 +6,59 @@ use engine::{
 };
 use layout::graph::{label_point, positions, trim_endpoint};
 use std::collections::HashMap;
+
+/// A node's state at this step, as the site's `.graph-node.is-*` classes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NodeCues {
+    pub current: bool,
+    pub visited: bool,
+    pub frontier: bool,
+    pub flashed: bool,
+    pub detached: bool,
+    pub selected: bool,
+}
+/// How a node draws: its fill, the opacity of its box (fill and border),
+/// an optional solid ring and its text colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodeLook {
+    pub fill: Color32,
+    pub opacity: f32,
+    pub ring: Option<Stroke>,
+    pub text: Color32,
+}
+/// The site's `.graph-node` rules: boxes at 0.4 until visited, current or
+/// frontier; current and flashed fill yellow; frontier a 2px blue ring,
+/// selection a 2px deep-blue one; detached boxes 0.25, their text 0.4.
+pub fn node_look(c: NodeCues) -> NodeLook {
+    let opacity = if c.detached {
+        0.25
+    } else if c.visited || c.current || c.frontier {
+        1.
+    } else {
+        0.4
+    };
+    let ring = if c.selected {
+        Some(Stroke::new(2., T::BLUE_DEEP))
+    } else if c.frontier {
+        Some(Stroke::new(2., T::BLUE))
+    } else {
+        None
+    };
+    NodeLook {
+        fill: if c.current || c.flashed {
+            T::YELLOW
+        } else {
+            T::PANEL
+        },
+        opacity,
+        ring,
+        text: if c.detached {
+            T::INK.gamma_multiply(0.4)
+        } else {
+            T::INK
+        },
+    }
+}
 
 #[derive(Default)]
 pub struct State {
@@ -147,21 +200,28 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State) {
         if !canvas.expand(24.).intersects(rect) {
             continue;
         }
-        let active = o.current.contains(&n.id);
-        let fill = if active {
-            T::YELLOW
-        } else if o.flashed.contains(&n.id) || o.frontier.contains(&n.id) {
-            T::BLUE_PALE
-        } else {
-            T::PANEL
-        };
-        painter.rect_filled(rect, 0., fill);
-        dotted(&painter, rect);
-        if state.selected.as_ref() == Some(&n.id) || n.terminal {
+        let look = node_look(NodeCues {
+            current: o.current.contains(&n.id),
+            visited: o.visited.contains(&n.id),
+            frontier: o.frontier.contains(&n.id),
+            flashed: o.flashed.contains(&n.id),
+            detached: o.detached.contains(&n.id),
+            selected: state.selected.as_ref() == Some(&n.id),
+        });
+        // The box's opacity, composited over the panel.
+        painter.rect_filled(rect, 0., T::PANEL.lerp_to_gamma(look.fill, look.opacity));
+        match look.ring {
+            Some(ring) => {
+                painter.rect_stroke(rect, 0., ring, StrokeKind::Inside);
+            }
+            None => dotted_in(&painter, rect, T::INK.gamma_multiply(look.opacity)),
+        }
+        if n.terminal {
+            // `.graph-terminal-ring`: the accepting-state outer ring.
             painter.rect_stroke(
-                rect.expand(2.),
+                rect.expand(3.),
                 0.,
-                Stroke::new(1.5, T::BLUE),
+                Stroke::new(1., T::INK),
                 StrokeKind::Outside,
             );
         }
@@ -170,12 +230,7 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State) {
             Align2::CENTER_CENTER,
             &n.label,
             FontId::monospace(12.),
-            // `.graph-node.is-detached text { opacity: 0.4 }`
-            if o.detached.contains(&n.id) {
-                T::INK.gamma_multiply(0.4)
-            } else {
-                T::INK
-            },
+            look.text,
         );
         if let Some((_, v)) = g.dist.iter().find(|(i, _)| i == &n.id) {
             painter.text(

@@ -55,10 +55,37 @@ pub struct Classified {
     pub too_broad: Vec<usize>,
 }
 
-/// Parse `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()` and `rgba()` (comma
-/// or space separated, alpha as 0..1 or a percentage) into RGBA bytes.
+/// An alpha as 0..1 or a percentage, in a byte.
+fn alpha_byte(p: &str) -> Option<u8> {
+    let v = match p.strip_suffix('%') {
+        Some(n) => n.parse::<f32>().ok()? / 100.0,
+        None => p.parse::<f32>().ok()?,
+    };
+    Some((v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// Parse `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()` (comma
+/// or space separated, alpha as 0..1 or a percentage) and `color(srgb r g b
+/// [/ a])` (channels 0..1, as Chrome computes `color-mix`) into RGBA bytes.
 pub fn normalize_color(css: &str) -> Option<[u8; 4]> {
     let s = css.trim().to_ascii_lowercase();
+    if let Some(inner) = s
+        .strip_prefix("color(srgb")
+        .and_then(|r| r.strip_suffix(')'))
+    {
+        let (rgb, alpha) = match inner.split_once('/') {
+            Some((rgb, a)) => (rgb, alpha_byte(a.trim())?),
+            None => (inner, 255),
+        };
+        let parts: Vec<&str> = rgb.split_whitespace().collect();
+        let [r, g, b] = parts[..] else {
+            return None;
+        };
+        let chan = |p: &str| -> Option<u8> {
+            Some((p.parse::<f32>().ok()?.clamp(0.0, 1.0) * 255.0).round() as u8)
+        };
+        return Some([chan(r)?, chan(g)?, chan(b)?, alpha]);
+    }
     if let Some(hex) = s.strip_prefix('#') {
         if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
             return None;
@@ -93,13 +120,7 @@ pub fn normalize_color(css: &str) -> Option<[u8; 4]> {
     };
     let alpha = match parts.get(3) {
         None => 255,
-        Some(p) => {
-            let v = match p.strip_suffix('%') {
-                Some(n) => n.parse::<f32>().ok()? / 100.0,
-                None => p.parse::<f32>().ok()?,
-            };
-            (v.clamp(0.0, 1.0) * 255.0).round() as u8
-        }
+        Some(p) => alpha_byte(p)?,
     };
     Some([chan(parts[0])?, chan(parts[1])?, chan(parts[2])?, alpha])
 }

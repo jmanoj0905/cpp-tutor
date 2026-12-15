@@ -16,6 +16,13 @@ pub struct State {
     pub pan: egui::Vec2,
 }
 
+/// The border of a shape node, when it is not the dotted ink one:
+/// `.shape-node-terminal` is `border-style: double` in `--blue`. At the 1px
+/// width the site gives it, a browser draws a double border as a single solid
+/// line, so it is drawn solid here.
+pub fn node_border(terminal: bool) -> Option<eframe::egui::Color32> {
+    terminal.then_some(T::BLUE)
+}
 pub fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut State) {
     let shapes = shapes_at(s, step);
     if shapes.is_empty() {
@@ -144,7 +151,12 @@ fn paint_shape(ui: &mut egui::Ui, shape: &ShapeModel, state: &mut State) {
                 Vec2::new(p.w * zoom, 30.0 * zoom),
             );
             painter.rect_filled(r, 0.0, T::PANEL);
-            dotted(&painter, r);
+            match node_border(n.terminal) {
+                Some(color) => {
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+                }
+                None => dotted(&painter, r),
+            }
             painter.text(
                 r.center(),
                 Align2::CENTER_CENTER,

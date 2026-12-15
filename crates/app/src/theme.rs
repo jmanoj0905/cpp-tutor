@@ -101,6 +101,9 @@ pub fn font(size: f32, weight: u16) -> FontId {
 
 const INK: Color32 = Theme::INK;
 pub fn dots(p: &Painter, a: Pos2, b: Pos2) {
+    dots_in(p, a, b, INK)
+}
+fn dots_in(p: &Painter, a: Pos2, b: Pos2, color: Color32) {
     let clip = p.clip_rect().expand(1.);
     let (a, b) = if a.x == b.x {
         if a.x < clip.left() || a.x > clip.right() {
@@ -133,19 +136,23 @@ pub fn dots(p: &Painter, a: Pos2, b: Pos2) {
     for i in 0..count {
         mesh.add_colored_rect(
             Rect::from_min_size(a + step * i as f32, Vec2::splat(1.)),
-            INK,
+            color,
         );
     }
     p.add(Shape::mesh(mesh));
 }
 pub fn dotted(p: &Painter, r: Rect) {
+    dotted_in(p, r, INK)
+}
+/// [`dotted`] in another colour (a dimmed ink, say).
+pub fn dotted_in(p: &Painter, r: Rect, color: Color32) {
     if !p.clip_rect().intersects(r) {
         return;
     }
-    dots(p, r.left_top(), r.right_top());
-    dots(p, r.left_bottom(), r.right_bottom());
-    dots(p, r.left_top(), r.left_bottom());
-    dots(p, r.right_top(), r.right_bottom());
+    dots_in(p, r.left_top(), r.right_top(), color);
+    dots_in(p, r.left_bottom(), r.right_bottom(), color);
+    dots_in(p, r.left_top(), r.left_bottom(), color);
+    dots_in(p, r.right_top(), r.right_bottom(), color);
 }
 /// Paints left-centred monospace text; returns the text's rect.
 pub fn text(p: &Painter, at: Pos2, s: &str, size: f32, color: Color32) -> Rect {

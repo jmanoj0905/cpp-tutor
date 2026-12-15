@@ -125,6 +125,26 @@ fn translucent_colours_compare_as_composited() {
     );
 }
 
+/// Chrome computes `color-mix(in srgb, ...)` as `color(srgb r g b [/ a])`,
+/// channels 0..1.
+#[test]
+fn css_color_srgb_function_parses() {
+    assert_eq!(
+        normalize_color("color(srgb 0.99299 0.957941 0.8625)"),
+        Some([253, 244, 220, 255])
+    );
+    assert_eq!(
+        normalize_color("color(srgb 1 1 1 / 0.3)"),
+        Some([255, 255, 255, 77])
+    );
+    assert_eq!(
+        normalize_color("color(srgb 1 0 0 / 50%)"),
+        Some([255, 0, 0, 128])
+    );
+    assert_eq!(normalize_color("color(display-p3 1 0 0)"), None);
+    assert_eq!(normalize_color("color(srgb 1 0)"), None);
+}
+
 #[test]
 fn missing_colour_equals_transparent() {
     let a = node("a", [0.0; 4]);
