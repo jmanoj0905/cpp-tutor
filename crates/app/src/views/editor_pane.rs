@@ -18,16 +18,16 @@ fn collect(n: Node<'_>, spans: &mut Vec<(usize, usize, Color32)>, depth: u32) {
         return;
     }
     let color = match n.kind() {
-        "comment" => Theme::SOFT,
+        "comment" => Theme::INK_SOFT,
         "system_lib_string" | "string_literal" | "char_literal" | "raw_string_literal" => {
-            Theme::GREEN
+            Theme::STRING
         }
         "true" | "false" | "number_literal" | "null" | "nullptr" => Theme::NUMBER,
         "type_identifier" | "primitive_type" | "sized_type_specifier" => Theme::TYPE,
         "return" | "while" | "for" | "if" | "else" | "const" | "using" | "namespace" | "auto"
         | "break" | "continue" | "class" | "struct" | "public" | "private" | "template"
         | "typename" | "switch" | "case" | "new" | "delete" => Theme::KEYWORD,
-        "#include" | "#define" => Theme::SOFT,
+        "#include" | "#define" => Theme::INK_SOFT,
         _ => {
             for i in 0..n.child_count() {
                 if let Some(child) = n.child(i) {
@@ -49,7 +49,7 @@ pub fn layout(parser: &mut Parser, text: &str, size: f32) -> text::LayoutJob {
     let mut job = text::LayoutJob::default();
     let mut cursor = 0;
     let fmt = |color| TextFormat {
-        font_id: FontId::monospace(size),
+        font_id: crate::theme::font(size, if color == Theme::KEYWORD { 700 } else { 400 }),
         color,
         line_height: Some(line_height(size)),
         ..Default::default()

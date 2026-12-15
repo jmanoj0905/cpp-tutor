@@ -76,4 +76,6 @@ if [[ ! -f $cache/fonts/css2.css ]]; then
 fi
 
 node "$root/scripts/ui-parity/capture.cjs" --out "$cache" "${cases[@]+"${cases[@]}"}"
+# The tokens are also test data: crates/app/tests/theme.rs checks Theme against them.
+cp "$cache/web-tokens.json" "$root/crates/app/tests/data/web-tokens.json"
 du -sh "$cache/site" "$cache/tool" "$cache/fonts"

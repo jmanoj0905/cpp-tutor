@@ -35,7 +35,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
     state.scene.node(
         || "code".into(),
         ui.max_rect(),
-        NodeStyle::new().fill(T::WHITE),
+        NodeStyle::new().fill(T::PANEL),
     );
     ScrollArea::both()
         .id_salt(("code", trace))
@@ -65,7 +65,17 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 .index
                 .checked_sub(1)
                 .and_then(|i| state.run.session().map(|s| s.row(i).line));
-            let current = if error { T::ERROR } else { T::LINE };
+            // The site tints the just-executed line green, and the next
+            // line only when execution stopped on it with an error.
+            let fill = |i: i32| {
+                if Some(i) == line && error {
+                    Some(T::ERROR_LINE)
+                } else if Some(i) == previous && Some(i) != line {
+                    Some(T::JUST_EXECUTED)
+                } else {
+                    None
+                }
+            };
             if state.scene.recording() {
                 // The source text row right of the gutter, as the galley
                 // (or the editor, with the same margins) draws it.
@@ -73,16 +83,21 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     let i = n as i32 + 1;
                     let r = row(i);
                     let r = Rect::from_min_max(pos2(r.left() + gutter, r.top()), r.max);
-                    let mut style = NodeStyle::new().fill_if(line == Some(i), current);
+                    let mut style = NodeStyle::new();
+                    style.fill = fill(i);
                     if !text.trim().is_empty() {
                         style = style.text(text, FontSpec::mono(size), T::INK);
                     }
                     state.scene.node(|| format!("code.line[{i}]"), r, style);
                 }
             }
+            for i in [previous, line].into_iter().flatten().filter(|&l| l > 0) {
+                if let Some(color) = fill(i) {
+                    ui.painter().rect_filled(row(i), 0., color);
+                }
+            }
             if let Some(l) = line.filter(|&l| l > 0) {
                 let r = row(l);
-                ui.painter().rect_filled(r, 0., current);
                 if follow {
                     ui.scroll_to_rect(
                         Rect::from_min_size(r.left_top() + vec2(gutter, 0.), vec2(1., dy)),
@@ -103,9 +118,18 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     if hit.clicked() {
                         selected = Some(i)
                     }
-                    let marker = pos2(o.x + 23., r.center().y);
                     if Some(i) == line || Some(i) == previous {
+                        // `.exec-arrow`: a bold ▶, red on the next line,
+                        // green on the just-executed one.
                         let color = if Some(i) == line { T::RED } else { T::GREEN };
+                        let font = FontSpec::new(size - 3., 700);
+                        let at = ui.painter().text(
+                            pos2(o.x + 23., r.center().y),
+                            Align2::CENTER_CENTER,
+                            "▶",
+                            font.id(),
+                            color,
+                        );
                         state.scene.node(
                             || {
                                 if Some(i) == line {
@@ -115,18 +139,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                                 }
                                 .into()
                             },
-                            Rect::from_min_max(marker + vec2(-3., -5.), marker + vec2(4., 5.)),
-                            NodeStyle::new().fill(color),
+                            at,
+                            NodeStyle::new().text("▶", font, color),
                         );
-                        ui.painter().add(Shape::convex_polygon(
-                            vec![
-                                marker + vec2(-3., -5.),
-                                marker + vec2(4., 0.),
-                                marker + vec2(-3., 5.),
-                            ],
-                            color,
-                            Stroke::NONE,
-                        ));
                     }
                     if bp || hit.hovered() {
                         let c = pos2(o.x + 12., r.center().y);
@@ -149,7 +164,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                             ui.painter().circle_stroke(
                                 c,
                                 4.,
-                                Stroke::new(1., if bp { T::RED } else { T::SOFT }),
+                                Stroke::new(1., if bp { T::RED } else { T::INK_SOFT }),
                             );
                         }
                     }
@@ -165,28 +180,21 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     }
                     _ => i,
                 };
-                let color = if Some(i) == line {
-                    if error {
-                        T::RED
-                    } else {
-                        T::INK
-                    }
-                } else {
-                    T::QUIET
-                };
+                // The site dims every line number alike, the current one too.
+                let font = FontSpec::mono(size);
                 let at = ui.painter().text(
                     pos2(o.x + gutter - 13., r.center().y),
                     Align2::RIGHT_CENTER,
                     label.to_string(),
-                    FontId::monospace(size - 1.),
-                    color,
+                    font.id(),
+                    T::GUTTER,
                 );
                 if state.scene.recording() {
                     let label = label.to_string();
                     state.scene.node(
                         || format!("code.gutter[{i}]"),
                         at,
-                        NodeStyle::new().text(&label, FontSpec::mono(size - 1.), color),
+                        NodeStyle::new().text(&label, font, T::GUTTER),
                     );
                 }
             }

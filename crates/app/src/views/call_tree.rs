@@ -4,7 +4,7 @@ use crate::{
     theme::Theme,
     views::{call_log, node_detail},
 };
-use eframe::egui::{self, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use engine::{
     analysis::calls::{final_label, node_state, CallTreeNode, NodeState},
     Session,
@@ -116,15 +116,18 @@ pub fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut State, log:
                 ],
                 Stroke::new(
                     1.,
+                    // `.ct-edge-future { opacity: 0.25 }`
                     if step < n.enter_step {
-                        Theme::QUIET
+                        Theme::INK_SOFT.gamma_multiply(0.25)
                     } else {
-                        Theme::SOFT
+                        Theme::INK_SOFT
                     },
                 ),
             );
         }
     }
+    // `.ct-future { opacity: 0.25 }`
+    let future_ink = Theme::INK.gamma_multiply(0.25);
     for n in &tree.nodes {
         let Some(p) = pos.get(&n.id) else { continue };
         let world = Rect::from_min_size(Pos2::new(p.x - p.w / 2.0, p.y), Vec2::new(p.w, NODE_H));
@@ -139,9 +142,9 @@ pub fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut State, log:
         let fill = if current {
             Theme::YELLOW
         } else if selected {
-            Theme::PALE
+            Theme::BLUE_PALE
         } else {
-            Color32::WHITE
+            Theme::PANEL
         };
         painter.rect_filled(r, 0.0, fill);
         if !selected && !future {
@@ -152,7 +155,7 @@ pub fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut State, log:
                 0.0,
                 Stroke::new(
                     if selected { 2.0 } else { 1.0 },
-                    if future { Theme::QUIET } else { Theme::INK },
+                    if future { future_ink } else { Theme::INK },
                 ),
                 egui::StrokeKind::Inside,
             );
@@ -167,7 +170,7 @@ pub fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut State, log:
             egui::Align2::CENTER_CENTER,
             trim(&text),
             FontId::monospace(12.0 * state.camera.zoom),
-            if future { Theme::QUIET } else { Theme::INK },
+            if future { future_ink } else { Theme::INK },
         );
         let response = ui.interact(r, Id::new(("call-tree-node", n.id)), Sense::click());
         if response.clicked() {

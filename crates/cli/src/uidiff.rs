@@ -104,16 +104,22 @@ pub fn normalize_color(css: &str) -> Option<[u8; 4]> {
     Some([chan(parts[0])?, chan(parts[1])?, chan(parts[2])?, alpha])
 }
 
-/// Colours are equal after normalisation; a missing colour is fully transparent
-/// and every fully transparent colour is the same colour.
+/// Colours are equal when they composite the same: compared premultiplied in
+/// 8 bits, as egui stores them, so a translucent desktop colour read back
+/// with its channels rounded still matches. A missing colour is fully
+/// transparent and every fully transparent colour is the same colour.
 fn colour_eq(a: Option<&str>, b: Option<&str>) -> bool {
     let norm = |c: Option<&str>| match c {
         None => Ok([0, 0, 0, 0]),
         Some(c) if c.trim().eq_ignore_ascii_case("transparent") => Ok([0, 0, 0, 0]),
         Some(c) => normalize_color(c).ok_or_else(|| c.to_string()),
     };
+    let premultiplied = |[r, g, b, a]: [u8; 4]| {
+        let m = |v: u8| (v as u32 * a as u32 + 127) / 255;
+        [m(r), m(g), m(b), a as u32]
+    };
     match (norm(a), norm(b)) {
-        (Ok(x), Ok(y)) => x == y || (x[3] == 0 && y[3] == 0),
+        (Ok(x), Ok(y)) => premultiplied(x) == premultiplied(y),
         (Err(x), Err(y)) => x == y,
         _ => false,
     }

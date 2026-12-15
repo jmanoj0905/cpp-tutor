@@ -105,6 +105,26 @@ fn hex_and_rgb_colours_compare_equal() {
     );
 }
 
+/// The desktop stores colours premultiplied in 8 bits, so a translucent
+/// colour reads back with its channels a little off (rgba(85, 85, 85, 0.55)
+/// becomes rgba(86, 86, 86, 0.55)). Colours compare as they composite.
+#[test]
+fn translucent_colours_compare_as_composited() {
+    let mut a = node("a", [0.0; 4]);
+    a.color = Some("#5555558c".into());
+    a.fill = Some("#2e8b3d1f".into());
+    let mut b = a.clone();
+    b.color = Some("rgba(86, 86, 86, 0.55)".into());
+    b.fill = Some("rgba(49, 140, 58, 0.12)".into());
+    assert!(diff_scenes(&scene(vec![a.clone()]), &scene(vec![b])).is_empty());
+    let mut c = a.clone();
+    c.color = Some("rgba(96, 86, 86, 0.55)".into());
+    assert_eq!(
+        kinds(&diff_scenes(&scene(vec![a]), &scene(vec![c]))),
+        vec![DiffKind::Paint]
+    );
+}
+
 #[test]
 fn missing_colour_equals_transparent() {
     let a = node("a", [0.0; 4]);

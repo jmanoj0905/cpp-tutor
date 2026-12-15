@@ -16,16 +16,21 @@ pub fn height(fraction: Option<f32>, available: f32, diagnostics: f32) -> f32 {
 pub fn show(ui: &mut Ui, output: &str, size: f32, rec: &mut SceneRecorder) {
     rec.node(|| "stdout".into(), ui.max_rect(), NodeStyle::new());
     let title = "STDOUT";
-    let shown = ui.label(
-        RichText::new(title)
-            .monospace()
-            .size(11.)
-            .color(Theme::SOFT),
+    let font = FontSpec::new(11., 700);
+    // A fixed row, so the output below does not move with the glyph row
+    // height egui snaps to physical pixels.
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.), Sense::hover());
+    let shown = ui.painter().text(
+        row.left_center(),
+        Align2::LEFT_CENTER,
+        title,
+        font.id(),
+        Theme::STDOUT_TITLE,
     );
     rec.node(
         || "stdout.title".into(),
-        shown.rect,
-        NodeStyle::new().text(title, FontSpec::mono(11.), Theme::SOFT),
+        shown,
+        NodeStyle::new().text(title, font, Theme::STDOUT_TITLE),
     );
     let area = ScrollArea::both()
         .id_salt("stdout")

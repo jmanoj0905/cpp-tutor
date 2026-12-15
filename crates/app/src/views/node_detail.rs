@@ -60,14 +60,14 @@ pub(super) fn show(
                                     ""
                                 }
                             ))
-                            .color(Theme::SOFT)
+                            .color(Theme::INK_SOFT)
                             .monospace(),
                         );
                         inspected_cell(ui, &inspected.cell, 0);
                     } else {
                         ui.label(
                             RichText::new("not recoverable")
-                                .color(Theme::SOFT)
+                                .color(Theme::INK_SOFT)
                                 .monospace(),
                         );
                     }
@@ -97,7 +97,7 @@ fn inspected_cell(ui: &mut egui::Ui, cell: &InspectedCell, depth: usize) {
         ui.add_space((depth * 14) as f32);
         ui.label(RichText::new(&cell.name).color(Theme::BLUE).monospace());
         if let Some(ty) = &cell.ty {
-            ui.label(RichText::new(ty).color(Theme::SOFT).monospace());
+            ui.label(RichText::new(ty).color(Theme::INK_SOFT).monospace());
         }
         ui.monospace(&cell.value);
     });

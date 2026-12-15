@@ -72,7 +72,7 @@ pub fn commands(trace: bool, s: &Settings, query: &str) -> Vec<Command> {
             "Actions",
         );
     }
-    let mark = |b| if b { "✓" } else { "" };
+    let mark = |b| if b { "●" } else { "" };
     for (id, title, size) in [
         ("font-S", "Font size · Small", FontSize::S),
         ("font-M", "Font size · Medium", FontSize::M),

@@ -51,8 +51,7 @@ pub fn show(ctx: &Context, s: &mut AppState) {
                         ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
                     let selected = palette.selection == i;
                     if selected || hit.hovered() {
-                        ui.painter()
-                            .rect_filled(r, 0., if selected { T::PALE } else { T::LINE });
+                        ui.painter().rect_filled(r, 0., T::BLUE_PALE);
                     }
                     if selected && (up || down || input.changed()) {
                         hit.scroll_to_me(None)
@@ -69,7 +68,7 @@ pub fn show(ctx: &Context, s: &mut AppState) {
                         Align2::LEFT_CENTER,
                         group,
                         FontId::monospace(11.),
-                        T::SOFT,
+                        T::INK_SOFT,
                     );
                     ui.painter().text(
                         r.left_center() + vec2(87., 0.),

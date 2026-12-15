@@ -74,19 +74,19 @@ pub fn paint(
                     _ => ("H E A P", "heap"),
                 };
                 let at = to_screen(section.title_rect);
-                let size = (font_px - 2.0).max(9.0);
+                let font = FontSpec::new((font_px - 1.0).max(10.0), 700);
                 rec.node(|| id.into(), to_screen(section.rect), NodeStyle::new());
                 let drawn = painter.text(
                     Pos2::new(at.left() + 7.0, at.center().y),
                     Align2::LEFT_CENTER,
                     title,
-                    FontId::monospace(size),
-                    Theme::SOFT,
+                    font.id(),
+                    Theme::INK_SOFT,
                 );
                 rec.node(
                     || format!("{id}.title"),
                     drawn,
-                    NodeStyle::new().text(title, FontSpec::mono(size), Theme::SOFT),
+                    NodeStyle::new().text(title, font, Theme::INK_SOFT),
                 );
             }
             for frame in &layout.frames {
@@ -105,7 +105,7 @@ pub fn paint(
                 let mut style = NodeStyle::new()
                     .fill_if(frame.active, Theme::YELLOW)
                     .border(Line::dotted(Theme::INK));
-                let size = (font_px - 1.0).max(10.0);
+                let font = FontSpec::new((font_px - 1.0).max(10.0), 700);
                 let label =
                     name.map(|name| name.split('(').next().unwrap_or("FRAME").to_uppercase());
                 if let Some(label) = &label {
@@ -113,14 +113,16 @@ pub fn paint(
                         Pos2::new(head.left() + 7.0, head.center().y),
                         Align2::LEFT_CENTER,
                         label,
-                        FontId::monospace(size),
+                        font.id(),
                         Theme::BLUE,
                     );
-                    style = style.text(label, FontSpec::mono(size), Theme::BLUE);
+                    style = style.text(label, font, Theme::BLUE);
                 }
                 rec.node(|| id() + "/header", head, style);
                 dotted(&painter, to_screen(frame.rect), Theme::INK);
             }
+            // `.cell-name` / `.cell-value`: weight 600, drawn by the 700 face.
+            let data = FontSpec::new(font_px, 700);
             for b in &layout.boxes {
                 let cell = mem.cells.cell(b.cell);
                 let r = to_screen(b.rect);
@@ -132,22 +134,22 @@ pub fn paint(
                     || path(b.cell).to_owned(),
                     r,
                     NodeStyle::new()
-                        .fill_if(changed_cell, Theme::PALE)
+                        .fill_if(changed_cell, Theme::CHANGED)
                         .border(Line::dotted(Theme::INK)),
                 );
                 if changed.headers.contains(&b.cell) {
                     let tint =
                         ERect::from_min_max(r.min, Pos2::new(r.right(), r.top() + font_px + 10.));
-                    painter.rect_filled(tint, 0., Theme::PALE);
+                    changed_tint(&painter, tint);
                     // Only the header is tinted when a container's summary changes.
                     rec.node(
                         || format!("{}/header", path(b.cell)),
                         tint,
-                        NodeStyle::new().fill(Theme::PALE),
+                        NodeStyle::new().fill(Theme::CHANGED),
                     );
                 }
                 if changed_cell {
-                    painter.rect_filled(r, 0.0, Theme::PALE);
+                    changed_tint(&painter, r);
                 }
                 let name = mem.cells.get(cell.name);
                 let value = mem.cells.get(cell.display_value);
@@ -191,21 +193,15 @@ pub fn paint(
                         header.min,
                         Pos2::new(name_right, header.bottom()),
                     ))
-                    .text(
-                        name_pos,
-                        Align2::LEFT_CENTER,
-                        name,
-                        FontId::monospace(font_px),
-                        name_color,
-                    );
+                    .text(name_pos, Align2::LEFT_CENTER, name, data.id(), name_color);
                 rec.node(
                     || format!("{}/label", path(b.cell)),
                     drawn,
-                    NodeStyle::new().text(name, FontSpec::mono(font_px), name_color),
+                    NodeStyle::new().text(name, data, name_color),
                 );
                 let mut value_x = canvas.left()
                     + b.name_rect.left
-                    + (name.chars().count() as f32 * font_px * 0.625)
+                    + (name.chars().count() as f32 * layout::Metrics::for_font_px(font_px).char_w)
                     + 5.0;
                 if let Some(ty) = cell.ty {
                     let ty = mem.cells.get(ty);
@@ -218,7 +214,7 @@ pub fn paint(
                             Align2::LEFT_CENTER,
                             ty,
                             FontId::monospace(size),
-                            Theme::SOFT,
+                            Theme::INK_SOFT,
                         );
                         rec.node(
                             || format!("{}/type", path(b.cell)),
@@ -226,7 +222,7 @@ pub fn paint(
                             NodeStyle::new().border(Line::dotted(Theme::INK)).text(
                                 ty,
                                 FontSpec::mono(size),
-                                Theme::SOFT,
+                                Theme::INK_SOFT,
                             ),
                         );
                         value_x = rr.right() + 5.0;
@@ -246,7 +242,10 @@ pub fn paint(
                     Pos2::new(value_x, vr.top() - 1.),
                     Pos2::new(value_right, vr.bottom() + 1.),
                 );
-                let extra = (shown.chars().count() as f32 * font_px * 0.625 - clip.width()).max(0.);
+                let extra = (shown.chars().count() as f32
+                    * layout::Metrics::for_font_px(font_px).char_w
+                    - clip.width())
+                .max(0.);
                 let mut scroll = 0.;
                 if extra > 0. {
                     let id = Id::new(("memory-value-scroll", mem.cells.get(cell.id)));
@@ -272,13 +271,13 @@ pub fn paint(
                     Pos2::new(x, vr.center().y),
                     align,
                     shown,
-                    FontId::monospace(font_px),
+                    data.id(),
                     value_color,
                 );
                 rec.node(
                     || format!("{}/value", path(b.cell)),
                     drawn,
-                    NodeStyle::new().text(shown, FontSpec::mono(font_px), value_color),
+                    NodeStyle::new().text(shown, data, value_color),
                 );
                 if let Some(action) = action {
                     let toggle = ERect::from_min_size(
@@ -369,6 +368,16 @@ fn display_value(s: &str) -> &str {
     } else {
         s
     }
+}
+/// `.cell-changed`: a translucent yellow wash with a 2px yellow bar inside
+/// the left edge.
+fn changed_tint(p: &egui::Painter, r: ERect) {
+    p.rect_filled(r, 0., Theme::CHANGED);
+    p.rect_filled(
+        ERect::from_min_size(r.min, Vec2::new(2., r.height())),
+        0.,
+        Theme::YELLOW,
+    );
 }
 fn dotted(p: &egui::Painter, r: ERect, color: Color32) {
     if color == Theme::INK {

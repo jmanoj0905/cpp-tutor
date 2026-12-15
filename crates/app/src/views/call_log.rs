@@ -33,7 +33,7 @@ pub(super) fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut Stat
                         if collapsed {
                             ui.label(
                                 RichText::new(format!("({} calls)", count_descendants(node)))
-                                    .color(Theme::SOFT)
+                                    .color(Theme::INK_SOFT)
                                     .monospace(),
                             );
                         }
@@ -43,8 +43,9 @@ pub(super) fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut Stat
                     let status = node_state(node, step);
                     let (fill, color) = match status {
                         NodeState::Current => (Some(Theme::YELLOW), Theme::INK),
-                        NodeState::Future => (None, Theme::QUIET),
-                        NodeState::Returned => (None, Theme::SOFT),
+                        // `.cl-future { opacity: 0.35 }`
+                        NodeState::Future => (None, Theme::INK.gamma_multiply(0.35)),
+                        NodeState::Returned => (None, Theme::INK_SOFT),
                         NodeState::OnStack => (None, Theme::INK),
                     };
                     let text = if status == NodeState::Returned {

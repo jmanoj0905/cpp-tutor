@@ -1,22 +1,104 @@
 use eframe::egui::*;
+/// The site's colours (`legacy-web:frontend/src/index.css`): the `:root`
+/// tokens under their CSS names, then the literal colours its rules use.
 pub struct Theme;
 impl Theme {
-    pub const WHITE: Color32 = Color32::WHITE;
-    pub const INK: Color32 = Color32::from_gray(17);
-    pub const SOFT: Color32 = Color32::from_gray(85);
-    pub const QUIET: Color32 = Color32::from_gray(145);
-    pub const GREEN: Color32 = Color32::from_rgb(46, 139, 61);
-    pub const BLUE: Color32 = Color32::from_rgb(36, 82, 204);
-    pub const PALE: Color32 = Color32::from_rgb(219, 230, 255);
-    pub const DEEP: Color32 = Color32::from_rgb(19, 39, 107);
-    pub const RED: Color32 = Color32::from_rgb(214, 50, 42);
-    pub const YELLOW: Color32 = Color32::from_rgb(242, 177, 0);
-    pub const LINE: Color32 = Color32::from_rgb(255, 237, 138);
-    pub const ERROR: Color32 = Color32::from_rgb(255, 229, 227);
-    pub const KEYWORD: Color32 = Color32::from_rgb(115, 66, 211);
-    pub const TYPE: Color32 = Color32::from_rgb(0, 118, 148);
-    pub const NUMBER: Color32 = Color32::from_rgb(191, 85, 0);
+    pub const BG: Color32 = Color32::WHITE;
+    pub const PANEL: Color32 = Color32::WHITE;
+    pub const CODE_BG: Color32 = Color32::WHITE;
+    pub const INK: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
+    pub const INK_SOFT: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
+    /// The just-executed line and its arrow.
+    pub const GREEN: Color32 = Color32::from_rgb(0x2e, 0x8b, 0x3d);
+    /// The next line's arrow and unresolved pointers.
+    pub const RED: Color32 = Color32::from_rgb(0xd6, 0x32, 0x2a);
+    /// Resolved pointers and selection.
+    pub const BLUE: Color32 = Color32::from_rgb(0x24, 0x52, 0xcc);
+    pub const BLUE_PALE: Color32 = Color32::from_rgb(0xdb, 0xe6, 0xff);
+    pub const BLUE_DEEP: Color32 = Color32::from_rgb(0x13, 0x27, 0x6b);
+    /// "Current": a changed value, the current frame and call.
+    pub const YELLOW: Color32 = Color32::from_rgb(0xf2, 0xb1, 0x00);
+
+    /// `.cm-line.cm-just-executed`: rgba(46, 139, 61, 0.12).
+    pub const JUST_EXECUTED: Color32 = Color32::from_rgba_unmultiplied_const(46, 139, 61, 31);
+    /// `.cm-line.cm-error-line`: rgba(214, 50, 42, 0.16).
+    pub const ERROR_LINE: Color32 = Color32::from_rgba_unmultiplied_const(214, 50, 42, 41);
+    /// `.error` banner: rgba(214, 50, 42, 0.1).
+    pub const ERROR_BG: Color32 = Color32::from_rgba_unmultiplied_const(214, 50, 42, 26);
+    /// Line numbers: rgba(85, 85, 85, 0.55), a dimmed `--ink-soft`.
+    pub const GUTTER: Color32 = Color32::from_rgba_unmultiplied_const(85, 85, 85, 140);
+    /// `.cell-changed`: rgba(242, 177, 0, 0.22) behind a changed value.
+    pub const CHANGED: Color32 = Color32::from_rgba_unmultiplied_const(242, 177, 0, 56);
+    /// `.stdout-title`.
+    pub const STDOUT_TITLE: Color32 = Color32::from_rgb(0x9a, 0x9a, 0x9a);
+    /// `.limit-notice`, `.bp-dead-notice`.
+    pub const NOTICE: Color32 = Color32::from_rgb(0xff, 0xef, 0x9f);
+    /// The editor's cursor line and its gutter: rgba(244, 194, 13, 0.18).
+    pub const ACTIVE_LINE: Color32 = Color32::from_rgba_unmultiplied_const(244, 194, 13, 46);
+    /// `.help-backdrop`: rgba(26, 26, 26, 0.35).
+    pub const BACKDROP: Color32 = Color32::from_rgba_unmultiplied_const(26, 26, 26, 89);
+
+    // Syntax colours: `cppHighlight` in `legacy-web:frontend/src/CodePanel.tsx`
+    // (comments and preprocessor lines use `INK_SOFT`).
+    /// Keywords, drawn bold.
+    pub const KEYWORD: Color32 = Color32::from_rgb(0x82, 0x50, 0xdf);
+    pub const TYPE: Color32 = Color32::from_rgb(0x0e, 0x74, 0x90);
+    pub const NUMBER: Color32 = Color32::from_rgb(0xb3, 0x59, 0x00);
+    pub const STRING: Color32 = Color32::from_rgb(0x0a, 0x7d, 0x3c);
 }
+
+const REGULAR: &str = "JetBrainsMono-Regular";
+const MEDIUM: &str = "JetBrainsMono-Medium";
+const BOLD: &str = "JetBrainsMono-Bold";
+
+/// JetBrains Mono 400/500/700 (Google Fonts' v2.211, the faces the site
+/// loads) as the only face, in both egui families plus one named family per
+/// heavier weight. egui's default faces stay behind it as glyph fallback only
+/// (emoji in user code, symbols it lacks).
+pub fn fonts() -> FontDefinitions {
+    let mut defs = FontDefinitions::default();
+    let fallback = defs.families[&FontFamily::Monospace].clone();
+    for (name, bytes) in [
+        (
+            REGULAR,
+            &include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")[..],
+        ),
+        (
+            MEDIUM,
+            &include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf")[..],
+        ),
+        (
+            BOLD,
+            &include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")[..],
+        ),
+    ] {
+        defs.font_data.insert(
+            name.into(),
+            std::sync::Arc::new(FontData::from_static(bytes)),
+        );
+    }
+    let chain = |face: &str| [vec![face.to_string()], fallback.clone()].concat();
+    defs.families.insert(FontFamily::Monospace, chain(REGULAR));
+    defs.families
+        .insert(FontFamily::Proportional, chain(REGULAR));
+    defs.families
+        .insert(FontFamily::Name(MEDIUM.into()), chain(MEDIUM));
+    defs.families
+        .insert(FontFamily::Name(BOLD.into()), chain(BOLD));
+    defs
+}
+
+/// The face for a CSS weight, snapped to the loaded 400/500/700 as a
+/// browser does (600 draws 700).
+pub fn font(size: f32, weight: u16) -> FontId {
+    let family = match weight {
+        0..=449 => FontFamily::Monospace,
+        450..=500 => FontFamily::Name(MEDIUM.into()),
+        _ => FontFamily::Name(BOLD.into()),
+    };
+    FontId::new(size, family)
+}
+
 const INK: Color32 = Theme::INK;
 pub fn dots(p: &Painter, a: Pos2, b: Pos2) {
     let clip = p.clip_rect().expand(1.);
@@ -78,7 +160,7 @@ pub fn button_response(ui: &mut Ui, r: Rect, label: &str) -> Response {
         .interact(r, ui.make_persistent_id(label), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     if response.hovered() {
-        ui.painter().rect_filled(r, 0., Theme::PALE);
+        ui.painter().rect_filled(r, 0., Theme::BLUE_PALE);
     }
     dotted(ui.painter(), r);
     ui.painter().text(

@@ -1,0 +1,19 @@
+{
+  "--bg": "#fff",
+  "--blue": "#2452cc",
+  "--blue-deep": "#13276b",
+  "--blue-pale": "#dbe6ff",
+  "--border-dotted": "1px dotted #111",
+  "--border-w": "1px",
+  "--code-bg": "#fff",
+  "--graph-max": "560px",
+  "--green": "#2e8b3d",
+  "--ink": "#111",
+  "--ink-soft": "#555",
+  "--mono": "\"JetBrains Mono\", ui-monospace, Consolas, monospace",
+  "--outline-selected": "2px solid #2452cc",
+  "--panel": "#fff",
+  "--radius": "0",
+  "--red": "#d6322a",
+  "--yellow": "#f2b100"
+}

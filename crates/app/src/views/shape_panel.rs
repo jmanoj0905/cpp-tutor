@@ -1,5 +1,5 @@
 use crate::theme::{dotted, Theme as T};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use engine::{
     analysis::shapes::{shapes_at, ShapeKind, ShapeModel},
     Session,
@@ -143,14 +143,14 @@ fn paint_shape(ui: &mut egui::Ui, shape: &ShapeModel, state: &mut State) {
                 Pos2::new(origin.x + p.x * zoom, origin.y + p.y * zoom),
                 Vec2::new(p.w * zoom, 30.0 * zoom),
             );
-            painter.rect_filled(r, 0.0, if n.terminal { T::LINE } else { Color32::WHITE });
+            painter.rect_filled(r, 0.0, T::PANEL);
             dotted(&painter, r);
             painter.text(
                 r.center(),
                 Align2::CENTER_CENTER,
                 &n.label,
                 FontId::monospace(12.0 * zoom),
-                Color32::BLACK,
+                T::INK,
             );
             let response = ui.interact(r, ui.id().with(&n.id), Sense::click());
             if response.clicked() {
@@ -173,7 +173,7 @@ fn paint_shape(ui: &mut egui::Ui, shape: &ShapeModel, state: &mut State) {
                 Align2::LEFT_BOTTOM,
                 format!("{}  {}", n.label, n.address),
                 FontId::monospace(11.0),
-                Color32::DARK_GRAY,
+                T::INK_SOFT,
             );
         }
     }

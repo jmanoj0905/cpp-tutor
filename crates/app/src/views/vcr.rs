@@ -45,12 +45,12 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                     pos2(x - 0.5, track.center().y - 2.),
                     pos2(x + 0.5, track.center().y + 2.),
                 ),
-                NodeStyle::new().fill(T::QUIET),
+                NodeStyle::new().fill(T::INK_SOFT),
             );
             p.vline(
                 x,
                 track.center().y - 2. ..=track.center().y + 2.,
-                Stroke::new(1., T::QUIET),
+                Stroke::new(1., T::INK_SOFT),
             );
         }
     }
@@ -69,7 +69,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             )
         };
         let notice = Rect::from_min_max(clear.right_top() + vec2(7., 0.), r.max);
-        let color = if dead.is_empty() { T::SOFT } else { T::RED };
+        let color = if dead.is_empty() { T::INK_SOFT } else { T::RED };
         let at = crate::theme::text(
             &ui.painter_at(notice),
             notice.left_center(),
@@ -151,7 +151,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         )
     };
     // `Painter::text`, unrolled to keep the galley for the scene.
-    let galley = p.layout_no_wrap(label, FontId::monospace(12.), T::SOFT);
+    let galley = p.layout_no_wrap(label, FontId::monospace(12.), T::INK_SOFT);
     let at = Align2::CENTER_CENTER.anchor_size(pos2(r.center().x, r.top() + 77.), galley.size());
     if s.scene.recording() {
         // One drawn text, recorded as the site's two: the step counter and,
@@ -166,7 +166,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         s.scene.node(
             || "vcr.counter".into(),
             glyph_span(at.min, &galley, 0..n),
-            NodeStyle::new().text(counter, font, T::SOFT),
+            NodeStyle::new().text(counter, font, T::INK_SOFT),
         );
         if let Some(elapsed) = elapsed {
             let total = text.chars().count();
@@ -174,9 +174,9 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             s.scene.node(
                 || "vcr.elapsed".into(),
                 glyph_span(at.min, &galley, start..total),
-                NodeStyle::new().text(elapsed, font, T::SOFT),
+                NodeStyle::new().text(elapsed, font, T::INK_SOFT),
             );
         }
     }
-    p.galley(at.min, galley, T::SOFT);
+    p.galley(at.min, galley, T::INK_SOFT);
 }

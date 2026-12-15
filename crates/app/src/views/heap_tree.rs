@@ -70,8 +70,10 @@ pub fn show(ui: &mut Ui, m: &VisualMemory, changes: &ChangedSet, filter: Option<
                     || m.cells.cell(cell).children.is_some_and(|range| {
                         range.indices().any(|j| changes.cells.contains(&(j as u32)))
                     });
-                ui.painter()
-                    .rect_filled(r, 0., if changed { T::PALE } else { T::WHITE });
+                ui.painter().rect_filled(r, 0., T::PANEL);
+                if changed {
+                    ui.painter().rect_filled(r, 0., T::CHANGED);
+                }
                 dotted(ui.painter(), r);
                 ui.painter().text(
                     r.center(),

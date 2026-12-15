@@ -36,7 +36,7 @@ fn context_ranking_dynamic_jump_and_recents() {
             .find(|c| c.id == "font-M")
             .unwrap()
             .hint,
-        "✓"
+        "●"
     );
 }
 #[test]

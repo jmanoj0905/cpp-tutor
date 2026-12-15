@@ -6,6 +6,9 @@ cargo build --release --locked -p cpp-tutor-app
 app="$HOME/.cache/cpp-tutor/dist/cpp-tutor.app"
 mkdir -p "$app/Contents/MacOS"
 install -m 755 "$CARGO_TARGET_DIR/release/cpp-tutor-app" "$app/Contents/MacOS/cpp-tutor-app"
+# JetBrains Mono is compiled into the binary; its licence ships beside it.
+mkdir -p "$app/Contents/Resources"
+install -m 644 crates/app/assets/fonts/OFL.txt "$app/Contents/Resources/OFL.txt"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

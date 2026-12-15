@@ -155,6 +155,9 @@ int main() {
 "#;
 impl AppState {
     pub fn new(ctx: &Context, automated: bool) -> Self {
+        // Here rather than in `main`, so every context the views draw in
+        // (tests included) has the named weight families they use.
+        ctx.set_fonts(crate::theme::fonts());
         let settings = if automated {
             Settings::default()
         } else {

@@ -48,19 +48,26 @@ pub enum Outline {
     Sides([Line; 4]),
 }
 
-/// The font face drawn: egui's default monospace is Hack Regular (400), its
-/// proportional face Ubuntu Light (300).
+/// The font face drawn: JetBrains Mono at 400, 500 or 700 (both egui
+/// families draw the 400 face). Paint with [`FontSpec::id`] so the face drawn
+/// is the one recorded.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontSpec {
     pub size: f32,
     pub weight: u16,
 }
 impl FontSpec {
+    pub const fn new(size: f32, weight: u16) -> Self {
+        FontSpec { size, weight }
+    }
     pub const fn mono(size: f32) -> Self {
         FontSpec { size, weight: 400 }
     }
     pub const fn body(size: f32) -> Self {
-        FontSpec { size, weight: 300 }
+        FontSpec { size, weight: 400 }
+    }
+    pub fn id(self) -> eframe::egui::FontId {
+        crate::theme::font(self.size, self.weight)
     }
     /// The size `ui.monospace()` / `RichText::monospace()` uses.
     pub fn ui_mono(ui: &Ui) -> Self {
@@ -303,7 +310,7 @@ pub fn button(
         Theme::INK,
     );
     style.fill = if response.hovered() {
-        Some(Theme::PALE)
+        Some(Theme::BLUE_PALE)
     } else {
         fill
     };

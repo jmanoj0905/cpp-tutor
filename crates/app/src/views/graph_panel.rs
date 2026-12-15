@@ -111,7 +111,7 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State) {
             } else if e.on_path || e.cycle_back {
                 T::BLUE
             } else {
-                T::SOFT
+                T::INK_SOFT
             },
         );
         if i == j {
@@ -151,11 +151,9 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State) {
         let fill = if active {
             T::YELLOW
         } else if o.flashed.contains(&n.id) || o.frontier.contains(&n.id) {
-            T::PALE
-        } else if o.visited.contains(&n.id) {
-            T::LINE
+            T::BLUE_PALE
         } else {
-            T::WHITE
+            T::PANEL
         };
         painter.rect_filled(rect, 0., fill);
         dotted(&painter, rect);
@@ -172,8 +170,9 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State) {
             Align2::CENTER_CENTER,
             &n.label,
             FontId::monospace(12.),
+            // `.graph-node.is-detached text { opacity: 0.4 }`
             if o.detached.contains(&n.id) {
-                T::QUIET
+                T::INK.gamma_multiply(0.4)
             } else {
                 T::INK
             },

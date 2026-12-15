@@ -115,7 +115,7 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
     shortcuts(ctx, s);
     s.rendered = false;
     CentralPanel::default()
-        .frame(Frame::NONE.fill(T::WHITE))
+        .frame(Frame::NONE.fill(T::PANEL))
         .show(ctx, |ui| {
             let r = ui.max_rect();
             if s.palette.is_some() || s.help {
@@ -126,7 +126,7 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
             if let Some(status) = s.env.as_ref().filter(|st| **st != EnvStatus::Ready) {
                 let msg = format!("{}  {}", status.message(), status.action().unwrap_or(""));
                 let bar = Rect::from_min_size(area.min, vec2(area.width(), 45.));
-                ui.painter().rect_filled(bar, 0., T::ERROR);
+                ui.painter().rect_filled(bar, 0., T::ERROR_BG);
                 let mut banner = pane(
                     ui,
                     Rect::from_min_max(bar.min + vec2(14., 5.), bar.max - vec2(100., 2.)),
@@ -136,7 +136,7 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 let (msg, kept) = s.scene.keep(msg);
                 let shown = banner.label(RichText::new(msg).monospace().color(T::RED));
                 s.scene
-                    .node(|| "env".into(), bar, NodeStyle::new().fill(T::ERROR));
+                    .node(|| "env".into(), bar, NodeStyle::new().fill(T::ERROR_BG));
                 s.scene.node(
                     || "env.text".into(),
                     shown.rect,
@@ -169,12 +169,12 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                     left.left_bottom() + vec2(12., 14.),
                     hint,
                     11.,
-                    T::SOFT,
+                    T::INK_SOFT,
                 );
                 s.scene.node(
                     || "code.stdin".into(),
                     at,
-                    NodeStyle::new().text(hint, FontSpec::mono(11.), T::SOFT),
+                    NodeStyle::new().text(hint, FontSpec::mono(11.), T::INK_SOFT),
                 );
             }
             code_pane::show(&mut pane(ui, left, "source-pane"), s, editor);
@@ -282,7 +282,12 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                                 (View::Dp, "DP", "tabs.dp"),
                             ] {
                                 let (tab, _) = ui.allocate_exact_size(
-                                    vec2(title.len() as f32 * 7.5 + 14., 24.),
+                                    vec2(
+                                        title.len() as f32
+                                            * layout::Metrics::for_font_px(12.).char_w
+                                            + 14.,
+                                        24.,
+                                    ),
                                     Sense::hover(),
                                 );
                                 let current = view == s.panels.view;
@@ -476,11 +481,11 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 } else {
                     rec.node(id("empty"), body.max_rect(), NodeStyle::new());
                     let title = "EXECUTION";
-                    let shown = body.label(RichText::new(title).monospace().color(T::SOFT));
+                    let shown = body.label(RichText::new(title).monospace().color(T::INK_SOFT));
                     rec.node(
                         id("empty.title"),
                         shown.rect,
-                        NodeStyle::new().text(title, mono, T::SOFT),
+                        NodeStyle::new().text(title, mono, T::INK_SOFT),
                     );
                     body.add_space(14.);
                     let hint = "Press Cmd + Enter to visualize your program.";
@@ -513,7 +518,7 @@ fn toolbar(ui: &mut Ui, s: &mut AppState, r: Rect) {
     s.scene.node(
         || "topbar".into(),
         Rect::from_min_size(r.min, vec2(r.width(), 44.)),
-        NodeStyle::new().fill(T::WHITE).sides(
+        NodeStyle::new().fill(T::PANEL).sides(
             Line::NONE,
             Line::NONE,
             Line::solid(1., T::INK),
@@ -521,11 +526,18 @@ fn toolbar(ui: &mut Ui, s: &mut AppState, r: Rect) {
         ),
     );
     let title = "CPP-TUTOR";
-    let at = text(ui.painter(), r.min + vec2(15., 22.), title, 15., T::INK);
+    let font = FontSpec::new(13., 500);
+    let at = ui.painter().text(
+        r.min + vec2(15., 22.),
+        Align2::LEFT_CENTER,
+        title,
+        font.id(),
+        T::INK,
+    );
     s.scene.node(
         || "topbar.title".into(),
         at,
-        NodeStyle::new().text(title, FontSpec::mono(15.), T::INK),
+        NodeStyle::new().text(title, font, T::INK),
     );
     ui.painter()
         .hline(r.x_range(), r.top() + 44., Stroke::new(1., T::INK));
@@ -568,11 +580,17 @@ fn toolbar(ui: &mut Ui, s: &mut AppState, r: Rect) {
             s.run = RunState::Idle;
         }
     } else {
-        let at = text(ui.painter(), r.min + vec2(126., 22.), lang, 13., T::SOFT);
+        let at = text(
+            ui.painter(),
+            r.min + vec2(126., 22.),
+            lang,
+            13.,
+            T::INK_SOFT,
+        );
         s.scene.node(
             || "topbar.lang".into(),
             at,
-            NodeStyle::new().text(lang, FontSpec::mono(13.), T::SOFT),
+            NodeStyle::new().text(lang, FontSpec::mono(13.), T::INK_SOFT),
         );
     }
     if let Some(name) = s.path.as_ref().and_then(|p| p.file_name()) {
@@ -586,13 +604,13 @@ fn toolbar(ui: &mut Ui, s: &mut AppState, r: Rect) {
             clip.left_center(),
             &name,
             12.,
-            T::SOFT,
+            T::INK_SOFT,
         );
         let viewport = s.scene.clip(clip);
         s.scene.node(
             || "topbar.file".into(),
             at,
-            NodeStyle::new().text(&name, FontSpec::mono(12.), T::SOFT),
+            NodeStyle::new().text(&name, FontSpec::mono(12.), T::INK_SOFT),
         );
         s.scene.clip(viewport);
     }

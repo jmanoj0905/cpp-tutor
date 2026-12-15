@@ -40,7 +40,7 @@ pub struct ShapeModel {
 }
 
 pub fn shape_node_width(label: &str) -> f32 {
-    (label.chars().count() as f32 * 7.5 + 16.0)
+    (label.chars().count() as f32 * crate::Metrics::for_font_px(12.0).char_w + 16.0)
         .ceil()
         .max(SNODE_MIN_W)
 }

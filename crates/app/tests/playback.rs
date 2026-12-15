@@ -166,8 +166,7 @@ fn ub_line_uses_error_highlight_during_playback() {
         eframe::egui::CentralPanel::default()
             .show(ctx, |ui| code_pane::show(ui, &mut s, &mut editor));
     });
-    assert!(frame
-        .shapes
-        .iter()
-        .any(|item| matches!(&item.shape,eframe::egui::Shape::Rect(r) if r.fill == Theme::ERROR)));
+    assert!(frame.shapes.iter().any(
+        |item| matches!(&item.shape,eframe::egui::Shape::Rect(r) if r.fill == Theme::ERROR_LINE)
+    ));
 }

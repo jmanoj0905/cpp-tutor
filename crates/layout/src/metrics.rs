@@ -1,4 +1,5 @@
-/// Approximate monospace metrics used throughout the visualizations.
+/// Monospace metrics used throughout the visualizations: JetBrains Mono,
+/// whose every glyph advances 600/1000 em.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Metrics {
     pub char_w: f32,
@@ -11,7 +12,7 @@ impl Metrics {
     pub fn for_font_px(px: f32) -> Self {
         let scale = px / 12.0;
         Self {
-            char_w: 7.5 * scale,
+            char_w: 0.6 * px,
             line_h: 17.0 * scale,
             pad_x: 7.0 * scale,
             pad_y: 6.0 * scale,
@@ -29,7 +30,7 @@ mod tests {
     #[test]
     fn box_width_matches_text_metrics() {
         let m = Metrics::for_font_px(12.0);
-        assert_eq!(box_width("abc", 0.0, 8.0, &m), 39.0);
+        assert_eq!(box_width("abc", 0.0, 8.0, &m), 38.0);
         assert_eq!(box_width("", 24.0, 8.0, &m), 24.0);
     }
 }

@@ -4,11 +4,11 @@ use crate::{
 };
 use eframe::egui::*;
 pub fn show(ui: &mut Ui, error: &str, rec: &mut SceneRecorder) {
-    ui.painter().rect_filled(ui.max_rect(), 0., T::ERROR);
+    ui.painter().rect_filled(ui.max_rect(), 0., T::PANEL);
     rec.node(
         || "ub".into(),
         ui.max_rect(),
-        NodeStyle::new().fill(T::ERROR),
+        NodeStyle::new().fill(T::PANEL),
     );
     let body = FontSpec::ui_body(ui);
     let mono = FontSpec::ui_mono(ui);

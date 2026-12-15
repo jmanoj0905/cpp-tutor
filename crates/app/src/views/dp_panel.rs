@@ -223,7 +223,7 @@ pub fn show(
                                 if reason.winner == Some(i) {
                                     T::BLUE
                                 } else {
-                                    T::SOFT
+                                    T::INK_SOFT
                                 },
                             ));
                         }
@@ -253,16 +253,18 @@ pub fn show(
             }
             let k = coord(&cell.coord);
             let ratio = heat.get(&k).copied().unwrap_or(0) as f32 / max;
-            let mut color =
-                Color32::from_rgb(255 - (110. * ratio) as u8, 255 - (76. * ratio) as u8, 255);
-            if let Some(edges) = adjacent {
-                if edges.operands.contains(&cell.coord) {
-                    color = T::PALE
-                }
+            // `.dp-cell`: --yellow mixed into --panel by up to 55% heat.
+            let mut color = T::PANEL.lerp_to_gamma(T::YELLOW, 0.55 * ratio);
+            // `.dp-cone-operand` / `.dp-cone-dependent`: an inset 2px ring.
+            let cone = adjacent.and_then(|edges| {
                 if edges.dependents.contains(&cell.coord) {
-                    color = T::LINE
+                    Some(T::BLUE_PALE)
+                } else if edges.operands.contains(&cell.coord) {
+                    Some(T::BLUE)
+                } else {
+                    None
                 }
-            }
+            });
             if cell.write_step == Some(step) {
                 color = T::YELLOW
             }
@@ -270,6 +272,9 @@ pub fn show(
             let miss = view.reads.iter().any(|r| r.coord == cell.coord && !r.hit);
             painter.rect_filled(rect, 0., color);
             dotted(&painter, rect);
+            if let Some(ring) = cone {
+                painter.rect_stroke(rect, 0., Stroke::new(2., ring), StrokeKind::Inside);
+            }
             if hit {
                 painter.rect_stroke(rect, 0., Stroke::new(2., T::BLUE), StrokeKind::Inside);
             }
@@ -337,12 +342,12 @@ pub fn show(
         painter.rect_filled(
             Rect::from_min_size(pos2(canvas.left(), top), vec2(canvas.width(), 24.)),
             0.,
-            T::WHITE,
+            T::PANEL,
         );
         painter.rect_filled(
             Rect::from_min_size(pos2(left, canvas.top()), vec2(32., canvas.height())),
             0.,
-            T::WHITE,
+            T::PANEL,
         );
         for col in 0..cols {
             let x = center((0, col)).x;
@@ -352,7 +357,7 @@ pub fn show(
                     Align2::CENTER_CENTER,
                     col,
                     FontId::monospace(10.),
-                    T::SOFT,
+                    T::INK_SOFT,
                 );
             }
         }
@@ -364,7 +369,7 @@ pub fn show(
                     Align2::CENTER_CENTER,
                     row,
                     FontId::monospace(10.),
-                    T::SOFT,
+                    T::INK_SOFT,
                 );
             }
         }
