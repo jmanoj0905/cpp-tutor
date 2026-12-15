@@ -4,9 +4,11 @@
 //! borrows the look of the site's other overlay, the help panel (dimmed
 //! backdrop, white panel with a 2px ink border, 12px text, dotted rules).
 //!
-//! One row is highlighted, the selection: ↑/↓ move it, and pointing at a
-//! row moves it there, as the site's `onMouseEnter` does. A resting pointer
-//! does not fight the arrow keys: only entering a row selects it.
+//! One row is highlighted, the selection (ruling R24: hover is selection,
+//! as on the site): ↑/↓ move it, and moving the pointer onto a row moves it
+//! there, as the site's `onMouseEnter` does. A resting pointer never
+//! selects: rows that open, scroll or refilter under it stay unselected, so
+//! opening and typing leave the selection on the first row.
 use crate::{
     commands::commands,
     keymap::Action,
@@ -120,7 +122,6 @@ pub fn show(ctx: &Context, s: &mut AppState) {
             }
             if input.changed() {
                 palette.selection = 0;
-                palette.hover = None;
             }
             let list = Rect::from_min_size(pos2(left, field.bottom() + 8.), vec2(inner_w, list_h));
             if n == 0 {
@@ -148,6 +149,37 @@ pub fn show(ctx: &Context, s: &mut AppState) {
                     .auto_shrink([false, true])
                     .show(&mut body, |ui| {
                         let viewport = rec.clip(ui.clip_rect());
+                        // The row under the pointer, found before any row
+                        // paints so the selection is settled for the frame.
+                        // Like the site's `onMouseEnter`, only a pointer that
+                        // moves onto a row selects it: rows that open, scroll
+                        // or refilter under a resting pointer do not.
+                        let origin = ui.cursor().min;
+                        let under = ui
+                            .ctx()
+                            .pointer_hover_pos()
+                            .filter(|p| {
+                                ui.clip_rect().contains(*p)
+                                    && (origin.x..=origin.x + inner_w).contains(&p.x)
+                            })
+                            .map(|p| ((p.y - origin.y) / ROW_H).floor())
+                            .filter(|k| *k >= 0.)
+                            .and_then(|k| lines.get(k as usize))
+                            .and_then(|l| l.0);
+                        // Moved: the pointer is not where it was last frame
+                        // (the first frame open only notes where it is).
+                        let now = ui.ctx().pointer_hover_pos();
+                        let moved = palette.pointer.is_some_and(|was| was != now);
+                        palette.pointer = Some(now);
+                        // A row is entered when the pointer moves onto it (a
+                        // row that slid under a resting pointer is entered by
+                        // the next move, as a browser fires `mouseenter`).
+                        if moved && under != palette.hover {
+                            if let Some(i) = under {
+                                palette.selection = i;
+                            }
+                            palette.hover = under;
+                        }
                         let mut shown = 0;
                         for &(line, group) in &lines {
                             let (r, hit) = ui.allocate_exact_size(
@@ -174,12 +206,6 @@ pub fn show(ctx: &Context, s: &mut AppState) {
                                 continue;
                             };
                             let c = &choices[i];
-                            if hit.hovered() && palette.hover != Some(i) {
-                                palette.hover = Some(i);
-                                palette.selection = i;
-                            } else if !hit.hovered() && palette.hover == Some(i) {
-                                palette.hover = None;
-                            }
                             let selected = palette.selection == i;
                             if selected {
                                 p.rect_filled(r, 0., T::BLUE_PALE);

@@ -41,6 +41,9 @@ pub struct Palette {
     pub focus: bool,
     /// The row under the pointer, so that only entering a row selects it.
     pub hover: Option<usize>,
+    /// Where the pointer was last frame (`None` before the first frame):
+    /// only a pointer that moves selects a row.
+    pub pointer: Option<Option<eframe::egui::Pos2>>,
 }
 /// A detached build can finish after the user stops. Dropping the receiver
 /// discards its result and never joins a worker on the UI thread.

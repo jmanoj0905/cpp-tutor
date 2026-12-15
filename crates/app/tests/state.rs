@@ -599,4 +599,73 @@ mod shell {
         click(&ctx, &mut s, &mut e, pos2(20., H - 20.), 1);
         assert!(s.palette.is_none(), "the backdrop closes");
     }
+
+    /// A pointer resting over the list never selects: rows that open or
+    /// move under it stay unselected (the site's `onMouseEnter` fires only
+    /// when the pointer moves), so the selection is row 0 after opening and
+    /// after typing. Moving onto a row still selects it.
+    #[test]
+    fn resting_pointer_does_not_select_palette_rows() {
+        let (ctx, mut s, mut e) = app();
+        let selected = |nodes: &[Node]| -> Vec<String> {
+            nodes
+                .iter()
+                .filter(|n| n.id.starts_with("palette.row[") && n.fill.is_some())
+                .map(|n| n.id.clone())
+                .collect()
+        };
+        frame(&ctx, &mut s, &mut e, vec![]);
+        s.act(Action::TogglePalette);
+        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
+        let row2 = centre(node(&nodes, "palette.row[2]"));
+        // Put the pointer on row 2, then close and reopen under it.
+        frame(&ctx, &mut s, &mut e, vec![Event::PointerMoved(row2)]);
+        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
+        assert_eq!(
+            selected(&nodes),
+            ["palette.row[2]"],
+            "moving onto a row selects it"
+        );
+        s.act(Action::ClosePalette);
+        frame(&ctx, &mut s, &mut e, vec![]);
+        s.act(Action::TogglePalette);
+        frame(&ctx, &mut s, &mut e, vec![]);
+        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
+        assert_eq!(
+            selected(&nodes),
+            ["palette.row[0]"],
+            "opening under a resting pointer"
+        );
+        // Typing: the list changes under the resting pointer.
+        frame(&ctx, &mut s, &mut e, vec![Event::Text("e".into())]);
+        frame(&ctx, &mut s, &mut e, vec![]);
+        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
+        assert_eq!(
+            selected(&nodes),
+            ["palette.row[0]"],
+            "typing under a resting pointer"
+        );
+        // The next move, even within the row now under the pointer, enters it.
+        let under = nodes
+            .iter()
+            .find(|n| {
+                n.id.starts_with("palette.row[")
+                    && (n.rect[1]..n.rect[1] + n.rect[3]).contains(&row2.y)
+            })
+            .map(|n| n.id.clone())
+            .unwrap();
+        frame(
+            &ctx,
+            &mut s,
+            &mut e,
+            vec![Event::PointerMoved(row2 + vec2(3., 0.))],
+        );
+        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
+        assert_eq!(selected(&nodes), [under]);
+        // Moving onto another row selects it.
+        let row1 = centre(node(&nodes, "palette.row[1]"));
+        frame(&ctx, &mut s, &mut e, vec![Event::PointerMoved(row1)]);
+        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
+        assert_eq!(selected(&nodes), ["palette.row[1]"]);
+    }
 }

@@ -50,7 +50,8 @@ for id in $cases; do
   out=$("$app" --dump-scene "$id" --out "$cache/desktop" 2>&1) || status=$?
   grep -E '^(DUMP|ERROR)' <<<"$out" || true
   if [[ $status -ne 0 || ! -f $cache/desktop/$id.json ]]; then
-    if grep -qE '^ERROR no node .+ to (click|drag)$' <<<"$out"; then
+    # The app exits 1 for an unreachable state; a panic exits 101.
+    if [[ $status -eq 1 ]] && grep -qE '^ERROR no node .+ to (click|drag)$' <<<"$out"; then
       failed+=("$id")
     else
       echo "$out" >&2
