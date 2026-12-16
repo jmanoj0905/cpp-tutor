@@ -23,6 +23,21 @@ pub enum MemoryAction {
     /// The stack/heap divider: a new share, or `None` (double click) for
     /// half and half.
     Split(Option<f32>),
+    /// A click in a shape panel.
+    Shape(super::shape_panel::ShapeAction),
+}
+
+/// What the heap pane's shape panels draw beyond the layout.
+#[derive(Default)]
+pub struct ShapeView<'a> {
+    pub shapes: &'a [engine::analysis::shapes::ShapeModel],
+    pub changes: Option<&'a engine::diff::ChangedSet>,
+    /// The selected node's cell id.
+    pub selected: Option<&'a str>,
+    /// `.shape-detail-steps` for the selected node.
+    pub steps: String,
+    /// The restore row's text.
+    pub off: String,
 }
 
 /// The arrow the learner clicked (`MemoryView` `selected`), by cell id; a
@@ -46,8 +61,57 @@ pub fn paint(
     nudge: f32,
     rec: &mut SceneRecorder,
 ) -> Option<MemoryAction> {
+    paint_with(ui, mem, layout, step, nudge, rec, &ShapeView::default())
+}
+
+/// [`paint`], with the heap pane's shape panels.
+pub fn paint_with(
+    ui: &mut egui::Ui,
+    mem: &VisualMemory,
+    layout: &MemoryLayout,
+    step: usize,
+    nudge: f32,
+    rec: &mut SceneRecorder,
+    sv: &ShapeView,
+) -> Option<MemoryAction> {
     // Scene ids by arena index, built only while recording.
-    let ids = rec.recording().then(|| cell_paths(mem));
+    let ids = rec.recording().then(|| {
+        let mut ids = cell_paths_hiding(mem, &|j| layout.heap_hidden.contains(&j));
+        // A detail's cell is named under its panel (`shapes[T].detail/[0]`).
+        for (shape, l) in sv.shapes.iter().zip(&layout.shapes) {
+            if let Some(cell) = l.detail.and(sv.selected).and_then(|sel| {
+                let n = shape.nodes.iter().position(|n| n.id == sel)?;
+                let i = l.nodes.get(n)?.0;
+                let c = mem.cells.cell(i);
+                Some(match c.children {
+                    Some(r) if c.kind == Kind::Array && r.len == 1 => r.start,
+                    _ => i,
+                })
+            }) {
+                let root = ids[cell as usize].clone();
+                let parent = root.rfind('/').map_or(root.len(), |i| i);
+                let prefix = format!("shapes[{}].detail", shape.type_name);
+                for id in ids.iter_mut() {
+                    if *id == root || id.starts_with(&format!("{root}/")) {
+                        *id = format!("{prefix}{}", &id[parent..]);
+                    }
+                }
+            }
+        }
+        ids
+    });
+    // Arrows into a shape end at its node.
+    let node_ids: std::collections::HashMap<u32, String> = sv
+        .shapes
+        .iter()
+        .zip(&layout.shapes)
+        .flat_map(|(shape, l)| {
+            l.nodes
+                .iter()
+                .enumerate()
+                .map(move |(i, n)| (n.0, format!("shapes[{}].node[{i}]", shape.type_name)))
+        })
+        .collect();
     let path = |i: u32| path_of(&ids, i);
     let width = layout.content_size.0.max(ui.available_width());
     let height = (layout.content_size.1 + nudge).max(ui.available_height());
@@ -234,6 +298,59 @@ pub fn paint(
                     s.from == id || s.to == id
                 })
             };
+
+            // Shape panels, under the detail cells drawn in them.
+            for (shape, l) in sv.shapes.iter().zip(&layout.shapes) {
+                let changes = engine::diff::ChangedSet::default();
+                if let Some(a) = super::shape_panel::paint(
+                    ui,
+                    &painter,
+                    &at,
+                    shape,
+                    l,
+                    mem,
+                    sv.changes.unwrap_or(&changes),
+                    sv.selected,
+                    &sv.steps,
+                    rec,
+                ) {
+                    action = Some(MemoryAction::Shape(a));
+                }
+            }
+
+            if let Some(row) = layout.shapes_off {
+                let rr = at(row);
+                let font = FontSpec::mono(TITLE_PX * k);
+                let hit = ui
+                    .interact(rr, Id::new("shapes-restore"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                let color = if hit.hovered() {
+                    Theme::INK
+                } else {
+                    Theme::INK_SOFT
+                };
+                let text = &sv.off;
+                css_text(
+                    &painter,
+                    rr.min + Vec2::new(0., 2. * k),
+                    text,
+                    font,
+                    0.,
+                    rr.height() - 4. * k,
+                    color,
+                    None,
+                );
+                rec.node(
+                    || "heap.shapes-off".into(),
+                    rr,
+                    NodeStyle::new().text(text, font, Theme::INK_SOFT),
+                );
+                if hit.clicked() {
+                    action = Some(MemoryAction::Shape(
+                        super::shape_panel::ShapeAction::Restore,
+                    ));
+                }
+            }
 
             let data = FontSpec::new(DATA_PX * k, 700);
             let line_h = 18. * k;
@@ -575,7 +692,12 @@ pub fn paint(
             };
             super::connectors::paint(&painter, &edges, k, &is_selected);
             if rec.recording() {
-                super::connectors::record(rec, &edges, k, &is_selected, |i| path(i).to_owned());
+                super::connectors::record(rec, &edges, k, &is_selected, |i| {
+                    node_ids
+                        .get(&i)
+                        .cloned()
+                        .unwrap_or_else(|| path(i).to_owned())
+                });
             }
             // A click on an arrow selects it; anywhere else clears it.
             if response.clicked() && action.is_none() {
@@ -619,6 +741,11 @@ fn ring_points(c: Pos2, r: f32) -> Vec<Pos2> {
 /// from the bottom of the stack), `globals` or its heap position. A matrix
 /// row has no box of its own; its index is a segment of its cells' ids.
 pub fn cell_paths(mem: &VisualMemory) -> Vec<String> {
+    cell_paths_hiding(mem, &|_| false)
+}
+
+/// [`cell_paths`], with heap positions counting only the cells drawn.
+pub fn cell_paths_hiding(mem: &VisualMemory, hidden: &dyn Fn(u32) -> bool) -> Vec<String> {
     fn walk(mem: &VisualMemory, i: u32, id: String, out: &mut Vec<String>) {
         if let Some(kids) = mem.cells.cell(i).children {
             for (pos, j) in kids.indices().enumerate() {
@@ -659,8 +786,14 @@ pub fn cell_paths(mem: &VisualMemory) -> Vec<String> {
             walk(mem, j, format!("{frame}/{}", segment(label, pos)), &mut out)
         }
     }
-    for (k, j) in named(mem.heap, false) {
-        walk(mem, j, format!("heap[{k}]"), &mut out)
+    let mut k = 0;
+    for (_, j) in named(mem.heap, false) {
+        if hidden(j) {
+            walk(mem, j, format!("heap[hidden {j}]"), &mut out);
+            continue;
+        }
+        walk(mem, j, format!("heap[{k}]"), &mut out);
+        k += 1;
     }
     out
 }

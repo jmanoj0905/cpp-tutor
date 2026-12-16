@@ -705,5 +705,12 @@
     "kind": "Geometry",
     "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. The green just-executed arrow sits on line 4 instead of line 3.",
     "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "*",
+    "id": "shapes[TreeNode].detail.steps",
+    "kind": "Text",
+    "reason": "Step numbers count the engine's own trace, which differs from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S9 merges the fault's two stops, S2/S3/S3b/S4b/S7 reshape recursive runs), so the same moment has a different index (\"step 3\" for the site's \"step 4\"). The wording and the 0-based count match the site.",
+    "test": "crates/app/tests/state.rs › traced::shapes_render_in_heap_pane; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
   }
 ]

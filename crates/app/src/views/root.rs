@@ -103,9 +103,7 @@ fn shortcuts(ctx: &Context, s: &mut AppState) {
             let closed = match p.view {
                 View::CallTree => p.calls.close_detail(),
                 View::Graph => p.graph.selected.take().is_some(),
-                View::Memory => {
-                    p.shapes.selected.take().is_some() || p.dp.selected.take().is_some()
-                }
+                View::Memory => s.frames.select_shape(None) || p.dp.selected.take().is_some(),
             };
             if closed {
                 continue;

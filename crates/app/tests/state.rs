@@ -1001,4 +1001,63 @@ mod traced {
         let nodes = app.click("graph.detail.close");
         assert!(find(&nodes, "graph.detail").is_none());
     }
+
+    /// `MemoryView`: a confirmed shape draws as a `ShapePanel` at the top of
+    /// the heap pane in place of its raw cells (`applyShapes`), pointers end
+    /// at its nodes, and a node click opens the detail (its cell and the
+    /// step it was allocated at, in the desktop's own steps); Esc closes it
+    /// without stopping the trace, and `raw` brings the cells back.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn shapes_render_in_heap_pane() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("shapes/tree-insert");
+        let s = app.session();
+        let at = s.find_point(28, engine::steps::Event::StepLine, 1).unwrap();
+        app.s.player.goto(at);
+        let nodes = app.settle();
+        let (heap, panel) = (node(&nodes, "heap.title"), node(&nodes, "shapes[TreeNode]"));
+        assert!((panel.rect[1] - (heap.rect[1] + heap.rect[3] + 10.)).abs() < 0.01);
+        assert_eq!(
+            node(&nodes, "shapes[TreeNode].title").text.as_deref(),
+            Some("TreeNode ×5")
+        );
+        assert!(
+            !nodes.iter().any(|n| n.id.starts_with("heap[")),
+            "consumed cells are hidden"
+        );
+        assert_eq!(
+            node(&nodes, "conn[frame[0:main]/root]").text.as_deref(),
+            Some("shapes[TreeNode].node[0]")
+        );
+        let nodes = app.click("shapes[TreeNode].node[0]");
+        assert!(find(&nodes, "shapes[TreeNode].node[0].outline").is_some());
+        let info = s.shape_info();
+        let first = info.first_seen.values().min().unwrap();
+        assert_eq!(
+            node(&nodes, "shapes[TreeNode].detail.steps")
+                .text
+                .as_deref(),
+            Some(format!("allocated at step {first}").as_str())
+        );
+        assert!(find(&nodes, "shapes[TreeNode].detail/[0]/left").is_some());
+        let nodes = app.key(Key::Escape);
+        assert!(find(&nodes, "shapes[TreeNode].detail").is_none());
+        assert!(app.s.trace());
+        let nodes = app.click("shapes[TreeNode].raw");
+        assert!(find(&nodes, "shapes[TreeNode]").is_none());
+        assert!(
+            find(&nodes, "heap[0]").is_some(),
+            "raw shows the cells again"
+        );
+        assert_eq!(
+            node(&nodes, "heap.shapes-off").text.as_deref(),
+            Some("▸ shape view off for TreeNode — restore")
+        );
+        let nodes = app.click("heap.shapes-off");
+        assert!(find(&nodes, "shapes[TreeNode]").is_some());
+        assert!(find(&nodes, "heap.shapes-off").is_none());
+    }
 }

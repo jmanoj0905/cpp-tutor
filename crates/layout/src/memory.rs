@@ -6,8 +6,9 @@
 //! times `k = font / 12`, so the S/M/L setting scales the whole view
 //! consistently. Text is JetBrains Mono, whose every glyph advances 0.6 em
 //! (the `⇄` of the chips comes from a fallback face a hair wider).
-use crate::{shell, Rect};
+use crate::{shell, Point, Rect};
 use engine::fxhash::FxHashMap as HashMap;
+use engine::fxhash::FxHashSet as HashSet;
 use engine::model::{Cell, Kind, Str, VisualMemory};
 
 /// `MemoryCell.tsx` COLLAPSE_AT: children shown before "… N more".
@@ -134,7 +135,53 @@ pub struct MemoryOptions<'a> {
     pub internals: &'a dyn Fn(usize) -> bool,
     /// `changedIds` (a leaf whose value changed since the previous step).
     pub changed: &'a dyn Fn(u32) -> bool,
+    /// Confirmed shapes, drawn at the top of the heap pane (`ShapePanel`).
+    pub shapes: &'a [ShapeSpec<'a>],
+    /// A heap cell a shape drew as a node (`filterConsumedHeap`).
+    pub consumed: &'a dyn Fn(u32) -> bool,
+    /// "▸ shape view off for T, U — restore" (empty: no row).
+    pub shapes_off: &'a str,
 }
+
+/// One `.shape-panel`: its head's text, its canvas (`layoutShape`'s size)
+/// with each node's cell and box in canvas coordinates, and the selected
+/// node's `.shape-detail`.
+pub struct ShapeSpec<'a> {
+    pub title: &'a str,
+    pub canvas: (f32, f32),
+    pub nodes: &'a [(u32, Rect)],
+    pub detail: Option<ShapeDetailSpec<'a>>,
+}
+pub struct ShapeDetailSpec<'a> {
+    pub cell: u32,
+    pub title: &'a str,
+}
+
+/// `.shape-panel`'s boxes, in memory-view coordinates.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShapeLayout {
+    pub rect: Rect,
+    pub head: Rect,
+    pub title: Rect,
+    pub raw: Rect,
+    /// `.shape-scroll` (padding 12, at most 340 tall).
+    pub scroll: Rect,
+    /// The canvas's top-left.
+    pub origin: Point,
+    pub nodes: Vec<(u32, Rect)>,
+    pub detail: Option<ShapeDetailLayout>,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ShapeDetailLayout {
+    pub rect: Rect,
+    pub title: Rect,
+    pub close: Rect,
+    pub steps: Rect,
+}
+/// `.shape-head`: 2 px padding round the 17.4 px raw chip, a dotted rule.
+pub const SHAPE_HEAD_H: f32 = 2. + 17.4 + 2. + 1.;
+/// `.shape-scroll { max-height: 340px; padding: 12px }`.
+pub const SHAPE_SCROLL_MAX: f32 = 340.;
 impl Default for MemoryOptions<'_> {
     fn default() -> Self {
         MemoryOptions {
@@ -144,6 +191,9 @@ impl Default for MemoryOptions<'_> {
             expanded: &|_| false,
             internals: &|_| false,
             changed: &|_| false,
+            shapes: &[],
+            consumed: &|_| false,
+            shapes_off: "",
         }
     }
 }
@@ -285,6 +335,11 @@ pub struct MemoryLayout {
     /// Ports of unresolved pointers.
     pub unresolved: Vec<(u32, Rect)>,
     pub content_size: (f32, f32),
+    pub shapes: Vec<ShapeLayout>,
+    /// The "shape view off — restore" row (`.internals-toggle`, 11 px).
+    pub shapes_off: Option<Rect>,
+    /// Top-level heap cells left out because a shape drew them.
+    pub heap_hidden: HashSet<u32>,
 }
 impl MemoryLayout {
     /// Whether arrows from `cell` are drawn inactive: it sits in a call
@@ -527,6 +582,9 @@ struct Engine<'a, 'o> {
     depth: Vec<Option<u8>>,
     out: MemoryLayout,
     right: f32,
+    /// `MemoryCell noPorts` inside `.shape-detail`, whose
+    /// `line-height: normal` replaces the memory view's 1.5.
+    no_ports: bool,
 }
 
 fn text(m: &VisualMemory, s: Str) -> &str {
@@ -561,6 +619,15 @@ pub fn value_text(m: &VisualMemory, c: &Cell) -> (String, usize) {
 impl Engine<'_, '_> {
     fn px(&self, v: f32) -> f32 {
         v * self.k
+    }
+    /// A line box at `font` px: 1.5 in the memory view, `normal` in a
+    /// shape's detail.
+    fn line(&self, font: f32) -> f32 {
+        if self.no_ports {
+            normal_line(font * self.k)
+        } else {
+            self.px(font * 1.5)
+        }
     }
     fn tw(&self, s: &str, px: f32) -> f32 {
         advance(s) * px * self.k
@@ -710,7 +777,7 @@ impl Engine<'_, '_> {
             });
         }
         let (value, _) = value_text(m, c);
-        let port = c.kind == Kind::Reference;
+        let port = c.kind == Kind::Reference && !self.no_ports;
         let port_w = if port { self.px(15.) } else { 0. };
         items.push(FlexItem {
             max: self.tw(&value, DATA_PX) + port_w,
@@ -927,7 +994,7 @@ impl Engine<'_, '_> {
         let (items, parts) = self.head_items(i, st);
         let gap = self.px(8.);
         let (placed, _) = flex_row(&items, cw, gap);
-        let line = self.px(18.);
+        let line = self.line(DATA_PX);
         let mut heights = Vec::with_capacity(items.len());
         let mut lines_of = Vec::with_capacity(items.len());
         let name = text(m, c.name);
@@ -936,7 +1003,7 @@ impl Engine<'_, '_> {
                 if name.is_empty() {
                     0.
                 } else if st.caption {
-                    self.px(15.)
+                    self.line(CAPTION_PX)
                 } else {
                     line
                 }
@@ -944,7 +1011,7 @@ impl Engine<'_, '_> {
                 let ty = text(m, c.ty.unwrap_or_default());
                 let lines = wrap_lines(ty, p.w - self.px(10.), TYPE_PX * self.k).len();
                 lines_of.push(lines);
-                self.px(15.) * lines as f32 + self.px(2.)
+                self.line(TYPE_PX) * lines as f32 + self.px(2.)
             } else if n == 1 + parts.has_type as usize {
                 let port_w = if parts.port { self.px(15.) } else { 0. };
                 let mut lines = wrap_lines(&parts.value, p.w, DATA_PX * self.k);
@@ -1447,6 +1514,89 @@ impl Engine<'_, '_> {
     }
 }
 
+impl Engine<'_, '_> {
+    /// `ShapePanel` at (`x`, `y`), `w` wide. Its 12 px text does not scale.
+    fn shape_panel(&mut self, spec: &ShapeSpec, x: f32, y: f32, w: f32) -> ShapeLayout {
+        let r = |l: f32, t: f32, w: f32, h: f32| Rect {
+            left: l,
+            top: t,
+            right: l + w,
+            bottom: t + h,
+        };
+        let adv = |s: &str, px: f32| advance(s) * px;
+        let head = r(x + 1., y + 1., w - 2., SHAPE_HEAD_H);
+        let title = r(
+            head.left + 6.,
+            head.top + 2. + 0.7,
+            adv(spec.title, 12.),
+            16.,
+        );
+        let raw_w = adv("raw", 11.) + 14.;
+        let raw = r(head.right - 6. - raw_w, head.top + 2., raw_w, 17.4);
+        let scroll_h = (spec.canvas.1 + 24.).min(SHAPE_SCROLL_MAX);
+        let scroll = r(head.left, head.bottom, w - 2., scroll_h);
+        let origin = Point {
+            x: scroll.left + 12.,
+            y: scroll.top + 12.,
+        };
+        let detail = spec.detail.as_ref().map(|d| {
+            let top = scroll.bottom;
+            let title = r(head.left + 6., top + 1. + 6., adv(d.title, 12.), 18.8);
+            let close = r(head.right - 6. - 21.2, title.top, 21.2, 18.8);
+            let cell_top = title.bottom + 4.;
+            self.no_ports = true;
+            let h = self.place(
+                d.cell,
+                Ctx::top(Direct::None, None),
+                title.left,
+                cell_top,
+                w - 2. - 12.,
+            );
+            self.no_ports = false;
+            let steps = r(title.left, cell_top + h + 4., w - 2. - 12., 16.);
+            ShapeDetailLayout {
+                rect: Rect {
+                    left: head.left,
+                    top,
+                    right: head.right,
+                    bottom: steps.bottom + 6.,
+                },
+                title,
+                close,
+                steps,
+            }
+        });
+        // Arrows end at the node, not at the detail's copy of its cell.
+        let nodes: Vec<_> = spec
+            .nodes
+            .iter()
+            .map(|&(cell, n)| {
+                let a = n.translated(origin);
+                self.out.targets.insert(cell, a);
+                self.out.id_to_cell.insert(self.m.cells.cell(cell).id, cell);
+                (cell, a)
+            })
+            .collect();
+        let bottom = detail.map_or(scroll.bottom, |d| d.rect.bottom) + 1.;
+        self.right = self.right.max(x + w);
+        ShapeLayout {
+            rect: Rect {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom,
+            },
+            head,
+            title,
+            raw,
+            scroll,
+            origin,
+            nodes,
+            detail,
+        }
+    }
+}
+
 struct HeadParts {
     has_type: bool,
     value: String,
@@ -1474,6 +1624,7 @@ pub fn layout_memory(
             ..Default::default()
         },
         right: 0.,
+        no_ports: false,
     };
     let expected = m.cells.len().min(65536);
     e.out.boxes.reserve(expected);
@@ -1554,12 +1705,37 @@ pub fn layout_memory(
         y + px(10.)
     };
 
-    // The heap pane: its `.frame-cells` (4 px 8 px padding) of plain cells.
+    // The heap pane: shape panels (8 px apart), then its `.frame-cells`
+    // (4 px 8 px padding) of the plain cells no shape drew.
+    let mut hy = content_top;
+    for spec in opts.shapes {
+        let panel = e.shape_panel(spec, heap_x + px(10.), hy, heap_w - px(20.));
+        hy = panel.rect.bottom + 8.;
+        e.out.shapes.push(panel);
+    }
+    if !opts.shapes_off.is_empty() {
+        let h = normal_line(TITLE_PX * k) + px(4.);
+        e.out.shapes_off = Some(Rect {
+            left: heap_x + px(10.),
+            top: hy,
+            right: heap_x + px(10.) + advance(opts.shapes_off) * TITLE_PX * k,
+            bottom: hy + h,
+        });
+        hy += h;
+    }
     let hx = heap_x + px(10. + 8.);
     let hw = heap_w - px(20. + 16.);
-    let mut hy = content_top + px(4.);
+    hy += px(4.);
     for j in m.heap.indices() {
-        hy += e.place(j as u32, Ctx::top(Direct::None, None), hx, hy, hw);
+        let j = j as u32;
+        let c = m.cells.cell(j);
+        let wrapper = c.kind == Kind::Array
+            && kids(c).is_some_and(|r| r.indices().all(|k| (opts.consumed)(k as u32)));
+        if (opts.consumed)(j) || wrapper {
+            e.out.heap_hidden.insert(j);
+            continue;
+        }
+        hy += e.place(j, Ctx::top(Direct::None, None), hx, hy, hw);
     }
     let heap_bottom = hy + px(4.) + px(10.);
 

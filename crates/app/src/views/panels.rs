@@ -2,7 +2,7 @@
 //! stdout, its divider, the UB panel on a faulting step, the `Memory |
 //! Call Tree | Graph` strip, then the chosen panel. Shapes, DP tables and
 //! the priority-queue tree are drawn inside Memory.
-use super::{memory_pane, stdout_pane, ub_pane};
+use super::{memory_pane, shape_panel::ShapeAction, stdout_pane, ub_pane};
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     state::{AppState, TreeMode, View},
@@ -307,19 +307,60 @@ fn memory(
         Default::default()
     };
     s.frames.set_dp(dp);
+    s.frames.set_shapes(panels.ready);
+    // A shape node is a heap cell at this step: stepping drops the
+    // selection (the site drops it when the line changes).
+    if panels.shape_step != Some(step) {
+        panels.shape_step = Some(step);
+        s.frames.select_shape(None);
+    }
+    let selected = s.frames.view_state().shape_selected.clone();
+    let off_text = {
+        let mut names: Vec<_> = s
+            .frames
+            .view_state()
+            .shapes_off
+            .iter()
+            .map(String::as_str)
+            .collect();
+        names.sort();
+        format!("▸ shape view off for {} — restore", names.join(", "))
+    };
+
     let Some(frame) = s.frames.show(ctx, session, step, rect.width(), font) else {
         return;
     };
     s.rendered = true;
     // The flex basis of everything under stdout: strip, gap and memory.
     panels.below = Some(rect.top() + nudge - strip_top + frame.geometry.content_size.1);
-    let clicked = memory_pane::paint(
+    let steps = selected
+        .as_ref()
+        .and_then(|sel| {
+            frame
+                .shapes
+                .iter()
+                .flat_map(|sh| &sh.nodes)
+                .find(|n| &n.id == sel)
+        })
+        .map(|n| match session.shape_info().first_seen.get(&n.address) {
+            Some(at) => format!("allocated at step {at}"),
+            None => "allocation step unknown".to_owned(),
+        })
+        .unwrap_or_default();
+    let clicked = memory_pane::paint_with(
         &mut pane(ui, rect, "memory"),
         &frame.model,
         &frame.geometry,
         step,
         nudge,
         &mut s.scene,
+        &memory_pane::ShapeView {
+            shapes: &frame.shapes,
+            changes: Some(&frame.changes),
+            selected: selected.as_deref(),
+            steps,
+            off: off_text,
+        },
     );
     if let Some(id) = panels.heap.as_ref() {
         let window = ctx.content_rect();
@@ -352,6 +393,14 @@ fn memory(
             MemoryAction::Expand(id) => s.frames.expand(&id),
             MemoryAction::Internals(id) => s.frames.toggle_internals(&id),
             MemoryAction::Split(f) => s.frames.set_split(f),
+            MemoryAction::Shape(ShapeAction::Raw(t)) => s.frames.toggle_shape(&t),
+            MemoryAction::Shape(ShapeAction::Select(id)) => {
+                s.frames.select_shape(Some(id));
+            }
+            MemoryAction::Shape(ShapeAction::Close) => {
+                s.frames.select_shape(None);
+            }
+            MemoryAction::Shape(ShapeAction::Restore) => s.frames.restore_shapes(),
         }
         ctx.request_repaint()
     }

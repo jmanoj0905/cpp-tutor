@@ -139,8 +139,9 @@ pub struct Panels {
     pub tree_seen: bool,
     pub found: Found,
     pub calls: crate::views::call_tree::State,
-    pub shapes: crate::views::shape_panel::State,
     pub heap: Option<String>,
+    /// The step the shape selection was made on.
+    pub shape_step: Option<usize>,
     pub dp: crate::views::dp_panel::State,
     pub graph: crate::views::graph_panel::State,
     pub work: Option<Background<Found>>,

@@ -1,205 +1,350 @@
-use crate::theme::{dotted, Theme as T};
-use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+//! The site's `ShapePanel`, at the top of the heap pane: a confirmed list,
+//! tree or trie drawn as a node-link diagram in place of its raw heap
+//! cells. The head names the type and its node count and has a `raw` chip
+//! (show the cells instead); a click on a node opens `.shape-detail` under
+//! the canvas with the node's cell (no ports) and its allocation step.
+//! Layout is `layout::memory`'s; this paints and records it.
+use super::node_detail::close_button;
+use crate::{
+    scene::{FontSpec, Line, NodeStyle, SceneRecorder},
+    theme::{css_text, dots, dotted, dotted_in, Theme as T},
+};
+use eframe::egui::{
+    self, epaint::CubicBezierShape, pos2, vec2, Color32, CursorIcon, Id, Painter, Pos2,
+    Rect as ERect, Sense, Shape, Stroke,
+};
 use engine::{
-    analysis::shapes::{shapes_at, ShapeKind, ShapeModel},
-    Session,
+    analysis::shapes::{ShapeKind, ShapeModel},
+    diff::ChangedSet,
+    model::VisualMemory,
 };
-use layout::shape::{
-    layout_shape, shape_node_width, ShapeEdge as LayoutEdge, ShapeKind as LayoutKind,
-    ShapeModel as LayoutModel,
-};
+use layout::{shape::CYCLE_ARC_H, ShapeLayout};
+use std::collections::HashMap;
 
-#[derive(Default)]
-pub struct State {
-    pub selected: Option<String>,
-    pub zoom: f32,
-    pub pan: egui::Vec2,
+/// What a click in a shape panel asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShapeAction {
+    /// `raw`: show this type's heap cells instead.
+    Raw(String),
+    /// A node (by cell id) was clicked.
+    Select(String),
+    /// The detail's ×.
+    Close,
+    /// "▸ shape view off for … — restore".
+    Restore,
 }
 
-/// A terminal shape node's outline.
+/// `.shape-node-terminal`'s outline when it is not the dotted ink border:
+/// `border-style: double` in `--blue` (a single solid line at 1px) plus
+/// `box-shadow: 0 0 0 2px var(--blue)`, a 2px ring outside the node.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TerminalBorder {
-    /// Drawn inside the node, in place of the dotted ink border.
     pub border: Stroke,
-    /// Drawn outside the node.
     pub ring: Stroke,
 }
-/// The outline of a shape node, when it is not the dotted ink border.
-/// `.shape-node-terminal` is `border-style: double` in `--blue` plus
-/// `box-shadow: 0 0 0 2px var(--blue)`. At the 1px width the site gives the
-/// border, a browser draws a double border as a single solid line, so it is
-/// drawn solid here; the box-shadow is a 2px blue ring outside the node.
 pub fn node_border(terminal: bool) -> Option<TerminalBorder> {
     terminal.then_some(TerminalBorder {
         border: Stroke::new(1., T::BLUE),
         ring: Stroke::new(2., T::BLUE),
     })
 }
-pub fn show(ui: &mut egui::Ui, s: &Session, step: usize, state: &mut State) {
-    let shapes = shapes_at(s, step);
-    if shapes.is_empty() {
-        ui.label("No confirmed list, tree, or trie shapes at this step.");
+
+/// `.shape-node-detached`.
+pub const DETACHED: f32 = 0.55;
+
+/// The arrow marker: `markerWidth=6` in stroke units, `refX=9` of a 10-unit
+/// triangle, so the tip sits 0.6 past the line's end.
+fn arrow(p: &Painter, from: Pos2, to: Pos2, w: f32, color: Color32) {
+    let d = (to - from).normalized();
+    if !d.is_finite() {
         return;
     }
-    if state.zoom <= 0. {
-        state.zoom = 1.;
-    }
-    ui.horizontal(|ui| {
-        if ui.button("−").clicked() {
-            state.zoom = (state.zoom / 1.2).max(0.25);
-        }
-        if ui.button("+").clicked() {
-            state.zoom = (state.zoom * 1.2).min(4.);
-        }
-        if ui.button("Reset").clicked() {
-            state.zoom = 1.;
-            state.pan = Vec2::ZERO;
-        }
-        if state.selected.is_some() && ui.button("Close  Esc").clicked() {
-            state.selected = None;
-        }
-    });
-    egui::ScrollArea::both()
-        .id_salt("shape-panel")
-        .show(ui, |ui| {
-            for shape in &shapes {
-                paint_shape(ui, shape, state);
-            }
-        });
+    let s = 6. * w;
+    let n = vec2(-d.y, d.x);
+    let tip = to + d * (0.1 * s);
+    let base = tip - d * s;
+    p.add(Shape::convex_polygon(
+        vec![tip, base + n * (s / 2.), base - n * (s / 2.)],
+        color,
+        Stroke::NONE,
+    ));
 }
 
-fn paint_shape(ui: &mut egui::Ui, shape: &ShapeModel, state: &mut State) {
-    let kind = match shape.kind {
-        ShapeKind::List => LayoutKind::List,
-        ShapeKind::Tree => LayoutKind::Tree,
-        ShapeKind::Trie => LayoutKind::Trie,
-    };
-    let model = LayoutModel {
-        kind,
-        groups: shape.groups.clone(),
-        edges: shape
-            .edges
-            .iter()
-            .map(|e| LayoutEdge {
-                from_id: e.from_id.clone(),
-                to_id: e.to_id.clone(),
-                slot: e.slot,
-                cycle_back: e.cycle_back,
-            })
-            .collect(),
-    };
-    let geometry = layout_shape(&model, |id| {
-        shape
-            .nodes
-            .iter()
-            .find(|n| n.id == id)
-            .map(|n| shape_node_width(&n.label))
-            .unwrap_or(44.0)
-    });
-    let width = geometry.width.max(100.0) + 32.0;
-    let height = geometry.height.max(30.0) + 54.0;
-    ui.label(format!(
-        "{} · {}",
-        shape.type_name,
-        match shape.kind {
-            ShapeKind::List => "list",
-            ShapeKind::Tree => "tree",
-            ShapeKind::Trie => "trie",
-        }
-    ));
-    let (canvas, response) = ui.allocate_exact_size(
-        Vec2::new(
-            (width * state.zoom).max(ui.available_width()),
-            (height * state.zoom).max(150.),
-        ),
-        Sense::drag(),
+#[allow(clippy::too_many_arguments)]
+pub fn paint(
+    ui: &mut egui::Ui,
+    painter: &Painter,
+    at: &dyn Fn(layout::Rect) -> ERect,
+    shape: &ShapeModel,
+    l: &ShapeLayout,
+    mem: &VisualMemory,
+    changes: &ChangedSet,
+    selected: Option<&str>,
+    steps: &str,
+    rec: &mut SceneRecorder,
+) -> Option<ShapeAction> {
+    let mut action = None;
+    let sid = format!("shapes[{}]", shape.type_name);
+    let none = Line::NONE;
+    let r = at(l.rect);
+    painter.rect_filled(r, 0., T::PANEL);
+    dotted(painter, r);
+    rec.node(
+        || sid.clone(),
+        r,
+        NodeStyle::new().fill(T::PANEL).border(Line::dotted(T::INK)),
     );
-    state.pan += response.drag_delta();
-    let painter = ui.painter_at(canvas);
-    let origin = canvas.min + Vec2::new(16.0, 34.0) + state.pan;
-    let zoom = if state.zoom <= 0.0 { 1.0 } else { state.zoom };
-    for e in &shape.edges {
-        if let (Some(a), Some(b)) = (geometry.pos.get(&e.from_id), geometry.pos.get(&e.to_id)) {
-            let mut from = Pos2::new(
-                origin.x + (a.x + a.w / 2.0) * zoom,
-                origin.y + (a.y + 30.0) * zoom,
+    let head = at(l.head);
+    dots(
+        painter,
+        head.left_bottom() - vec2(0., 1.),
+        head.right_bottom() - vec2(0., 1.),
+    );
+    rec.node(
+        || format!("{sid}.head"),
+        head,
+        NodeStyle::new().sides(none, none, Line::dotted(T::INK), none),
+    );
+    let font = FontSpec::mono(12.);
+    let title = format!("{} ×{}", shape.type_name, shape.nodes.len());
+    let tr = at(l.title);
+    css_text(painter, tr.min, &title, font, 0., 16., T::INK, None);
+    rec.node(
+        || format!("{sid}.title"),
+        tr,
+        NodeStyle::new().text(&title, font, T::INK),
+    );
+    // `raw` (`.cell-chip.shape-generic-toggle`).
+    let raw = at(l.raw);
+    let hit = ui
+        .interact(
+            raw,
+            Id::new(("shape-raw", &shape.type_name)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let chip_font = FontSpec::mono(11.);
+    let color = if hit.hovered() { T::INK } else { T::INK_SOFT };
+    painter.rect_filled(raw, 0., T::PANEL);
+    dotted(painter, raw);
+    css_text(
+        painter,
+        raw.min + vec2(7., 1.),
+        "raw",
+        chip_font,
+        0.,
+        raw.height() - 2.,
+        color,
+        None,
+    );
+    rec.node(
+        || format!("{sid}.raw"),
+        raw,
+        NodeStyle::new()
+            .fill(T::PANEL)
+            .border(Line::dotted(T::INK))
+            .text("raw", chip_font, T::INK_SOFT),
+    );
+    if hit.clicked() {
+        action = Some(ShapeAction::Raw(shape.type_name.clone()));
+    }
+
+    // The canvas, clipped to `.shape-scroll`.
+    let scroll = at(l.scroll);
+    let canvas = painter.with_clip_rect(scroll.intersect(painter.clip_rect()));
+    let node_rect: HashMap<&str, ERect> = shape
+        .nodes
+        .iter()
+        .zip(&l.nodes)
+        .map(|(n, (_, r))| (n.id.as_str(), at(*r)))
+        .collect();
+    let index: HashMap<&str, u32> = (0..mem.cells.len() as u32)
+        .map(|i| (mem.cells.get(mem.cells.cell(i).id), i))
+        .collect();
+    let changed = |id: &str| {
+        index
+            .get(id)
+            .is_some_and(|i| changes.cells.contains(i) || changes.headers.contains(i))
+    };
+    for (i, e) in shape.edges.iter().enumerate() {
+        let (Some(a), Some(b)) = (
+            node_rect.get(e.from_id.as_str()),
+            node_rect.get(e.to_id.as_str()),
+        ) else {
+            continue;
+        };
+        let hot = changed(&e.member_cell_id);
+        let (w, color) = if hot { (2., T::BLUE) } else { (1., T::INK) };
+        let stroke = Stroke::new(w, color);
+        let line = |rec: &mut SceneRecorder, p1: Pos2, p2: Pos2| {
+            canvas.line_segment([p1, p2], stroke);
+            arrow(&canvas, p1, p2, w, color);
+            if (p2.x - p1.x).abs() > 0.01 && (p2.y - p1.y).abs() > 0.01 {
+                rec.node(
+                    || format!("{sid}.edge[{i}]"),
+                    ERect::from_two_pos(p1, p2),
+                    NodeStyle::new().border(Line::solid(w, color)),
+                );
+            }
+        };
+        if e.cycle_back {
+            let (x1, x2, y) = (a.center().x, b.center().x, a.bottom());
+            let pts = [
+                pos2(x1, y),
+                pos2(x1, y + CYCLE_ARC_H),
+                pos2(x2, y + CYCLE_ARC_H),
+                pos2(x2, y),
+            ];
+            canvas.add(CubicBezierShape::from_points_stroke(
+                pts,
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            arrow(&canvas, pts[2], pts[3], w, color);
+            rec.node(
+                || format!("{sid}.edge[{i}]"),
+                ERect::from_min_max(
+                    pos2(x1.min(x2), y),
+                    pos2(x1.max(x2), y + 0.75 * CYCLE_ARC_H),
+                ),
+                NodeStyle::new().border(Line::solid(w, color)),
             );
-            let mut to = Pos2::new(origin.x + (b.x + b.w / 2.0) * zoom, origin.y + b.y * zoom);
-            if shape.kind == ShapeKind::List && !e.cycle_back {
-                from = origin + Vec2::new((a.x + a.w) * zoom, (a.y + 15.) * zoom);
-                to = origin + Vec2::new(b.x * zoom, (b.y + 15.) * zoom);
-            }
-            let col = T::BLUE;
-            if e.cycle_back {
-                painter.add(egui::Shape::line(
-                    vec![
-                        from,
-                        Pos2::new(from.x, from.y + 13.0),
-                        Pos2::new(to.x, to.y + 13.0),
-                        to,
-                    ],
-                    Stroke::new(1.2, col),
-                ));
-            } else {
-                painter.line_segment([from, to], Stroke::new(1.2, col));
-                let delta = (to - from).normalized() * 9.;
-                painter.arrow(to - delta, delta, Stroke::new(1.2, col));
-            }
+        } else if shape.kind == ShapeKind::List && a.top() == b.top() && b.left() >= a.left() {
+            let y = a.center().y;
+            canvas.line_segment([pos2(a.right(), y), pos2(b.left(), y)], stroke);
+            arrow(&canvas, pos2(a.right(), y), pos2(b.left(), y), w, color);
+        } else {
+            let (p1, p2) = (pos2(a.center().x, a.bottom()), pos2(b.center().x, b.top()));
+            line(rec, p1, p2);
             if let Some(label) = &e.label {
-                painter.text(
-                    from.lerp(to, 0.5),
-                    Align2::CENTER_CENTER,
-                    label,
-                    FontId::monospace(11.0),
-                    col,
+                // `<text x=mid y=mid dx=4 dy=-2>`: the baseline sits 2 above
+                // the midpoint, the text 4 right of it.
+                let mid = pos2((p1.x + p2.x) / 2. + 4., (p1.y + p2.y) / 2. - 2.);
+                let lr = ERect::from_min_size(
+                    pos2(mid.x, mid.y - 12.),
+                    vec2(layout::advance(label) * 12., 16.),
+                );
+                // `paint-order: stroke` with a 3px panel stroke: a halo.
+                canvas.rect_filled(lr.shrink2(vec2(0., 2.)), 0., T::PANEL);
+                css_text(&canvas, lr.min, label, font, 0., 16., T::INK_SOFT, None);
+                rec.node(
+                    || format!("{sid}.edge[{i}].label"),
+                    lr,
+                    NodeStyle::new().text(label, font, T::INK_SOFT),
                 );
             }
         }
     }
-    for n in &shape.nodes {
-        if let Some(p) = geometry.pos.get(&n.id) {
-            let r = Rect::from_min_size(
-                Pos2::new(origin.x + p.x * zoom, origin.y + p.y * zoom),
-                Vec2::new(p.w * zoom, 30.0 * zoom),
+    for (i, n) in shape.nodes.iter().enumerate() {
+        let Some(&nr) = node_rect.get(n.id.as_str()) else {
+            continue;
+        };
+        let mut p = canvas.clone();
+        let opacity = if shape.detached.contains(&n.id) {
+            DETACHED
+        } else {
+            1.
+        };
+        p.multiply_opacity(opacity);
+        let hot = n.payload_ids.iter().any(|id| changed(id));
+        let fill = if hot { T::YELLOW } else { T::PANEL };
+        p.rect_filled(nr, 0., fill);
+        let border = match node_border(n.terminal) {
+            Some(t) => {
+                p.rect_stroke(nr, 0., t.border, egui::StrokeKind::Inside);
+                p.rect_stroke(nr, 0., t.ring, egui::StrokeKind::Outside);
+                Line::solid(1., T::BLUE)
+            }
+            None => {
+                dotted_in(&p, nr, T::INK);
+                Line::dotted(T::INK)
+            }
+        };
+        let w = layout::advance(&n.label) * 12.;
+        css_text(
+            &p,
+            pos2(nr.center().x - w / 2., nr.center().y - 8.),
+            &n.label,
+            font,
+            0.,
+            16.,
+            T::INK,
+            None,
+        );
+        let id = format!("{sid}.node[{i}]");
+        rec.node(
+            || id.clone(),
+            nr,
+            NodeStyle::new()
+                .fill(fill)
+                .border(border)
+                .text(&n.label, font, T::INK)
+                .opacity(opacity),
+        );
+        if selected == Some(n.id.as_str()) {
+            // `outline: 2px solid; outline-offset: -1px`.
+            let o = nr.expand(1.);
+            p.rect_stroke(o, 0., Stroke::new(2., T::BLUE), egui::StrokeKind::Inside);
+            rec.node(
+                || format!("{id}.outline"),
+                o,
+                NodeStyle::new()
+                    .border(Line::solid(2., T::BLUE))
+                    .opacity(opacity),
             );
-            painter.rect_filled(r, 0.0, T::PANEL);
-            match node_border(n.terminal) {
-                Some(t) => {
-                    painter.rect_stroke(r, 0.0, t.border, egui::StrokeKind::Inside);
-                    painter.rect_stroke(r, 0.0, t.ring, egui::StrokeKind::Outside);
-                }
-                None => dotted(&painter, r),
-            }
-            painter.text(
-                r.center(),
-                Align2::CENTER_CENTER,
-                &n.label,
-                FontId::monospace(12.0 * zoom),
-                T::INK,
-            );
-            let response = ui.interact(r, ui.id().with(&n.id), Sense::click());
-            if response.clicked() {
-                state.selected = Some(n.id.clone())
-            }
-            if state.selected.as_deref() == Some(&n.id) {
-                painter.rect_stroke(
-                    r.expand(2.0),
-                    0.0,
-                    Stroke::new(2.0, T::BLUE),
-                    egui::StrokeKind::Inside,
-                );
-            }
+        }
+        let hit = ui
+            .interact(
+                nr.intersect(scroll),
+                Id::new(("shape-node", &n.id)),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if hit.clicked() {
+            action = Some(ShapeAction::Select(n.id.clone()));
         }
     }
-    if let Some(id) = &state.selected {
-        if let Some(n) = shape.nodes.iter().find(|n| &n.id == id) {
-            painter.text(
-                Pos2::new(canvas.left() + 7.0, canvas.bottom() - 9.0),
-                Align2::LEFT_BOTTOM,
-                format!("{}  {}", n.label, n.address),
-                FontId::monospace(11.0),
-                T::INK_SOFT,
-            );
+
+    if let Some(d) = &l.detail {
+        let dr = at(d.rect);
+        dots(painter, dr.left_top(), dr.right_top());
+        rec.node(
+            || format!("{sid}.detail"),
+            dr,
+            NodeStyle::new().sides(Line::dotted(T::INK), none, none, none),
+        );
+        let title = selected
+            .and_then(|s| shape.nodes.iter().find(|n| n.id == s))
+            .map(|n| format!("{} @ {}", shape.type_name, n.address))
+            .unwrap_or_default();
+        let tr = at(d.title);
+        css_text(
+            painter,
+            tr.min + vec2(0., 1.4),
+            &title,
+            font,
+            0.,
+            16.,
+            T::INK,
+            None,
+        );
+        rec.node(
+            || format!("{sid}.detail.title"),
+            tr,
+            NodeStyle::new().text(&title, font, T::INK),
+        );
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(dr));
+        if close_button(&mut ui, rec, format!("{sid}.detail.close"), at(d.close), 0) {
+            action = Some(ShapeAction::Close);
         }
+        let sr = at(d.steps);
+        css_text(painter, sr.min, steps, font, 0., 16., T::INK_SOFT, None);
+        rec.node(
+            || format!("{sid}.detail.steps"),
+            sr,
+            NodeStyle::new().text(steps, font, T::INK_SOFT),
+        );
     }
+    action
 }

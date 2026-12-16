@@ -1,12 +1,50 @@
 //! At most one expensive decode in flight. Each repaint supplies the latest
 //! target, so dragging a slider never builds a queue of obsolete steps.
 use crate::{charview, player::StepScheduler};
+use engine::analysis::shapes::{shapes_in, ShapeKind, ShapeModel};
 use engine::{
     diff::{changed, ChangedSet},
     model::{CellArena, VisualMemory},
     Session,
 };
-use layout::{layout_memory, DpChip, MemoryLayout, MemoryOptions};
+use layout::{
+    layout_memory,
+    shape::{layout_shape, shape_node_width, ShapeLayoutResult, SNODE_H},
+    DpChip, MemoryLayout, MemoryOptions, Rect, ShapeDetailSpec, ShapeSpec,
+};
+
+/// A shape's title, nodes (cell, canvas box), canvas size and detail.
+type Placed = (String, Vec<(u32, Rect)>, (f32, f32), Option<(u32, String)>);
+
+/// `layoutShape` over the engine's model, nodes sized by their label.
+pub fn shape_geometry(shape: &ShapeModel) -> ShapeLayoutResult {
+    use layout::shape::{ShapeEdge, ShapeKind as K, ShapeModel as M};
+    let model = M {
+        kind: match shape.kind {
+            ShapeKind::List => K::List,
+            ShapeKind::Tree => K::Tree,
+            ShapeKind::Trie => K::Trie,
+        },
+        groups: shape.groups.clone(),
+        edges: shape
+            .edges
+            .iter()
+            .map(|e| ShapeEdge {
+                from_id: e.from_id.clone(),
+                to_id: e.to_id.clone(),
+                slot: e.slot,
+                cycle_back: e.cycle_back,
+            })
+            .collect(),
+    };
+    layout_shape(&model, |id| {
+        shape
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .map_or(44., |n| shape_node_width(&n.label))
+    })
+}
 use std::{
     collections::{HashMap, HashSet},
     sync::{mpsc, Arc},
@@ -25,6 +63,9 @@ pub struct Frame {
     pub toggles: HashMap<u32, Vec<String>>,
     pub geometry: MemoryLayout,
     pub changes: ChangedSet,
+    /// The confirmed shapes drawn at the top of the heap pane, in the order
+    /// of `geometry.shapes`.
+    pub shapes: Vec<ShapeModel>,
     elapsed: Duration,
     spare: CellArena,
 }
@@ -38,6 +79,12 @@ pub struct ViewState {
     pub internals: HashSet<String>,
     pub split: Option<f32>,
     pub dp: HashMap<String, DpChip>,
+    /// Whether the whole-trace shape confirmation is in (shapes draw).
+    pub shapes: bool,
+    /// Types whose shape view was turned off with its `raw` chip.
+    pub shapes_off: HashSet<String>,
+    /// The selected shape node's cell id (`ShapePanel`'s `selected`).
+    pub shape_selected: Option<String>,
 }
 
 fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) -> Frame {
@@ -77,6 +124,81 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             .is_some_and(|f| view.internals.contains(model.cells.get(f.id)))
     };
     let changed_leaf = |i: u32| changes.cells.contains(&i) || changes.headers.contains(&i);
+    let shapes: Vec<ShapeModel> = if view.shapes {
+        shapes_in(&model, session.shape_info())
+            .into_iter()
+            .filter(|s| !view.shapes_off.contains(&s.type_name))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let index: HashMap<&str, u32> = if shapes.is_empty() {
+        HashMap::new()
+    } else {
+        (0..model.cells.len() as u32).map(|i| (id(i), i)).collect()
+    };
+    let placed: Vec<Placed> = shapes
+        .iter()
+        .map(|shape| {
+            let g = shape_geometry(shape);
+            let nodes: Vec<(u32, Rect)> = shape
+                .nodes
+                .iter()
+                .filter_map(|n| {
+                    let p = g.pos.get(&n.id)?;
+                    Some((
+                        *index.get(n.id.as_str())?,
+                        Rect {
+                            left: p.x,
+                            top: p.y,
+                            right: p.x + p.w,
+                            bottom: p.y + SNODE_H,
+                        },
+                    ))
+                })
+                .collect();
+            let detail = view.shape_selected.as_ref().and_then(|sel| {
+                let n = shape.nodes.iter().find(|n| &n.id == sel)?;
+                // `new T()` sits in a one-element array; the detail shows T.
+                let i = *index.get(n.id.as_str())?;
+                let c = model.cells.cell(i);
+                let i = match c.children {
+                    Some(r) if c.kind == engine::model::Kind::Array && r.len == 1 => r.start,
+                    _ => i,
+                };
+                Some((i, format!("{} @ {}", shape.type_name, n.address)))
+            });
+            (
+                format!("{} ×{}", shape.type_name, shape.nodes.len()),
+                nodes,
+                (g.width, g.height),
+                detail,
+            )
+        })
+        .collect();
+    let specs: Vec<ShapeSpec> = placed
+        .iter()
+        .map(|(title, nodes, canvas, detail)| ShapeSpec {
+            title,
+            canvas: *canvas,
+            nodes,
+            detail: detail
+                .as_ref()
+                .map(|(cell, title)| ShapeDetailSpec { cell: *cell, title }),
+        })
+        .collect();
+    let consumed: std::collections::HashSet<u32> = placed
+        .iter()
+        .flat_map(|p| p.1.iter().map(|n| n.0))
+        .collect();
+    let consumed = |i: u32| consumed.contains(&i);
+    let off = if view.shapes && !view.shapes_off.is_empty() {
+        let mut names: Vec<_> = view.shapes_off.iter().map(String::as_str).collect();
+        names.sort();
+        format!("▸ shape view off for {} — restore", names.join(", "))
+    } else {
+        String::new()
+    };
     let geometry = layout_memory(
         &model,
         key.font,
@@ -88,14 +210,20 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             expanded: &expanded,
             internals: &internals,
             changed: &changed_leaf,
+            shapes: &specs,
+            consumed: &consumed,
+            shapes_off: &off,
         },
     );
+    drop(specs);
+    drop(index);
     Frame {
         key,
         model,
         toggles,
         changes,
         geometry,
+        shapes,
         elapsed: t.elapsed(),
         spare,
     }
@@ -156,6 +284,35 @@ impl Frames {
             self.view.dp = dp;
             self.revision += 1
         }
+    }
+    /// Shapes draw once the whole-trace confirmation is in.
+    pub fn set_shapes(&mut self, on: bool) {
+        if self.view.shapes != on {
+            self.view.shapes = on;
+            self.revision += 1
+        }
+    }
+    /// The `raw` chip and the "shape view off — restore" row.
+    pub fn toggle_shape(&mut self, type_name: &str) {
+        if !self.view.shapes_off.remove(type_name) {
+            self.view.shapes_off.insert(type_name.to_owned());
+        }
+        self.view.shape_selected = None;
+        self.revision += 1
+    }
+    pub fn restore_shapes(&mut self) {
+        self.view.shapes_off.clear();
+        self.revision += 1
+    }
+    /// Selects a shape node (`None` closes the detail). Returns whether
+    /// anything changed.
+    pub fn select_shape(&mut self, node: Option<String>) -> bool {
+        if self.view.shape_selected == node {
+            return false;
+        }
+        self.view.shape_selected = node;
+        self.revision += 1;
+        true
     }
     pub fn view_state(&self) -> &ViewState {
         &self.view
