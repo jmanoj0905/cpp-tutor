@@ -6,7 +6,7 @@ use engine::{
     model::{CellArena, VisualMemory},
     Session,
 };
-use layout::{layout_memory, MemoryLayout, Metrics};
+use layout::{layout_memory, DpChip, MemoryLayout, MemoryOptions};
 use std::{
     collections::{HashMap, HashSet},
     sync::{mpsc, Arc},
@@ -28,7 +28,20 @@ pub struct Frame {
     elapsed: Duration,
     spare: CellArena,
 }
-fn compute(session: &Session, key: Key, on: &HashSet<String>, old: Option<Frame>) -> Frame {
+/// What the memory view remembers between steps, as the site's
+/// `MemoryView` state does: opened "… N more" chips and internals rows (by
+/// cell / frame id), the stack/heap split, and each table's dp chip.
+#[derive(Clone, Default)]
+pub struct ViewState {
+    pub on: HashSet<String>,
+    pub expanded: HashSet<String>,
+    pub internals: HashSet<String>,
+    pub split: Option<f32>,
+    pub dp: HashMap<String, DpChip>,
+}
+
+fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) -> Frame {
+    let on = &view.on;
     let t = Instant::now();
     let (mut arena, mut spare) = old
         .map(|f| (f.model.into_arena(), f.spare))
@@ -42,18 +55,40 @@ fn compute(session: &Session, key: Key, on: &HashSet<String>, old: Option<Frame>
     if let Some(m) = prev {
         spare = m.into_arena()
     }
-    let toggles = (0..model.cells.len() as u32)
+    let toggles: HashMap<u32, Vec<String>> = (0..model.cells.len() as u32)
         .filter_map(|i| {
             let ids = charview::toggle_ids(&model, i);
             (!ids.is_empty()).then_some((i, ids))
         })
         .collect();
     charview::apply(&mut model, on);
+    let char_view = |i: u32| {
+        toggles
+            .get(&i)
+            .map(|ids: &Vec<String>| ids.iter().all(|id| on.contains(id)))
+    };
+    let id = |i: u32| model.cells.get(model.cells.cell(i).id);
+    let dp = |i: u32| view.dp.get(id(i)).copied();
+    let expanded = |i: u32| view.expanded.contains(id(i));
+    let internals = |f: usize| {
+        model
+            .frames
+            .get(f)
+            .is_some_and(|f| view.internals.contains(model.cells.get(f.id)))
+    };
+    let changed_leaf = |i: u32| changes.cells.contains(&i) || changes.headers.contains(&i);
     let geometry = layout_memory(
         &model,
-        &Metrics::for_font_px(key.font),
+        key.font,
         key.width,
-        (key.width * 0.6).max(110.),
+        &MemoryOptions {
+            split: view.split.unwrap_or(0.5),
+            char_view: &char_view,
+            dp: &dp,
+            expanded: &expanded,
+            internals: &internals,
+            changed: &changed_leaf,
+        },
     );
     Frame {
         key,
@@ -69,7 +104,7 @@ fn compute(session: &Session, key: Key, on: &HashSet<String>, old: Option<Frame>
 pub struct Frames {
     current: Option<Frame>,
     pending: Option<mpsc::Receiver<Frame>>,
-    on: HashSet<String>,
+    view: ViewState,
     revision: u64,
     scheduler: StepScheduler,
 }
@@ -79,15 +114,51 @@ impl Frames {
             let Some(ids) = f.toggles.get(&index) else {
                 return;
             };
-            if ids.iter().all(|id| self.on.contains(id)) {
+            if ids.iter().all(|id| self.view.on.contains(id)) {
                 for id in ids {
-                    self.on.remove(id);
+                    self.view.on.remove(id);
                 }
             } else {
-                self.on.extend(ids.iter().cloned())
+                self.view.on.extend(ids.iter().cloned())
             }
             self.revision += 1
         }
+    }
+    /// Opens a "… N more" / "show N chars" chip for good (the site has no
+    /// way to fold it again).
+    pub fn expand(&mut self, cell_id: &str) {
+        if self.view.expanded.insert(cell_id.to_owned()) {
+            self.revision += 1
+        }
+    }
+    /// Flips a frame's "▸ N internals" row.
+    pub fn toggle_internals(&mut self, frame_id: &str) {
+        if !self.view.internals.remove(frame_id) {
+            self.view.internals.insert(frame_id.to_owned());
+        }
+        self.revision += 1
+    }
+    /// The stack pane's share of the panes; `None` resets it to half.
+    pub fn set_split(&mut self, split: Option<f32>) {
+        let split = split.map(|s| s.clamp(0.2, 0.8));
+        if self.view.split != split {
+            self.view.split = split;
+            self.revision += 1
+        }
+    }
+    pub fn split(&self) -> f32 {
+        self.view.split.unwrap_or(0.5)
+    }
+    /// The dp chip each tracked table offers (empty until the analysis is
+    /// ready).
+    pub fn set_dp(&mut self, dp: HashMap<String, DpChip>) {
+        if self.view.dp != dp {
+            self.view.dp = dp;
+            self.revision += 1
+        }
+    }
+    pub fn view_state(&self) -> &ViewState {
+        &self.view
     }
     pub fn show(
         &mut self,
@@ -122,15 +193,41 @@ impl Frames {
                 self.pending = Some(rx);
                 let ctx = ctx.clone();
                 let s = session.clone();
-                let on = self.on.clone();
+                let view = self.view.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(compute(&s, key, &on, old));
+                    let _ = tx.send(compute(&s, key, &view, old));
                     ctx.request_repaint();
                 });
                 return None;
             }
-            self.current = Some(compute(session, key, &self.on, old));
+            self.current = Some(compute(session, key, &self.view, old));
         }
         self.current.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn memory_view_state_changes_force_a_relayout() {
+        let mut f = Frames::default();
+        f.expand("v");
+        let r = f.revision;
+        f.expand("v");
+        assert_eq!(f.revision, r, "a second click on an opened chip is a no-op");
+        assert!(f.view_state().expanded.contains("v"));
+        f.toggle_internals("main#0");
+        assert!(f.view_state().internals.contains("main#0"));
+        f.toggle_internals("main#0");
+        assert!(f.view_state().internals.is_empty());
+        // `Divider` clamps to 20..80 %; a double click resets to half.
+        f.set_split(Some(0.05));
+        assert_eq!(f.split(), 0.2);
+        f.set_split(None);
+        assert_eq!(f.split(), 0.5);
+        let r = f.revision;
+        f.set_dp(HashMap::from([("a".to_owned(), DpChip::Promote)]));
+        assert!(f.revision > r);
     }
 }

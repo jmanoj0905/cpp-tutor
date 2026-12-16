@@ -98,8 +98,6 @@ pub fn line_height(size: f32) -> f32 {
 #[derive(Default)]
 pub struct Editor {
     cached: Option<(Lang, f32, std::sync::Arc<Galley>)>,
-    pub last_line: Option<i32>,
-    pub last_step: Option<usize>,
 }
 impl Editor {
     pub fn galley(&mut self, ui: &Ui, lang: Lang, src: &str, size: f32) -> std::sync::Arc<Galley> {

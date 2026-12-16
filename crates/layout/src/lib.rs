@@ -9,8 +9,16 @@ pub mod shell;
 pub mod tree;
 pub mod vcr;
 
-pub use connectors::{bezier, edges, source_point, target_point, Edge, Point, Rect};
-pub use memory::{layout_memory, BoxLayout, MemoryLayout, SectionLayout};
+pub use connectors::{
+    bezier, bezier_bounds, distance_to, edges, source_point, target_point, Edge, Point, Rect,
+    UNRESOLVED_STUB,
+};
+pub use memory::{
+    advance, layout_memory, normal_line, value_text, wrap_lines, Border, BoxLayout, ChildrenKind,
+    Chip, ChipLayout, DpChip, FrameLayout, InternalsLayout, MemoryLayout, MemoryOptions,
+    MoreLayout, SectionLayout, BADGE_PX, CAPTION_PX, CHIP_PX, COLLAPSE_AT, CONNECTOR_W, DATA_PX,
+    TITLE_PX, TITLE_SPACING, TYPE_PX,
+};
 pub use metrics::{box_width, Metrics};
 pub mod dp;
 pub mod graph;

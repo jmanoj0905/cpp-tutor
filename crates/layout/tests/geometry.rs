@@ -1,5 +1,6 @@
+use engine::model::Kind;
 use engine::model::{Addr, CellRange, Link, VisualMemory};
-use layout::{edges, layout_memory, Metrics, Point};
+use layout::{edges, layout_memory, MemoryOptions, Point};
 #[test]
 fn ports_and_targets_move_together_and_unresolved_links_are_dashed() {
     let mut m = VisualMemory::default();
@@ -18,6 +19,8 @@ fn ports_and_targets_move_together_and_unresolved_links_are_dashed() {
     m.cells.cell_mut(0).id = from;
     m.cells.cell_mut(1).id = dangling;
     m.cells.cell_mut(1).unresolved = Some(true);
+    m.cells.cell_mut(0).kind = Kind::Reference;
+    m.cells.cell_mut(1).kind = Kind::Reference;
     m.cells.cell_mut(2).id = to;
     m.links.push(Link {
         from_id: from,
@@ -25,8 +28,10 @@ fn ports_and_targets_move_together_and_unresolved_links_are_dashed() {
         from_name: from,
         target_address: Addr::Num(12),
     });
-    let layout = layout_memory(&m, &Metrics::for_font_px(12.), 680., 180.);
-    assert!(layout.sections[1].title_rect.top >= layout.sections[0].rect.bottom);
+    let layout = layout_memory(&m, 12., 680., &MemoryOptions::default());
+    // The globals box heads the stack pane, under its title.
+    assert!(layout.frames[0].frame.is_none());
+    assert!(layout.frames[0].rect.top >= layout.stack.title_rect.bottom);
     let e = edges(&layout, &m.links, Point::default());
     assert_eq!(e.len(), 2);
     assert!(e[0].resolved);
@@ -58,7 +63,12 @@ fn ten_thousand_values() {
     let mut times = Vec::new();
     for _ in 0..15 {
         let start = std::time::Instant::now();
-        let result = layout_memory(&m, &Metrics::for_font_px(12.), 710., 280.);
+        // Opened past its "… N more" chip: every value is laid out.
+        let opts = MemoryOptions {
+            expanded: &|_| true,
+            ..Default::default()
+        };
+        let result = layout_memory(&m, 12., 710., &opts);
         times.push(start.elapsed());
         assert_eq!(result.boxes.len(), 10001);
     }

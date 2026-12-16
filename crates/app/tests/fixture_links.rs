@@ -1,5 +1,5 @@
 use engine::{model::CellArena, Session};
-use layout::{edges, layout_memory, Metrics, Point};
+use layout::{edges, layout_memory, MemoryOptions, Point};
 use runner::{CancelToken, Lang, RecordRequest, WarmContainer};
 use std::{
     fs,
@@ -46,12 +46,22 @@ fn every_visible_link_has_a_port_and_target() {
         let mut arena = CellArena::default();
         for i in [s.rows() / 2, s.rows() - 1] {
             let model = s.model_at(i, &mut arena);
-            let geometry = layout_memory(&model, &Metrics::for_font_px(12.), 710., 330.);
+            // Every container opened, as after clicking each "… N more".
+            let opts = MemoryOptions {
+                expanded: &|_| true,
+                internals: &|_| true,
+                ..Default::default()
+            };
+            let geometry = layout_memory(&model, 12., 710., &opts);
             let drawn = edges(&geometry, &model.links, Point::default());
             let mut resolved = 0;
             for link in &model.links {
-                let id = geometry.id_to_cell[&link.from_id];
-                let port = layout::source_point(geometry.ports[&id]);
+                let Some(&id) = geometry.id_to_cell.get(&link.from_id) else {
+                    continue;
+                };
+                let Some(port) = geometry.ports.get(&id).map(|r| layout::source_point(*r)) else {
+                    continue;
+                };
                 // The engine can retain a freed target's former id. Its
                 // unresolved flag takes precedence over that historical id.
                 if model.cells.cell(id).unresolved == Some(true) {
@@ -59,17 +69,25 @@ fn every_visible_link_has_a_port_and_target() {
                         drawn.iter().any(|e| !e.resolved && e.from == port),
                         "{path:?} step {i}"
                     );
-                } else {
-                    let target =
-                        layout::target_point(geometry.targets[&geometry.id_to_cell[&link.to_id]]);
-                    assert!(
-                        drawn
-                            .iter()
-                            .any(|e| e.resolved && e.from == port && e.to == target),
-                        "{path:?} step {i}"
-                    );
-                    resolved += 1;
+                    continue;
                 }
+                // `Connectors` skips a link whose target is not drawn (a
+                // matrix row, say); every other link gets its arrow.
+                let Some(target) = geometry
+                    .id_to_cell
+                    .get(&link.to_id)
+                    .and_then(|t| geometry.targets.get(t))
+                else {
+                    continue;
+                };
+                let target = layout::target_point(*target);
+                assert!(
+                    drawn
+                        .iter()
+                        .any(|e| e.resolved && e.from == port && e.to == target),
+                    "{path:?} step {i}"
+                );
+                resolved += 1;
             }
             assert_eq!(
                 drawn.iter().filter(|e| e.resolved).count(),

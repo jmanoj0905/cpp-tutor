@@ -61,7 +61,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
     let lh = geo::line_h(px);
     let trace = state.trace();
     let lang = state.lang;
-    let step = trace.then_some(state.player.index);
     let index = state.player.index;
     let ub = state
         .run
@@ -95,15 +94,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         cursor,
         relative: state.settings.line_numbers == LineNumbers::Relative,
     };
-    // The site never scrolls the code to the current line (ruling in the
-    // Task 8 report); a step change only reveals the active memory frame.
-    let line = marks.error.or(marks.next);
-    let follow = editor.last_line != line || editor.last_step != step;
-    editor.last_line = line;
-    editor.last_step = step;
-    if trace && follow {
-        super::memory_pane::reveal_active_on_next_paint(ui.ctx())
-    }
+    // The site scrolls neither the code to the current line (ruling in the
+    // Task 8 report) nor the memory to the active frame (Task 9).
     let pane = ui.max_rect();
     state
         .scene

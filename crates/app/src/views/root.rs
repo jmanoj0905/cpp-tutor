@@ -10,7 +10,8 @@ use crate::{
     theme::{css_galley, css_text, half_leading, text, Theme as T},
 };
 use eframe::egui::*;
-use layout::shell;
+use layout::{shell, Chip, DpChip};
+use memory_pane::MemoryAction;
 use runner::EnvStatus;
 use std::time::Instant;
 fn pane(ui: &mut Ui, r: Rect, id: &str) -> Ui {
@@ -248,8 +249,10 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 // The panels below scroll, and egui snaps a scroll area's
                 // content to whole pixels: start them on a whole point so a
                 // scene is the same at every scale (the stdout region keeps
-                // its exact, fractional height).
-                let mut top = grip.bottom().round();
+                // its exact, fractional height). The memory canvas then
+                // draws `nudge` lower, at the site's exact offset.
+                let mut top = grip.bottom().floor();
+                let nudge = grip.bottom() - top;
                 if let Some(label) = label {
                     let rect = Rect::from_min_size(
                         pos2(right.left() + 8., top + 4.),
@@ -273,9 +276,12 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                     ub_pane::show(&mut pane(ui, rect, "diagnosis"), error, &mut s.scene);
                     top = rect.bottom() + 5.;
                 }
+                // `.panel-tabs`: 27 tall with an 8px bottom margin, so the
+                // memory pane starts 35 below the stdout divider (the strip's
+                // own look is Task 10's).
                 let strip = Rect::from_min_size(
-                    pos2(right.left() + 8., top + 5.),
-                    vec2(right.width() - 16., 34.),
+                    pos2(right.left() + 8., top),
+                    vec2(right.width() - 16., 27.),
                 );
                 s.scene.node(|| "tabs".into(), strip, NodeStyle::new());
                 ScrollArea::horizontal().id_salt("views").show(
@@ -320,11 +326,29 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                         s.scene.clip(viewport);
                     },
                 );
-                let rect = Rect::from_min_max(pos2(right.left(), strip.bottom()), right.max);
+                let rect = Rect::from_min_max(pos2(right.left(), strip.bottom() + 8.), right.max);
                 let mut body = pane(ui, rect.shrink(9.), "analysis");
                 let panels = &mut s.panels;
                 match panels.view {
                     View::Memory | View::Heap => {
+                        // Each tracked table's dp chip, once the analysis is in.
+                        let dp = if panels.ready {
+                            session
+                                .dp()
+                                .tables
+                                .keys()
+                                .filter_map(|id| {
+                                    let chip = match s.chips.label(&session, id)? {
+                                        "dp" => DpChip::Promote,
+                                        _ => DpChip::Demote,
+                                    };
+                                    Some((id.clone(), chip))
+                                })
+                                .collect()
+                        } else {
+                            Default::default()
+                        };
+                        s.frames.set_dp(dp);
                         if let Some(frame) = s.frames.show(ctx, &session, step, rect.width(), font)
                         {
                             s.rendered = true;
@@ -342,17 +366,9 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                                     &mut pane(ui, rect, "memory"),
                                     &frame.model,
                                     &frame.geometry,
-                                    &frame.changes,
-                                    &frame.toggles,
-                                    font,
+                                    step,
+                                    nudge,
                                     &mut s.scene,
-                                    |id| {
-                                        if panels.ready {
-                                            s.chips.label(&session, id)
-                                        } else {
-                                            None
-                                        }
-                                    },
                                 );
                                 if let Some(id) = panels.heap.as_ref() {
                                     if super::heap_tree::popup(
@@ -364,29 +380,38 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                                         panels.heap = None;
                                     }
                                 }
-                                if let Some(i) = clicked {
-                                    let cell = frame.model.cells.cell(i);
-                                    let id = frame.model.cells.get(cell.id);
-                                    if frame.toggles.contains_key(&i) {
-                                        s.frames.toggle(i);
-                                    } else if cell.container_kind.is_some_and(|k| {
-                                        frame.model.cells.get(k) == "priority_queue"
-                                    }) {
-                                        panels.heap = Some(id.to_owned());
-                                    } else {
-                                        match s.chips.toggle(&session, id, s.automated) {
-                                            Ok(true) => {
-                                                panels.dp.table = Some(id.to_owned());
-                                                panels.dp.selected = None;
-                                                panels.view = View::Dp;
-                                            }
-                                            Ok(false) => {}
-                                            Err(e) => {
-                                                s.error = Some(format!(
-                                                    "Saving table preference failed · {e}"
-                                                ))
+                                if let Some(action) = clicked {
+                                    match action {
+                                        MemoryAction::Chip(i, Chip::CharView(_)) => {
+                                            s.frames.toggle(i)
+                                        }
+                                        MemoryAction::Chip(i, Chip::Tree) => {
+                                            let cell = frame.model.cells.cell(i);
+                                            panels.heap =
+                                                Some(frame.model.cells.get(cell.id).to_owned());
+                                        }
+                                        MemoryAction::Chip(i, Chip::Dp | Chip::Raw) => {
+                                            let cell = frame.model.cells.cell(i);
+                                            let id = frame.model.cells.get(cell.id).to_owned();
+                                            match s.chips.toggle(&session, &id, s.automated) {
+                                                Ok(true) => {
+                                                    panels.dp.table = Some(id);
+                                                    panels.dp.selected = None;
+                                                    panels.view = View::Dp;
+                                                }
+                                                Ok(false) => {}
+                                                Err(e) => {
+                                                    s.error = Some(format!(
+                                                        "Saving table preference failed · {e}"
+                                                    ))
+                                                }
                                             }
                                         }
+                                        MemoryAction::Expand(id) => s.frames.expand(&id),
+                                        MemoryAction::Internals(id) => {
+                                            s.frames.toggle_internals(&id)
+                                        }
+                                        MemoryAction::Split(f) => s.frames.set_split(f),
                                     }
                                     ctx.request_repaint()
                                 }

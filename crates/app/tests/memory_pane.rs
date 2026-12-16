@@ -1,0 +1,737 @@
+//! The Memory tab painted headlessly: the recorded scene and the actions
+//! clicks produce, for the `behaviour.md` memory rows.
+use cpp_tutor_app::scene::SceneRecorder;
+use cpp_tutor_app::theme::{self, Theme};
+use cpp_tutor_app::views::memory_pane::{paint, MemoryAction};
+use eframe::egui::{self, pos2, Event, PointerButton, Pos2, RawInput, Rect};
+use engine::model::{Addr, CellRange, HeapKind, Kind, Link, VisualFrame, VisualMemory};
+use layout::scene::{BorderStyle, Node};
+use layout::{layout_memory, ChildrenKind, Chip, MemoryLayout, MemoryOptions};
+
+fn css(c: egui::Color32) -> String {
+    cpp_tutor_app::scene::css(c)
+}
+
+/// Builds cells into a memory.
+struct B(VisualMemory);
+impl B {
+    fn new() -> Self {
+        B(VisualMemory::default())
+    }
+    fn set(&mut self, i: u32, id: &str, name: &str, value: &str, ty: Option<&str>, kind: Kind) {
+        let (id, name, value) = (
+            self.0.cells.str(id),
+            self.0.cells.str(name),
+            self.0.cells.str(value),
+        );
+        let ty = ty.map(|t| self.0.cells.str(t));
+        let c = self.0.cells.cell_mut(i);
+        (c.id, c.name, c.display_value, c.ty, c.kind) = (id, name, value, ty, kind);
+    }
+    fn container(&mut self, i: u32, kind: &str, kids: CellRange) {
+        let k = self.0.cells.str(kind);
+        let c = self.0.cells.cell_mut(i);
+        c.container_kind = Some(k);
+        c.children = Some(kids);
+    }
+    fn frame(&mut self, name: &str, cells: CellRange) {
+        let (id, n) = (
+            self.0.cells.str(&format!("{name}#{}", self.0.frames.len())),
+            self.0.cells.str(name),
+        );
+        self.0.frames.push(VisualFrame { id, name: n, cells });
+    }
+    fn link(&mut self, from: &str, to: &str) {
+        // The engine's links share their cells' interned ids.
+        let find = |m: &mut VisualMemory, id: &str| {
+            m.cells
+                .all_cells()
+                .iter()
+                .map(|c| c.id)
+                .find(|s| m.cells.get(*s) == id)
+                .unwrap_or_else(|| m.cells.str(id))
+        };
+        let (f, t) = (find(&mut self.0, from), find(&mut self.0, to));
+        self.0.links.push(Link {
+            from_id: f,
+            from_name: f,
+            to_id: t,
+            target_address: Addr::Num(16),
+        });
+    }
+}
+
+struct Pane {
+    ctx: egui::Context,
+}
+impl Pane {
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        Pane { ctx }
+    }
+    /// One frame with `events`; the recorded nodes and the click's action.
+    fn frame(
+        &self,
+        mem: &VisualMemory,
+        l: &MemoryLayout,
+        step: usize,
+        events: Vec<Event>,
+    ) -> (Vec<Node>, Option<MemoryAction>) {
+        let mut rec = SceneRecorder::on();
+        let mut action = None;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(714., 800.))),
+            events,
+            ..Default::default()
+        };
+        let _ = self.ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    action = paint(ui, mem, l, step, 0., &mut rec);
+                });
+        });
+        (rec.take(), action)
+    }
+    /// A click at `at`: press, then release on the next frame.
+    fn click(
+        &self,
+        mem: &VisualMemory,
+        l: &MemoryLayout,
+        step: usize,
+        at: Pos2,
+    ) -> Option<MemoryAction> {
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        self.frame(mem, l, step, vec![Event::PointerMoved(at)]);
+        self.frame(mem, l, step, vec![button(true)]);
+        self.frame(mem, l, step, vec![button(false)]).1
+    }
+}
+fn node<'a>(nodes: &'a [Node], id: &str) -> &'a Node {
+    nodes.iter().find(|n| n.id == id).unwrap_or_else(|| {
+        panic!(
+            "no {id} in {:?}",
+            nodes.iter().map(|n| &n.id).collect::<Vec<_>>()
+        )
+    })
+}
+fn centre(n: &Node) -> Pos2 {
+    pos2(n.rect[0] + n.rect[2] / 2., n.rect[1] + n.rect[3] / 2.)
+}
+fn lay(m: &VisualMemory) -> MemoryLayout {
+    layout_memory(m, 12., 714., &MemoryOptions::default())
+}
+
+/// `main` with an int array `a` (3 ints) and pointers `p` (to a[1]) and
+/// `q` (dangling); `place(int)` above it with `r` pointing at a[2].
+fn pointers() -> B {
+    let mut b = B::new();
+    let main = b.0.cells.alloc(3);
+    let kids = b.0.cells.alloc(3);
+    let top = b.0.cells.alloc(1);
+    b.set(main.start, "a", "a", "int[3]", None, Kind::Array);
+    b.container(main.start, "array", kids);
+    for i in 0..3 {
+        b.set(
+            kids.start + i,
+            &format!("a/{i}"),
+            &format!("[{i}]"),
+            &i.to_string(),
+            Some("int"),
+            Kind::Scalar,
+        );
+    }
+    b.set(
+        main.start + 1,
+        "p",
+        "p",
+        "-> 0x10",
+        Some("pointer"),
+        Kind::Reference,
+    );
+    b.set(
+        main.start + 2,
+        "q",
+        "q",
+        "-> 0x99",
+        Some("pointer"),
+        Kind::Reference,
+    );
+    b.0.cells.cell_mut(main.start + 2).unresolved = Some(true);
+    b.set(
+        top.start,
+        "r",
+        "r",
+        "-> 0x18",
+        Some("pointer"),
+        Kind::Reference,
+    );
+    b.frame("main", main);
+    b.frame("place(int)", top);
+    b.link("p", "a/1");
+    b.link("r", "a/2");
+    b
+}
+
+#[test]
+fn frames_are_named_and_the_current_one_marked() {
+    let b = pointers();
+    let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
+    let head = node(&nodes, "frame[1:place(int)]/header");
+    // `.frame-name`: no fill, blue uppercase name, dotted rule below.
+    assert_eq!(head.fill, None);
+    assert_eq!(head.text.as_deref(), Some("PLACE(INT)"));
+    assert_eq!(head.color.as_deref(), Some(css(Theme::BLUE).as_str()));
+    assert_eq!(head.font.as_ref().unwrap().size, 11.);
+    let current = node(&nodes, "frame[1:place(int)]").border.clone().unwrap();
+    assert_eq!(
+        (current.style, current.color.as_str()),
+        (BorderStyle::Solid, "#2452cc")
+    );
+    let older = node(&nodes, "frame[0:main]").border.clone().unwrap();
+    assert_eq!(older.style, BorderStyle::Dotted);
+    assert_eq!(node(&nodes, "stack.title").text.as_deref(), Some("STACK"));
+    assert_eq!(node(&nodes, "heap.title").text.as_deref(), Some("HEAP"));
+    // Side by side: the heap pane right of the 6px divider.
+    let (stack, heap) = (node(&nodes, "stack"), node(&nodes, "heap"));
+    assert_eq!(stack.rect[0] + stack.rect[2] + 6., heap.rect[0]);
+}
+
+#[test]
+fn data_text_follows_the_font_size_setting() {
+    // R16: S/M/L draw data text at 11, 12 and 14 px (`--fs-data`) and the
+    // whole memory view scales with it.
+    use cpp_tutor_app::settings::FontSize;
+    let b = pointers();
+    let pane = Pane::new();
+    let at = |size: FontSize| {
+        let px = size.px();
+        let l = layout_memory(&b.0, px, 714. * px / 12., &MemoryOptions::default());
+        pane.frame(&b.0, &l, 0, vec![]).0
+    };
+    let base = at(FontSize::M);
+    for (size, px) in [(FontSize::S, 11.), (FontSize::M, 12.), (FontSize::L, 14.)] {
+        let nodes = at(size);
+        let k = px / 12.;
+        for id in ["frame[0:main]/a/[1]/value", "frame[0:main]/p/value"] {
+            let (n, m) = (node(&nodes, id), node(&base, id));
+            assert_eq!(n.font.as_ref().unwrap().size, px, "{id} at {size:?}");
+            for i in 0..4 {
+                assert!(
+                    (n.rect[i] - m.rect[i] * k).abs() < 0.5,
+                    "{id} at {size:?}: {:?} vs {:?} x {k}",
+                    n.rect,
+                    m.rect
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn arrows_run_from_ports_to_targets() {
+    let b = pointers();
+    let l = lay(&b.0);
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    let conn = node(&nodes, "conn[frame[0:main]/p]");
+    assert_eq!(conn.text.as_deref(), Some("frame[0:main]/a/[1]"));
+    let border = conn.border.clone().unwrap();
+    assert_eq!(
+        (border.style, border.width, border.color.as_str()),
+        (BorderStyle::Solid, 1.5, "#2452cc")
+    );
+    let port = node(&nodes, "frame[0:main]/p/port");
+    assert_eq!(port.fill.as_deref(), Some("#2452cc"));
+    assert_eq!((port.rect[2], port.rect[3]), (9., 9.));
+    // The curve starts at the port's right edge.
+    assert!((conn.rect[0] + conn.rect[2] - (port.rect[0] + port.rect[2])).abs() < 60.);
+    // A link whose target is not drawn is skipped (`Connectors`).
+    let mut b2 = pointers();
+    b2.link("p", "nowhere");
+    let (nodes, _) = Pane::new().frame(&b2.0, &lay(&b2.0), 0, vec![]);
+    assert_eq!(
+        nodes
+            .iter()
+            .filter(|n| n.id == "conn[frame[0:main]/p]")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label() {
+    // Desktop-only (the site draws no arrow): a 35px dashed red tail from
+    // the dangling pointer's port. Only the value is red, as on the site.
+    let b = pointers();
+    let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
+    let stub = node(&nodes, "conn[frame[0:main]/q]");
+    let border = stub.border.clone().unwrap();
+    assert_eq!(
+        (border.style, border.color.as_str()),
+        (BorderStyle::Dashed, "#d6322a")
+    );
+    assert_eq!(stub.rect[2], 35.);
+    assert_eq!(stub.text, None);
+    assert_eq!(
+        node(&nodes, "frame[0:main]/q/label").color.as_deref(),
+        Some("#111111")
+    );
+    assert_eq!(
+        node(&nodes, "frame[0:main]/q/value").color.as_deref(),
+        Some("#d6322a")
+    );
+    let port = node(&nodes, "frame[0:main]/q/port").border.clone().unwrap();
+    assert_eq!((port.style, port.width), (BorderStyle::Dashed, 2.));
+}
+
+#[test]
+fn arrows_from_suspended_frames_are_inactive_unless_selected() {
+    let b = pointers();
+    let l = lay(&b.0);
+    let pane = Pane::new();
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    assert!((node(&nodes, "conn[frame[0:main]/p]").opacity - 0.38).abs() < 1e-6);
+    assert_eq!(node(&nodes, "conn[frame[1:place(int)]/r]").opacity, 1.);
+    // Clicking the arrow selects it: both ends outlined, 3px, full opacity.
+    let edge = layout::edges(&l, &b.0.links, layout::Point::default())
+        .into_iter()
+        .find(|e| e.resolved && e.inactive)
+        .unwrap();
+    let mid = edge.points().map(|p| pos2(p.x, p.y));
+    let at = egui::epaint::CubicBezierShape::from_points_stroke(
+        mid,
+        false,
+        egui::Color32::TRANSPARENT,
+        egui::Stroke::NONE,
+    )
+    .sample(0.5);
+    assert_eq!(pane.click(&b.0, &l, 0, at), None);
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let conn = node(&nodes, "conn[frame[0:main]/p]");
+    assert_eq!((conn.opacity, conn.border.clone().unwrap().width), (1., 3.));
+    node(&nodes, "frame[0:main]/p.outline");
+    node(&nodes, "frame[0:main]/a/[1].outline");
+    // A step clears the selection.
+    let (nodes, _) = pane.frame(&b.0, &l, 1, vec![]);
+    assert!(nodes.iter().all(|n| !n.id.ends_with(".outline")));
+    // So does a click elsewhere.
+    pane.click(&b.0, &l, 0, at);
+    pane.click(&b.0, &l, 0, pos2(700., 790.));
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    assert!(nodes.iter().all(|n| !n.id.ends_with(".outline")));
+}
+
+#[test]
+fn changed_leaves_are_tinted_never_a_container_body() {
+    let b = pointers();
+    let a = b.0.frames[0].cells.start;
+    let kid = b.0.cells.cell(a).children.unwrap().start;
+    let changed = |i: u32| i == kid || i == a;
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            changed: &changed,
+            ..Default::default()
+        },
+    );
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    let tile = node(&nodes, "frame[0:main]/a/[0]");
+    assert_eq!(tile.fill.as_deref(), Some(css(Theme::CHANGED).as_str()));
+    let bar = node(&nodes, "frame[0:main]/a/[0].inset");
+    assert_eq!((bar.rect[2], bar.fill.as_deref()), (2., Some("#f2b100")));
+    assert_eq!(node(&nodes, "frame[0:main]/a").fill, None);
+    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/a.inset"));
+    // No previous step, nothing changed: nothing tinted.
+    let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
+    assert!(nodes.iter().all(|n| !n.id.ends_with(".inset")));
+}
+
+#[test]
+fn internals_hide_behind_a_per_frame_toggle() {
+    let mut b = B::new();
+    let cells = b.0.cells.alloc(2);
+    b.set(cells.start, "x", "x", "1", Some("int"), Kind::Scalar);
+    b.set(
+        cells.start + 1,
+        "__range",
+        "__range",
+        "0",
+        Some("int"),
+        Kind::Scalar,
+    );
+    b.0.cells.cell_mut(cells.start + 1).internal = Some(true);
+    b.frame("main", cells);
+    let pane = Pane::new();
+    let l = lay(&b.0);
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let row = node(&nodes, "frame[0:main]/internals");
+    assert_eq!(row.text.as_deref(), Some("▸ 1 internal"));
+    assert!(nodes
+        .iter()
+        .all(|n| !n.id.starts_with("frame[0:main]/__range")));
+    let fid = b.0.cells.get(b.0.frames[0].id).to_owned();
+    assert_eq!(
+        pane.click(&b.0, &l, 0, centre(row)),
+        Some(MemoryAction::Internals(fid))
+    );
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            internals: &|f| f == 0,
+            ..Default::default()
+        },
+    );
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    assert_eq!(
+        node(&nodes, "frame[0:main]/internals").text.as_deref(),
+        Some("▾ 1 internal")
+    );
+    assert!((node(&nodes, "frame[0:main]/__range").opacity - 0.55).abs() < 1e-6);
+    // A frame without internals has no toggle.
+    let b = pointers();
+    let (nodes, _) = pane.frame(&b.0, &lay(&b.0), 0, vec![]);
+    assert!(nodes.iter().all(|n| !n.id.ends_with("/internals")));
+}
+
+/// `main` holding `v`, a vector of `n` ints.
+fn vector(n: u32) -> B {
+    let mut b = B::new();
+    let top = b.0.cells.alloc(1);
+    let kids = b.0.cells.alloc(n);
+    b.set(
+        top.start,
+        "v",
+        "v",
+        &format!("vector<int> · {n}"),
+        None,
+        Kind::Container,
+    );
+    b.container(top.start, "vector", kids);
+    for i in 0..n {
+        b.set(
+            kids.start + i,
+            &format!("v/{i}"),
+            &format!("[{i}]"),
+            "7",
+            Some("int"),
+            Kind::Scalar,
+        );
+    }
+    b.frame("main", top);
+    b
+}
+
+#[test]
+fn more_chip_expands_a_long_container() {
+    let b = vector(12);
+    let pane = Pane::new();
+    let l = lay(&b.0);
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let more = node(&nodes, "frame[0:main]/v/more");
+    assert_eq!(more.text.as_deref(), Some("… 4 more"));
+    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/v/[8]"));
+    assert_eq!(
+        pane.click(&b.0, &l, 0, centre(more)),
+        Some(MemoryAction::Expand("v".into()))
+    );
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            expanded: &|_| true,
+            ..Default::default()
+        },
+    );
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    node(&nodes, "frame[0:main]/v/[11]");
+}
+
+/// `main` holding `s`, a string of `text`.
+fn string(text: &str) -> B {
+    let mut b = B::new();
+    let n = text.chars().count() as u32;
+    let top = b.0.cells.alloc(1);
+    let kids = b.0.cells.alloc(n);
+    b.set(
+        top.start,
+        "s",
+        "s",
+        &format!("\"{text}\""),
+        None,
+        Kind::Container,
+    );
+    b.container(top.start, "string", kids);
+    for (i, c) in text.chars().enumerate() {
+        b.set(
+            kids.start + i as u32,
+            &format!("s/{i}"),
+            "",
+            &c.to_string(),
+            Some("char"),
+            Kind::Scalar,
+        );
+    }
+    b.frame("main", top);
+    b
+}
+
+#[test]
+fn strings_show_glyphs_or_stay_behind_their_chip() {
+    // Short: the glyph run, 12px weight 400, one box per char.
+    let b = string("abc");
+    let s = b.0.frames[0].cells.start;
+    let on = |i: u32| (i == s).then_some(false);
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            char_view: &on,
+            ..Default::default()
+        },
+    );
+    let pane = Pane::new();
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let glyph = node(&nodes, "frame[0:main]/s/[1]");
+    assert_eq!(
+        (glyph.text.as_deref(), glyph.font.as_ref().unwrap().weight),
+        (Some("b"), 400)
+    );
+    // "⇄ chars" flips it.
+    let chip = node(&nodes, "frame[0:main]/s/chip");
+    assert_eq!(
+        (chip.text.as_deref(), chip.color.as_deref()),
+        (Some("⇄ chars"), Some("#555555"))
+    );
+    assert_eq!(
+        pane.click(&b.0, &l, 0, centre(chip)),
+        Some(MemoryAction::Chip(s, Chip::CharView(false)))
+    );
+    let on = |i: u32| (i == s).then_some(true);
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            char_view: &on,
+            ..Default::default()
+        },
+    );
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let chip = node(&nodes, "frame[0:main]/s/chip");
+    assert_eq!(chip.text.as_deref(), Some("⇄ string"));
+    assert_eq!(chip.border.clone().unwrap().color, "#2452cc");
+    // Long: "show N chars", unless a char just changed.
+    let b = string(&"z".repeat(9));
+    let (nodes, _) = pane.frame(&b.0, &lay(&b.0), 0, vec![]);
+    assert_eq!(
+        node(&nodes, "frame[0:main]/s/more").text.as_deref(),
+        Some("show 9 chars")
+    );
+    let last =
+        b.0.cells
+            .cell(b.0.frames[0].cells.start)
+            .children
+            .unwrap()
+            .start
+            + 8;
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            changed: &|i| i == last,
+            ..Default::default()
+        },
+    );
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    node(&nodes, "frame[0:main]/s/[8]");
+}
+
+#[test]
+fn container_shapes_follow_the_site() {
+    // pair -> bento tiles with dimmed captions.
+    let mut b = B::new();
+    let top = b.0.cells.alloc(1);
+    let kids = b.0.cells.alloc(2);
+    b.set(top.start, "pr", "pr", "(3, 4)", None, Kind::Container);
+    b.container(top.start, "pair", kids);
+    b.set(kids.start, "pr/f", "first", "3", Some("int"), Kind::Scalar);
+    b.set(
+        kids.start + 1,
+        "pr/s",
+        "second",
+        "4",
+        Some("int"),
+        Kind::Scalar,
+    );
+    b.frame("main", top);
+    let l = lay(&b.0);
+    assert_eq!(
+        l.boxes.last().unwrap().children.unwrap().1,
+        ChildrenKind::Bento
+    );
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    let cap = node(&nodes, "frame[0:main]/pr/first/label");
+    assert_eq!(
+        (cap.font.as_ref().unwrap().size, cap.color.as_deref()),
+        (10., Some("#555555"))
+    );
+    // 2-D -> matrix (row index as a segment), 3-D -> slices, 4-D -> linear.
+    fn nested(dims: &[u32]) -> B {
+        let mut b = B::new();
+        let top = b.0.cells.alloc(1);
+        b.set(top.start, "m", "m", "vector", None, Kind::Container);
+        fn fill(b: &mut B, owner: u32, id: &str, dims: &[u32]) {
+            let kids = b.0.cells.alloc(dims[0]);
+            b.container(owner, "vector", kids);
+            for i in 0..dims[0] {
+                let cid = format!("{id}/{i}");
+                if dims.len() > 1 {
+                    b.set(
+                        kids.start + i,
+                        &cid,
+                        &format!("[{i}]"),
+                        "vector",
+                        None,
+                        Kind::Container,
+                    );
+                    fill(b, kids.start + i, &cid, &dims[1..]);
+                } else {
+                    b.set(
+                        kids.start + i,
+                        &cid,
+                        &format!("[{i}]"),
+                        "1",
+                        Some("int"),
+                        Kind::Scalar,
+                    );
+                }
+            }
+        }
+        fill(&mut b, top.start, "m", dims);
+        b.frame("main", top);
+        b
+    }
+    let kind = |dims: &[u32]| {
+        let b = nested(dims);
+        let l = lay(&b.0);
+        l.boxes
+            .iter()
+            .find(|x| x.cell == b.0.frames[0].cells.start)
+            .unwrap()
+            .children
+            .unwrap()
+            .1
+    };
+    assert_eq!(kind(&[2, 3]), ChildrenKind::Matrix);
+    assert_eq!(kind(&[2, 2, 2]), ChildrenKind::Slices);
+    assert_eq!(kind(&[2, 2, 2, 2]), ChildrenKind::Linear);
+    let b = nested(&[2, 3]);
+    let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
+    node(&nodes, "frame[0:main]/m/[1]/[2]");
+    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/m/[1]"));
+    // A map -> key/value rows with a bottom rule.
+    let mut b = B::new();
+    let top = b.0.cells.alloc(1);
+    let rows = b.0.cells.alloc(1);
+    let kv = b.0.cells.alloc(2);
+    b.set(
+        top.start,
+        "mp",
+        "mp",
+        "map<int,int> · 1",
+        None,
+        Kind::Container,
+    );
+    b.container(top.start, "map", rows);
+    b.set(rows.start, "mp/0", "[0]", "(1, 10)", None, Kind::Container);
+    b.container(rows.start, "pair", kv);
+    b.set(kv.start, "mp/0/k", "key", "1", Some("int"), Kind::Scalar);
+    b.set(
+        kv.start + 1,
+        "mp/0/v",
+        "value",
+        "10",
+        Some("int"),
+        Kind::Scalar,
+    );
+    b.frame("main", top);
+    let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
+    let row = node(&nodes, "frame[0:main]/mp/[0]").border.clone().unwrap();
+    assert_eq!(row.sides.unwrap()[2].style, BorderStyle::Dotted);
+    node(&nodes, "frame[0:main]/mp/[0]/@value");
+}
+
+#[test]
+fn priority_queue_has_a_badge_and_a_tree_chip() {
+    let mut b = vector(3);
+    let v = b.0.frames[0].cells.start;
+    let k = b.0.cells.str("priority_queue");
+    b.0.cells.cell_mut(v).container_kind = Some(k);
+    b.0.cells.cell_mut(v).heap_kind = Some(HeapKind::Max);
+    let l = lay(&b.0);
+    let pane = Pane::new();
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    assert_eq!(
+        node(&nodes, "frame[0:main]/v/badge").text.as_deref(),
+        Some("max-heap")
+    );
+    let chip = node(&nodes, "frame[0:main]/v/chip");
+    assert_eq!(chip.text.as_deref(), Some("⇄ tree"));
+    assert_eq!(
+        pane.click(&b.0, &l, 0, centre(chip)),
+        Some(MemoryAction::Chip(v, Chip::Tree))
+    );
+}
+
+#[test]
+fn divider_drags_the_stack_heap_split() {
+    let b = vector(2);
+    let l = lay(&b.0);
+    let pane = Pane::new();
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let start = centre(node(&nodes, "divider.memory"));
+    let to = pos2(start.x - 150., start.y);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    pane.frame(&b.0, &l, 0, vec![Event::PointerMoved(start)]);
+    pane.frame(&b.0, &l, 0, vec![button(start, true)]);
+    let mut last = None;
+    for i in 1..=10 {
+        let p = pos2(start.x - 15. * i as f32, start.y);
+        if let (_, Some(a)) = pane.frame(&b.0, &l, 0, vec![Event::PointerMoved(p)]) {
+            last = Some(a);
+        }
+    }
+    pane.frame(&b.0, &l, 0, vec![button(to, false)]);
+    let Some(MemoryAction::Split(Some(f))) = last else {
+        panic!("{last:?}")
+    };
+    assert!((f - to.x / 714.).abs() < 0.01, "{f}");
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            split: f,
+            ..Default::default()
+        },
+    );
+    assert!((l.divider.left - to.x).abs() < 1.);
+}

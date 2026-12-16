@@ -201,5 +201,341 @@
     "kind": "Extra",
     "reason": "At the fault the old trace stops on line 4 twice (step_line, then exception; gate class S9) and the engine once, so on the site line 4 is both just executed and next, here line 3 just ran: the green just-executed arrow is on line 3 (on the site the red arrow and the cross cover line 4 alone).",
     "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "frame[0:main]/big/[*]",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "frame[0:main]/big/[*]/label",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "frame[0:main]/big/[*]/type",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Text",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "frame[0:main]/big/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "frame[0:main]/big/chip",
+    "kind": "Extra",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "frame[0:main]/big/[*]",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "frame[0:main]/big/[*]/label",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "frame[0:main]/big/[*]/type",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Text",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "frame[0:main]/big/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "frame[0:main]/big/chip",
+    "kind": "Extra",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "frame[0:main]/big/[*]",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "frame[0:main]/big/[*]/label",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "frame[0:main]/big/[*]/type",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Text",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "frame[0:main]/big/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "frame[0:main]/big/chip",
+    "kind": "Extra",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "frame[0:main]/big/[*]",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "frame[0:main]/big/[*]/label",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "frame[0:main]/big/[*]/type",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Text",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "frame[0:main]/big/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "frame[0:main]/big/chip",
+    "kind": "Extra",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "frame[0:main]/big/[*]",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "frame[0:main]/big/[*]/label",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "frame[0:main]/big/[*]/type",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Text",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "frame[0:main]/big/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "frame[0:main]/big/chip",
+    "kind": "Extra",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "frame[0:main]/big/[*]",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "frame[0:main]/big/[*]/label",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "frame[0:main]/big/[*]/type",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "frame[0:main]/big/[*]/value",
+    "kind": "Text",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "frame[0:main]/big/value",
+    "kind": "Geometry",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "frame[0:main]/big/chip",
+    "kind": "Extra",
+    "reason": "The old tracer misreads vector<bool>'s packed bits (gate class V7, pinned per fixture in crates/cli/tests/data/gate-counts.txt: stl__vector-bool mem[V7=4]): at line 10, where every case of this fixture is captured, it shows big(70, true)'s first seven bits big[0]..big[6] as false, the engine all true. Five-letter 'false' tiles are wider than 'true' ones, so big's tiles and their parts sit differently; and because big's one write (big[65] = false) changes nothing in the old trace, the site never tracks big as a table and draws no dp chip, which also leaves big's summary right-aligned there.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-iterator-8",
+    "id": "conn[frame[0:main]/it]",
+    "kind": "Extra",
+    "reason": "Desktop-only, kept for clarity: in this case the pointer is unresolved (it dangles), and the site draws no arrow for an unresolved pointer (only its red value and dashed port), while the desktop adds a 35px dashed red stub from the port so a dangling pointer reads as pointing nowhere.",
+    "test": "crates/app/tests/memory_pane.rs › unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label"
+  },
+  {
+    "case": "stl-iterator-8",
+    "id": "conn[frame[0:main]/p]",
+    "kind": "Extra",
+    "reason": "Desktop-only, kept for clarity: in this case the pointer is unresolved (it dangles), and the site draws no arrow for an unresolved pointer (only its red value and dashed port), while the desktop adds a 35px dashed red stub from the port so a dangling pointer reads as pointing nowhere.",
+    "test": "crates/app/tests/memory_pane.rs › unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label"
+  },
+  {
+    "case": "stl-iterator-8@1280",
+    "id": "conn[frame[0:main]/it]",
+    "kind": "Extra",
+    "reason": "Desktop-only, kept for clarity: in this case the pointer is unresolved (it dangles), and the site draws no arrow for an unresolved pointer (only its red value and dashed port), while the desktop adds a 35px dashed red stub from the port so a dangling pointer reads as pointing nowhere.",
+    "test": "crates/app/tests/memory_pane.rs › unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label"
+  },
+  {
+    "case": "stl-iterator-8@1280",
+    "id": "conn[frame[0:main]/p]",
+    "kind": "Extra",
+    "reason": "Desktop-only, kept for clarity: in this case the pointer is unresolved (it dangles), and the site draws no arrow for an unresolved pointer (only its red value and dashed port), while the desktop adds a 35px dashed red stub from the port so a dangling pointer reads as pointing nowhere.",
+    "test": "crates/app/tests/memory_pane.rs › unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label"
+  },
+  {
+    "case": "ub-invalid-read-5",
+    "id": "conn[frame[0:main]/p]",
+    "kind": "Extra",
+    "reason": "Desktop-only, kept for clarity: in this case the pointer is unresolved (it dangles), and the site draws no arrow for an unresolved pointer (only its red value and dashed port), while the desktop adds a 35px dashed red stub from the port so a dangling pointer reads as pointing nowhere.",
+    "test": "crates/app/tests/memory_pane.rs › unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label"
+  },
+  {
+    "case": "ub-invalid-read-5@1280",
+    "id": "conn[frame[0:main]/p]",
+    "kind": "Extra",
+    "reason": "Desktop-only, kept for clarity: in this case the pointer is unresolved (it dangles), and the site draws no arrow for an unresolved pointer (only its red value and dashed port), while the desktop adds a 35px dashed red stub from the port so a dangling pointer reads as pointing nowhere.",
+    "test": "crates/app/tests/memory_pane.rs › unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label"
   }
 ]

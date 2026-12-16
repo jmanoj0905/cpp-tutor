@@ -515,6 +515,21 @@ fn single_bottom_border_equal_has_no_diff() {
 }
 
 #[test]
+fn colour_of_an_undrawn_side_is_ignored() {
+    // The site records a `none` side in the element's colour (blue on
+    // `.frame-name`), the desktop in its own; neither is painted.
+    let a = scene(vec![bottom_only("a", "#111111")]);
+    let mut b = scene(vec![bottom_only("a", "#111111")]);
+    let n = &mut b.nodes[0];
+    let border = n.border.as_mut().unwrap();
+    border.color = "#2452cc".into();
+    for side in [0, 1, 3] {
+        border.sides.as_mut().unwrap()[side].color = "#2452cc".into();
+    }
+    assert!(diff_scenes(&a, &b).is_empty());
+}
+
+#[test]
 fn bottom_edge_colour_differs_is_one_paint_diff_naming_the_edge() {
     let a = scene(vec![bottom_only("a", "#2452cc")]);
     let b = scene(vec![bottom_only("a", "#ff0000")]);
