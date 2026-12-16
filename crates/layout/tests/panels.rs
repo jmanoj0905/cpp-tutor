@@ -68,3 +68,30 @@ fn ub_panel_wraps_narrower_at_1280() {
     );
     assert!((l.height - 217.33).abs() < 0.5, "{}", l.height);
 }
+
+/// `.dp-header` at 304 px: the coin-change table's mode and chips shrink by
+/// their inner (content-box) bases, as Chrome does, and wrap.
+#[test]
+fn dp_header_shrinks_by_inner_basis() {
+    use layout::{advance, flex_shrink, wrap_words};
+    let chip = |t: &str| (advance(t) * 11. + 14., advance(t) * 11.);
+    let (heat, heat_in) = chip("heat: writes");
+    let (show, show_in) = chip("show: value");
+    let (raw, raw_in) = chip("raw");
+    let items = [
+        (14.4, 14.4, 14.4),
+        (64.8, 64.8, 50.4),
+        (heat, heat_in, 53.6),
+        (show, show_in, 47.),
+        (raw, raw_in, raw),
+    ];
+    let w = flex_shrink(&items, 304. - 44.);
+    for (got, want) in w.iter().zip([14.41, 54.98, 81.2, 75.59, 33.81]) {
+        assert!((got - want).abs() < 0.05, "{w:?}");
+    }
+    assert_eq!(wrap_words("bottom-up", w[1], 12.), ["bottom-", "up"]);
+    assert_eq!(
+        wrap_words("heat: writes", w[2] - 14., 11.),
+        ["heat:", "writes"]
+    );
+}

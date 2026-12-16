@@ -712,5 +712,54 @@
     "kind": "Text",
     "reason": "Step numbers count the engine's own trace, which differs from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S9 merges the fault's two stops, S2/S3/S3b/S4b/S7 reshape recursive runs), so the same moment has a different index (\"step 3\" for the site's \"step 4\"). The wording and the 0-based count match the site.",
     "test": "crates/app/tests/state.rs › traced::shapes_render_in_heap_pane; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "dp-coin-change-stdout",
+    "id": "frame[0:main]/dp/[*]",
+    "kind": "Paint",
+    "reason": "A DP cell's heat is its last write step over the table's latest write step (max(0.25, w/maxWriteStep), mixed into --panel at 55%), and the engine's steps differ from the old tracer's by the step classes the gate pins (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S2/S3 reshape recursive runs), so the same writes give slightly different ratios and the yellow mix lands a few 8-bit levels away. The formula is the site's, for the desktop's own steps.",
+    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "dp-coin-change-stdout@1280",
+    "id": "frame[0:main]/dp/[*]",
+    "kind": "Paint",
+    "reason": "A DP cell's heat is its last write step over the table's latest write step (max(0.25, w/maxWriteStep), mixed into --panel at 55%), and the engine's steps differ from the old tracer's by the step classes the gate pins (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S2/S3 reshape recursive runs), so the same writes give slightly different ratios and the yellow mix lands a few 8-bit levels away. The formula is the site's, for the desktop's own steps.",
+    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "dp-coin-change-cone",
+    "id": "frame[0:main]/dp/[*]",
+    "kind": "Paint",
+    "reason": "A DP cell's heat is its last write step over the table's latest write step (max(0.25, w/maxWriteStep), mixed into --panel at 55%), and the engine's steps differ from the old tracer's by the step classes the gate pins (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S2/S3 reshape recursive runs), so the same writes give slightly different ratios and the yellow mix lands a few 8-bit levels away. The formula is the site's, for the desktop's own steps.",
+    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "dp-coin-change-cone@1280",
+    "id": "frame[0:main]/dp/[*]",
+    "kind": "Paint",
+    "reason": "A DP cell's heat is its last write step over the table's latest write step (max(0.25, w/maxWriteStep), mixed into --panel at 55%), and the engine's steps differ from the old tracer's by the step classes the gate pins (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S2/S3 reshape recursive runs), so the same writes give slightly different ratios and the yellow mix lands a few 8-bit levels away. The formula is the site's, for the desktop's own steps.",
+    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "graph-shortestPathDAG",
+    "id": "frame[0:main]/dist/[*]",
+    "kind": "Paint",
+    "reason": "A DP cell's heat is its last write step over the table's latest write step (max(0.25, w/maxWriteStep), mixed into --panel at 55%), and the engine's steps differ from the old tracer's by the step classes the gate pins (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S2/S3 reshape recursive runs), so the same writes give slightly different ratios and the yellow mix lands a few 8-bit levels away. The formula is the site's, for the desktop's own steps.",
+    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "dp-coin-change-cone",
+    "id": "frame[0:main]/dp/detail",
+    "kind": "Text",
+    "reason": "The detail's step numbers count the engine's own trace (\"written at step 30\" for the site's 31, the read steps one lower: gate class S5, crates/cli/tests/data/gate-counts.txt), and the engine's provenance prints the substituted statement as \"dp[0]+ 1\" where the old one printed \"dp[0] + 1\" (engine output is out of scope here). The spans, their order and wording are the site's.",
+    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "dp-coin-change-cone@1280",
+    "id": "frame[0:main]/dp/detail",
+    "kind": "Text",
+    "reason": "The detail's step numbers count the engine's own trace (\"written at step 30\" for the site's 31, the read steps one lower: gate class S5, crates/cli/tests/data/gate-counts.txt), and the engine's provenance prints the substituted statement as \"dp[0]+ 1\" where the old one printed \"dp[0] + 1\" (engine output is out of scope here). The spans, their order and wording are the site's.",
+    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
   }
 ]

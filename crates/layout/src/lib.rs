@@ -14,11 +14,12 @@ pub use connectors::{
     UNRESOLVED_STUB,
 };
 pub use memory::{
-    advance, layout_memory, normal_line, value_text, wrap_lines, Border, BoxLayout, ChildrenKind,
-    Chip, ChipLayout, DpChip, FrameLayout, InternalsLayout, MemoryLayout, MemoryOptions,
-    MoreLayout, SectionLayout, ShapeDetailLayout, ShapeDetailSpec, ShapeLayout, ShapeSpec,
-    BADGE_PX, CAPTION_PX, CHIP_PX, COLLAPSE_AT, CONNECTOR_W, DATA_PX, SHAPE_HEAD_H,
-    SHAPE_SCROLL_MAX, TITLE_PX, TITLE_SPACING, TYPE_PX,
+    advance, flex_shrink, layout_memory, normal_line, value_text, wrap_lines, wrap_words, Border,
+    BoxLayout, ChildrenKind, Chip, ChipLayout, DpChip, DpDetailLayout, DpLayout, DpSpec,
+    FrameLayout, InternalsLayout, MemoryLayout, MemoryOptions, MoreLayout, SectionLayout,
+    ShapeDetailLayout, ShapeDetailSpec, ShapeLayout, ShapeSpec, BADGE_PX, CAPTION_PX, CHIP_PX,
+    COLLAPSE_AT, CONNECTOR_W, DATA_PX, SHAPE_HEAD_H, SHAPE_SCROLL_MAX, TITLE_PX, TITLE_SPACING,
+    TYPE_PX,
 };
 pub use metrics::{box_width, Metrics};
 pub mod dp;

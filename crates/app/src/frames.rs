@@ -66,6 +66,8 @@ pub struct Frame {
     /// The confirmed shapes drawn at the top of the heap pane, in the order
     /// of `geometry.shapes`.
     pub shapes: Vec<ShapeModel>,
+    /// The promoted tables drawn as DP panels.
+    pub dp: Vec<crate::views::dp_panel::DpPaint>,
     elapsed: Duration,
     spare: CellArena,
 }
@@ -85,6 +87,8 @@ pub struct ViewState {
     pub shapes_off: HashSet<String>,
     /// The selected shape node's cell id (`ShapePanel`'s `selected`).
     pub shape_selected: Option<String>,
+    /// Each promoted table's chips and detail.
+    pub dp_ui: crate::views::dp_panel::DpUi,
 }
 
 fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) -> Frame {
@@ -199,6 +203,31 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     } else {
         String::new()
     };
+    // Tables whose chip offers `raw` are drawn as DP panels.
+    let promoted: Vec<&String> = view
+        .dp
+        .iter()
+        .filter(|(_, c)| **c == DpChip::Demote)
+        .map(|(id, _)| id)
+        .collect();
+    let mut dp_specs: HashMap<u32, layout::DpSpec> = HashMap::new();
+    let mut dp_paint = Vec::new();
+    if !promoted.is_empty() {
+        let index: HashMap<&str, u32> = (0..model.cells.len() as u32).map(|i| (id(i), i)).collect();
+        for tid in promoted {
+            let (Some(&cell), Some(c)) = (index.get(tid.as_str()), session.dp().promote(tid))
+            else {
+                continue;
+            };
+            let (spec, paint) =
+                crate::views::dp_panel::prepare(session, &c, cell, key.step, &view.dp_ui, &|_| {
+                    false
+                });
+            dp_specs.insert(cell, spec);
+            dp_paint.push(paint);
+        }
+    }
+    let dp_table = |i: u32| dp_specs.get(&i).cloned();
     let geometry = layout_memory(
         &model,
         key.font,
@@ -213,6 +242,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             shapes: &specs,
             consumed: &consumed,
             shapes_off: &off,
+            dp_table: &dp_table,
         },
     );
     drop(specs);
@@ -224,6 +254,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
         changes,
         geometry,
         shapes,
+        dp: dp_paint,
         elapsed: t.elapsed(),
         spare,
     }
@@ -313,6 +344,15 @@ impl Frames {
         self.view.shape_selected = node;
         self.revision += 1;
         true
+    }
+    /// Applies a click in a DP panel to the view (not `Raw`: that is the
+    /// chip store's). Returns whether anything changed.
+    pub fn dp_ui(&mut self, f: impl FnOnce(&mut crate::views::dp_panel::DpUi)) {
+        let before = self.view.dp_ui.clone();
+        f(&mut self.view.dp_ui);
+        if self.view.dp_ui != before {
+            self.revision += 1
+        }
     }
     pub fn view_state(&self) -> &ViewState {
         &self.view

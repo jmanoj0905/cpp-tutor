@@ -914,7 +914,9 @@ mod traced {
         let mut app = App::open("recursion/fib");
         app.s.act(Action::ToggleTree);
         assert_eq!(app.s.panels.view, View::CallTree);
+        let before = app.s.player.index;
         let nodes = app.click("tree.node[3]");
+        assert_eq!(app.s.player.index, before, "a click never moves the step");
         let tree = app.session();
         let n = tree
             .call_tree()
@@ -985,6 +987,10 @@ mod traced {
         }
         let mut app = App::open("graph/shortestPathDAG");
         assert!(app.s.panels.found.graph);
+        assert!(
+            find(&app.settle(), "ub").is_none(),
+            "no UB panel on a clean program"
+        );
         let s = app.session();
         let at = s.find_point(94, engine::steps::Event::StepLine, 2).unwrap();
         app.s.player.goto(at);
@@ -1059,5 +1065,79 @@ mod traced {
         let nodes = app.click("heap.shapes-off");
         assert!(find(&nodes, "shapes[TreeNode]").is_some());
         assert!(find(&nodes, "heap.shapes-off").is_none());
+    }
+
+    /// `MemoryCell` → `DpTablePanel`: a promoted table draws in place of its
+    /// cell, its cells 36px squares shaded `color-mix(yellow heat·55%,
+    /// panel)` by the desktop's own write steps, unwritten ones at 0.3; a
+    /// cell click opens the detail (Esc closes it, the trace runs on), and
+    /// `raw` returns the plain cell with a `dp` chip.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn dp_promoted_cell_renders_inline_in_memory() {
+        use cpp_tutor_app::views::dp_panel::heat_fill;
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("dp/coin-change");
+        let s = app.session();
+        let at = s
+            .find_point(11, engine::steps::Event::StepLine, 16)
+            .unwrap();
+        app.s.player.goto(at);
+        let nodes = app.settle();
+        let panel = node(&nodes, "frame[0:main]/dp");
+        assert_eq!(
+            node(&nodes, "frame[0:main]/dp/mode").text.as_deref(),
+            Some("bottom-up")
+        );
+        assert_eq!(
+            node(&nodes, "frame[0:main]/dp/chip.heat").text.as_deref(),
+            Some("heat: writes")
+        );
+        assert!(
+            find(&nodes, "frame[0:main]/dp/chip").is_none(),
+            "no head chip: the panel has raw"
+        );
+        let c = s.dp().promote(&s.dp().dp_candidates()[0].cell_id).unwrap();
+        let view = s.dp().dp_view(&s, &c, at);
+        for (k, v) in view.cells.iter().enumerate() {
+            let n = node(&nodes, &format!("frame[0:main]/dp/[{k}]"));
+            assert_eq!((n.rect[2], n.rect[3]), (36., 36.));
+            assert!(n.rect[1] > panel.rect[1]);
+            let (shade, opacity) = match v.write_step {
+                Some(w) => ((w as f32 / view.max_write_step as f32).max(0.25), 1.),
+                None => (0., 0.3),
+            };
+            assert_eq!(n.opacity, opacity, "[{k}]");
+            assert_eq!(
+                n.fill,
+                Some(cpp_tutor_app::scene::css(heat_fill(shade))),
+                "[{k}]"
+            );
+        }
+        let nodes = app.click("frame[0:main]/dp/[3]");
+        let w = view.cells[3].write_step.unwrap();
+        let text = node(&nodes, "frame[0:main]/dp/detail")
+            .text
+            .clone()
+            .unwrap();
+        assert!(
+            text.starts_with(&format!("dp[3] = 1 written at step {w} ")),
+            "{text}"
+        );
+        assert!(
+            find(&nodes, "frame[0:main]/dp/[0].inset").is_some(),
+            "the cone's operand"
+        );
+        let nodes = app.key(Key::Escape);
+        assert!(find(&nodes, "frame[0:main]/dp/detail").is_none());
+        assert!(app.s.trace());
+        let nodes = app.click("frame[0:main]/dp/chip.raw");
+        assert!(find(&nodes, "frame[0:main]/dp/mode").is_none());
+        assert_eq!(
+            node(&nodes, "frame[0:main]/dp/chip").text.as_deref(),
+            Some("⇄ dp")
+        );
     }
 }

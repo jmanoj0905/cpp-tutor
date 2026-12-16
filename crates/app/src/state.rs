@@ -142,7 +142,6 @@ pub struct Panels {
     pub heap: Option<String>,
     /// The step the shape selection was made on.
     pub shape_step: Option<usize>,
-    pub dp: crate::views::dp_panel::State,
     pub graph: crate::views::graph_panel::State,
     pub work: Option<Background<Found>>,
     pub ready: bool,

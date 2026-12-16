@@ -25,6 +25,8 @@ pub enum MemoryAction {
     Split(Option<f32>),
     /// A click in a shape panel.
     Shape(super::shape_panel::ShapeAction),
+    /// A click in a DP panel.
+    Dp(super::dp_panel::DpAction),
 }
 
 /// What the heap pane's shape panels draw beyond the layout.
@@ -38,6 +40,8 @@ pub struct ShapeView<'a> {
     pub steps: String,
     /// The restore row's text.
     pub off: String,
+    /// The promoted tables' paint.
+    pub dp: &'a [super::dp_panel::DpPaint],
 }
 
 /// The arrow the learner clicked (`MemoryView` `selected`), by cell id; a
@@ -318,6 +322,17 @@ pub fn paint_with(
                 }
             }
 
+            for l in &layout.dp {
+                let Some(d) = sv.dp.iter().find(|d| d.cell == l.cell) else {
+                    continue;
+                };
+                let name = mem.cells.get(mem.cells.cell(l.cell).name).to_owned();
+                if let Some(a) =
+                    super::dp_panel::paint(ui, &painter, &at, l, d, &name, path(l.cell), rec)
+                {
+                    action = Some(MemoryAction::Dp(a));
+                }
+            }
             if let Some(row) = layout.shapes_off {
                 let rr = at(row);
                 let font = FontSpec::mono(TITLE_PX * k);

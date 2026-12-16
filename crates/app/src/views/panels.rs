@@ -2,7 +2,7 @@
 //! stdout, its divider, the UB panel on a faulting step, the `Memory |
 //! Call Tree | Graph` strip, then the chosen panel. Shapes, DP tables and
 //! the priority-queue tree are drawn inside Memory.
-use super::{memory_pane, shape_panel::ShapeAction, stdout_pane, ub_pane};
+use super::{dp_panel::DpAction, memory_pane, shape_panel::ShapeAction, stdout_pane, ub_pane};
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     state::{AppState, TreeMode, View},
@@ -360,6 +360,7 @@ fn memory(
             selected: selected.as_deref(),
             steps,
             off: off_text,
+            dp: &frame.dp,
         },
     );
     if let Some(id) = panels.heap.as_ref() {
@@ -401,6 +402,32 @@ fn memory(
                 s.frames.select_shape(None);
             }
             MemoryAction::Shape(ShapeAction::Restore) => s.frames.restore_shapes(),
+            MemoryAction::Dp(a) => match a {
+                DpAction::Heat(id) => s.frames.dp_ui(|u| {
+                    if !u.reads.remove(&id) {
+                        u.reads.insert(id);
+                    }
+                }),
+                DpAction::Show(id) => s.frames.dp_ui(|u| {
+                    if !u.order.remove(&id) {
+                        u.order.insert(id);
+                    }
+                }),
+                DpAction::Select(id, c) => s.frames.dp_ui(|u| {
+                    u.detail.insert(id, c);
+                }),
+                DpAction::Close(id) => s.frames.dp_ui(|u| {
+                    u.detail.remove(&id);
+                }),
+                DpAction::Raw(id) => {
+                    s.frames.dp_ui(|u| {
+                        u.detail.remove(&id);
+                    });
+                    if let Err(e) = s.chips.toggle(session, &id, s.automated) {
+                        s.error = Some(format!("Saving table preference failed · {e}"))
+                    }
+                }
+            },
         }
         ctx.request_repaint()
     }

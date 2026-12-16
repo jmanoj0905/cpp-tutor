@@ -141,6 +141,130 @@ pub struct MemoryOptions<'a> {
     pub consumed: &'a dyn Fn(u32) -> bool,
     /// "▸ shape view off for T, U — restore" (empty: no row).
     pub shapes_off: &'a str,
+    /// A promoted DP table drawn in place of the cell (`DpTablePanel`).
+    pub dp_table: &'a dyn Fn(u32) -> Option<DpSpec>,
+}
+
+/// What a `.dp-panel` shows, for its layout.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DpSpec {
+    pub name: String,
+    pub mode: String,
+    pub heat: String,
+    pub show: String,
+    pub rows: usize,
+    pub cols: usize,
+    /// A 2D table that is not keyed: row and column headers.
+    pub headers: bool,
+    /// A 1D table's `.dp-indices` labels.
+    pub indices: Vec<String>,
+    /// `.dp-detail`'s spans (text, bold), before its ×.
+    pub detail: Option<Vec<(String, bool)>>,
+}
+
+/// A `.dp-panel`'s boxes, in memory-view coordinates.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DpLayout {
+    pub cell: u32,
+    pub rect: Rect,
+    pub name: Rect,
+    pub mode: Rect,
+    pub mode_lines: Vec<String>,
+    pub heat: Rect,
+    pub heat_lines: Vec<String>,
+    pub show: Rect,
+    pub show_lines: Vec<String>,
+    pub raw: Rect,
+    /// Cell (0, 0)'s top-left.
+    pub grid: Point,
+    pub pitch: f32,
+    pub col_heads: Vec<Rect>,
+    pub row_heads: Vec<Rect>,
+    pub indices: Vec<Rect>,
+    pub detail: Option<DpDetailLayout>,
+}
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DpDetailLayout {
+    pub rect: Rect,
+    /// Each span's lines, laid out (rect, text).
+    pub spans: Vec<Vec<(Rect, String)>>,
+    pub close: Rect,
+}
+
+/// Soft wrap after spaces and hyphens: the lines of `t` at most `w` wide
+/// (a word longer than `w` stays whole).
+pub fn wrap_words(t: &str, w: f32, px: f32) -> Vec<String> {
+    let mut pieces: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in t.chars() {
+        cur.push(ch);
+        if ch == ' ' || ch == '-' {
+            pieces.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        pieces.push(cur);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for p in pieces {
+        let trial = format!("{line}{p}");
+        if !line.is_empty() && advance(trial.trim_end()) * px > w + 0.01 {
+            lines.push(line.trim_end().to_owned());
+            line = p;
+        } else {
+            line = trial;
+        }
+    }
+    lines.push(line.trim_end().to_owned());
+    lines
+}
+
+/// The longest unbreakable piece of `t` (`min-content`).
+fn min_content(t: &str, px: f32) -> f32 {
+    wrap_words(t, 0., px)
+        .iter()
+        .map(|l| advance(l) * px)
+        .fold(0., f32::max)
+}
+
+/// A flex row's widths under `flex-shrink: 1`: each item is (outer basis,
+/// inner basis, outer min). Shrinking is weighted by inner basis, items
+/// freeze at their minimum (CSS Flexbox §9.7).
+pub fn flex_shrink(items: &[(f32, f32, f32)], avail: f32) -> Vec<f32> {
+    let mut size: Vec<f32> = items.iter().map(|i| i.0).collect();
+    let mut frozen = vec![false; items.len()];
+    loop {
+        if avail - size.iter().sum::<f32>() >= -0.001 {
+            return size;
+        }
+        let open: Vec<usize> = (0..items.len()).filter(|&i| !frozen[i]).collect();
+        let weight: f32 = open.iter().map(|&i| items[i].1).sum();
+        if open.is_empty() || weight <= 0. {
+            return size;
+        }
+        // Distribute from the bases of the unfrozen items.
+        let frozen_sum: f32 = (0..items.len())
+            .filter(|&i| frozen[i])
+            .map(|i| size[i])
+            .sum();
+        let open_basis: f32 = open.iter().map(|&i| items[i].0).sum();
+        let deficit = frozen_sum + open_basis - avail;
+        let mut violated = false;
+        for &i in &open {
+            let target = items[i].0 - deficit * items[i].1 / weight;
+            if target < items[i].2 {
+                size[i] = items[i].2;
+                frozen[i] = true;
+                violated = true;
+            } else {
+                size[i] = target;
+            }
+        }
+        if !violated {
+            return size;
+        }
+    }
 }
 
 /// One `.shape-panel`: its head's text, its canvas (`layoutShape`'s size)
@@ -194,6 +318,7 @@ impl Default for MemoryOptions<'_> {
             shapes: &[],
             consumed: &|_| false,
             shapes_off: "",
+            dp_table: &|_| None,
         }
     }
 }
@@ -336,6 +461,7 @@ pub struct MemoryLayout {
     pub unresolved: Vec<(u32, Rect)>,
     pub content_size: (f32, f32),
     pub shapes: Vec<ShapeLayout>,
+    pub dp: Vec<DpLayout>,
     /// The "shape view off — restore" row (`.internals-toggle`, 11 px).
     pub shapes_off: Option<Rect>,
     /// Top-level heap cells left out because a shape drew them.
@@ -972,6 +1098,11 @@ impl Engine<'_, '_> {
         let m = self.m;
         let c = *m.cells.cell(i);
         self.out.id_to_cell.insert(c.id, i);
+        if ctx.direct == Direct::StackTop {
+            if let Some(spec) = (self.opts.dp_table)(i) {
+                return self.dp_panel(i, &spec, x, y, w);
+            }
+        }
         if let Some(f) = ctx.frame {
             self.out.frame_of.insert(i, f);
         }
@@ -1594,6 +1725,167 @@ impl Engine<'_, '_> {
             nodes,
             detail,
         }
+    }
+}
+
+impl Engine<'_, '_> {
+    /// `DpTablePanel` (`margin: 4px 0`) at (`x`, `y`), `w` wide; returns the
+    /// height with its margins. Its 12 px text does not scale.
+    fn dp_panel(&mut self, i: u32, spec: &DpSpec, x: f32, y: f32, w: f32) -> f32 {
+        let r = |l: f32, t: f32, w: f32, h: f32| Rect {
+            left: l,
+            top: t,
+            right: l + w,
+            bottom: t + h,
+        };
+        let top = y + 4.;
+        let (cx, cy, cw) = (x + 1. + 6., top + 1. + 6., w - 2. - 12.);
+        // `.dp-header`: flex, gap 8, baseline; chips have a 6 px margin and
+        // `raw` an auto one.
+        let chip_w = |t: &str| advance(t) * 11. + 14.;
+        let name_w = advance(&spec.name) * 12.;
+        let items = [
+            (name_w, name_w, name_w),
+            (
+                advance(&spec.mode) * 12.,
+                advance(&spec.mode) * 12.,
+                min_content(&spec.mode, 12.),
+            ),
+            (
+                chip_w(&spec.heat),
+                advance(&spec.heat) * 11.,
+                min_content(&spec.heat, 11.) + 14.,
+            ),
+            (
+                chip_w(&spec.show),
+                advance(&spec.show) * 11.,
+                min_content(&spec.show, 11.) + 14.,
+            ),
+            (chip_w("raw"), chip_w("raw") - 14., chip_w("raw")),
+        ];
+        let fixed = 4. * 8. + 2. * 6.;
+        let wd = flex_shrink(&items, cw - fixed);
+        let free = (cw - fixed - wd.iter().sum::<f32>()).max(0.);
+        let mode_lines = wrap_words(&spec.mode, wd[1] + 0.01, 12.);
+        let heat_lines = wrap_words(&spec.heat, wd[2] - 14. + 0.01, 11.);
+        let show_lines = wrap_words(&spec.show, wd[3] - 14. + 0.01, 11.);
+        let chip_h = |n: usize| n as f32 * 15.39 + 2.;
+        let mut at = cx;
+        let name = r(at, cy, wd[0], 18.);
+        at += wd[0] + 8.;
+        let mode = r(at, cy, wd[1], 18. * mode_lines.len() as f32);
+        at += wd[1] + 8. + 6.;
+        let heat = r(at, cy + 1., wd[2], chip_h(heat_lines.len()));
+        at += wd[2] + 8. + 6.;
+        let show = r(at, cy + 1., wd[3], chip_h(show_lines.len()));
+        at += wd[3] + 8. + free;
+        let raw = r(at, cy + 1., wd[4], chip_h(1));
+        let head_h = [
+            name.bottom,
+            mode.bottom,
+            heat.bottom,
+            show.bottom,
+            raw.bottom,
+        ]
+        .into_iter()
+        .fold(0., f32::max)
+            - cy;
+        let pitch = crate::dp::grid_pitch(spec.cols, spec.rows, f32::INFINITY);
+        let mut gy = cy + head_h + 4.;
+        let mut gx = cx;
+        let (mut col_heads, mut row_heads) = (Vec::new(), Vec::new());
+        if spec.headers {
+            col_heads = (0..spec.cols)
+                .map(|c| r(cx + pitch * (c as f32 + 1.), gy, pitch, 18.))
+                .collect();
+            gy += 18.;
+            gx += pitch;
+            row_heads = (0..spec.rows)
+                .map(|rw| r(cx, gy + pitch * rw as f32, pitch, pitch))
+                .collect();
+        }
+        let grid_bottom = gy + pitch * spec.rows as f32;
+        self.right = self.right.max(gx + pitch * spec.cols as f32);
+        // `.dp-indices`: flex spans `pitch` wide, shrunk to fit.
+        let n = spec.indices.len();
+        let iw = if n == 0 { 0. } else { pitch.min(cw / n as f32) };
+        let indices: Vec<Rect> = (0..n)
+            .map(|k| r(cx + iw * k as f32, grid_bottom, iw, 18.))
+            .collect();
+        let mut bottom = grid_bottom + if n > 0 { 18. } else { 0. };
+        let detail = spec.detail.as_ref().map(|spans| {
+            // `.dp-detail`: flex-wrap, gap 10, padding 4, a dotted border;
+            // a span wider than the line wraps inside it; the × ends it.
+            let dtop = bottom + 4.;
+            let (lx, ly, lw) = (cx + 1. + 4., dtop + 1. + 4., cw - 2. - 8.);
+            let mut out = Vec::new();
+            let (mut x, mut y, mut line_h) = (lx, ly, 0f32);
+            let mut place = |wid: f32, h: f32| {
+                if x > lx && x + wid > lx + lw + 0.01 {
+                    y += line_h + 10.;
+                    x = lx;
+                    line_h = 0.;
+                }
+                let at = (x, y);
+                x += wid + 10.;
+                line_h = line_h.max(h);
+                at
+            };
+            for (t, _) in spans {
+                let natural = advance(t) * 12.;
+                let wid = natural.min(lw);
+                let lines = wrap_words(t, wid + 0.01, 12.);
+                let (sx, sy) = place(wid, 18. * lines.len() as f32);
+                out.push(
+                    lines
+                        .into_iter()
+                        .enumerate()
+                        .map(|(k, l)| (r(sx, sy + 18. * k as f32, advance(&l) * 12., 18.), l))
+                        .collect(),
+                );
+            }
+            let (_, cyy) = place(21.2, 18.8);
+            // `margin-left: auto` puts the × at the line's end.
+            let close = r(lx + lw - 21.2, cyy, 21.2, 18.8);
+            let rect = Rect {
+                left: cx,
+                top: dtop,
+                right: cx + cw,
+                bottom: y + line_h + 4. + 1.,
+            };
+            bottom = rect.bottom;
+            DpDetailLayout {
+                rect,
+                spans: out,
+                close,
+            }
+        });
+        let rect = Rect {
+            left: x,
+            top,
+            right: x + w,
+            bottom: bottom + 6. + 1.,
+        };
+        self.out.targets.insert(i, rect);
+        self.out.dp.push(DpLayout {
+            cell: i,
+            rect,
+            name,
+            mode,
+            mode_lines,
+            heat,
+            heat_lines,
+            show,
+            show_lines,
+            raw,
+            grid: Point { x: gx, y: gy },
+            pitch,
+            col_heads,
+            row_heads,
+            indices,
+            detail,
+        });
+        rect.bottom - y + 4.
     }
 }
 

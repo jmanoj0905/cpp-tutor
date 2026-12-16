@@ -1,12 +1,26 @@
+//! The site's `DpTablePanel`, drawn in place of a promoted table's cell in
+//! the memory view, plus the per-program store of each table's dp/raw chip.
+use super::node_detail::close_button;
 use crate::{
+    scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     settings::Settings,
-    theme::{dotted, Theme as T},
+    theme::{css_text, dotted, Theme as T},
 };
-use eframe::egui::*;
+use eframe::egui::{
+    self, epaint::QuadraticBezierShape, pos2, vec2, Color32, CursorIcon, Id, Painter,
+    Rect as ERect, Sense, Stroke,
+};
 use engine::{analysis::dp::*, Session};
-use layout::dp::{arrow_path, grid_pitch, DIGIT_MIN};
+use layout::{
+    dp::{arrow_path, DIGIT_MIN},
+    DpLayout, DpSpec,
+};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs, io,
+    path::Path,
+};
 
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Chip {
@@ -87,13 +101,47 @@ impl ChipStore {
     }
 }
 
-#[derive(Default)]
-pub struct State {
-    pub table: Option<String>,
-    pub selected: Option<Coord>,
-    reads: bool,
-    order: bool,
+/// What the memory view remembers of each promoted table (by cell id):
+/// its heat and show chips and the open detail.
+#[derive(Clone, Default, PartialEq)]
+pub struct DpUi {
+    pub reads: HashSet<String>,
+    pub order: HashSet<String>,
+    pub detail: HashMap<String, Coord>,
 }
+
+/// One grid cell as `DpTablePanel` styles it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellPaint {
+    /// `[i]` or `[r][c]`.
+    pub suffix: String,
+    pub coord: Coord,
+    pub text: String,
+    pub fill: Color32,
+    /// `.dp-ghost`.
+    pub opacity: f32,
+    /// `.dp-write`.
+    pub bold: bool,
+    /// `.dp-read` / `.dp-cone-*`: an inset 2px ring.
+    pub inset: Option<Color32>,
+    /// `.dp-write` (solid yellow) or `.dp-read-miss` (dashed red).
+    pub outline: Option<(Color32, bool)>,
+}
+/// Everything a promoted table paints beyond its layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DpPaint {
+    pub cell: u32,
+    /// The table's cell id.
+    pub id: String,
+    pub cells: Vec<CellPaint>,
+    pub arrows: Vec<(Coord, Coord)>,
+    /// `.dp-head-active`: the row and column being written.
+    pub active: (Option<usize>, Option<usize>),
+    pub indices: Vec<String>,
+    pub keyed: bool,
+    pub dense: bool,
+}
+
 fn rc(c: &[i64]) -> (usize, usize) {
     match c {
         [r, c] => (*r as usize, *c as usize),
@@ -101,277 +149,576 @@ fn rc(c: &[i64]) -> (usize, usize) {
         _ => (0, 0),
     }
 }
-fn coord(c: &[i64]) -> String {
+fn coord_key(c: &[i64]) -> String {
     c.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
 }
+/// `color-mix(in srgb, var(--yellow) p, var(--panel))`.
+pub fn heat_fill(heat: f32) -> Color32 {
+    let t = (heat * 0.55).clamp(0., 1.);
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    Color32::from_rgb(
+        mix(T::PANEL.r(), T::YELLOW.r()),
+        mix(T::PANEL.g(), T::YELLOW.g()),
+        mix(T::PANEL.b(), T::YELLOW.b()),
+    )
+}
+fn values_line(p: &DpProvenance) -> Option<String> {
+    if p.operands.iter().all(|o| o.value.is_none()) {
+        return None;
+    }
+    let val = |o: &DpOperand| o.value.map_or("?".to_owned(), |v| v.to_string());
+    let vals: Vec<String> = p.operands.iter().map(val).collect();
+    let arrow = p
+        .winner
+        .map(|w| format!(" → {}", val(&p.operands[w])))
+        .unwrap_or_default();
+    Some(match p.op.as_deref() {
+        Some(op @ ("max" | "min")) => format!("{op}({}){arrow}", vals.join(", ")),
+        Some("ternary") => format!(
+            "? {} : {}{arrow}",
+            vals.first().cloned().unwrap_or_default(),
+            vals.get(1).cloned().unwrap_or_default()
+        ),
+        _ => format!("= {}", vals.first().cloned().unwrap_or_default()),
+    })
+}
 
-pub fn show(
-    ui: &mut Ui,
+/// The panel's spec and paint for table `id` (arena index `cell`) at `step`.
+pub fn prepare(
     s: &Session,
+    c: &DpCandidate,
+    cell: u32,
     step: usize,
-    state: &mut State,
-    chips: &ChipStore,
-    automated: bool,
-) {
+    ui: &DpUi,
+    changed: &dyn Fn(&str) -> bool,
+) -> (DpSpec, DpPaint) {
     let a = s.dp();
-    let mut ids: Vec<_> = a
-        .tables
-        .keys()
-        .filter(|i| chips.label(s, i) == Some("raw"))
-        .collect();
-    ids.sort();
-    if ids.is_empty() {
-        ui.monospace("No DP tables detected. Choose dp on a tracked array or map in Memory.");
-        return;
-    }
-    if !ids.iter().any(|i| Some(*i) == state.table.as_ref()) {
-        state.table = Some(ids[0].clone());
-        state.selected = None;
-    }
-    ui.horizontal_wrapped(|ui| {
-        for id in ids {
-            if ui
-                .selectable_label(
-                    state.table.as_ref() == Some(id),
-                    RichText::new(&a.tables[id].name).monospace(),
-                )
-                .on_hover_text(id)
-                .clicked()
-            {
-                state.table = Some(id.clone());
-                state.selected = None;
-            }
-        }
-        if state.selected.is_some() && ui.button("Close  Esc").clicked() {
-            state.selected = None;
-        }
-        ui.separator();
-        ui.selectable_value(&mut state.reads, false, "Writes");
-        ui.selectable_value(&mut state.reads, true, "Reads");
-        ui.checkbox(&mut state.order, "Fill order");
-    });
-    let Some(c) = state.table.as_deref().and_then(|i| a.promote(i)) else {
-        ui.monospace("No writes recorded.");
-        return;
-    };
-    let view = a.dp_view(s, &c, step);
+    let view = a.dp_view(s, c, step);
     let (rows, cols) = match c.dims.as_slice() {
         [r, c] => (*r, *c),
         [n] => (1, *n),
-        _ => return,
+        _ => (0, 0),
     };
-    let order = fill_order(&view.cells);
-    let heat = if state.reads {
-        read_counts(&a.read_steps(s, &c), step)
-    } else {
-        order.clone()
-    };
-    let max = heat.values().max().copied().unwrap_or(1) as f32;
-    if automated && state.selected.is_none() {
-        state.selected = view
-            .cells
+    let reads_mode = ui.reads.contains(&c.cell_id);
+    let order = ui
+        .order
+        .contains(&c.cell_id)
+        .then(|| fill_order(&view.cells));
+    let read_steps = a.read_steps(s, c);
+    let counts = reads_mode.then(|| read_counts(&read_steps, step));
+    let max_count = counts
+        .as_ref()
+        .and_then(|c| c.values().max().copied())
+        .unwrap_or(0);
+    let detail = ui.detail.get(&c.cell_id);
+    let cone = detail.map(|_| a.cone(s, c));
+    let edges = detail.and_then(|d| cone.as_ref()?.get(&coord_key(d)).cloned());
+    let hits: HashSet<String> = view
+        .reads
+        .iter()
+        .filter(|r| r.hit)
+        .map(|r| coord_key(&r.coord))
+        .collect();
+    let misses: HashSet<String> = view
+        .reads
+        .iter()
+        .filter(|r| !r.hit)
+        .map(|r| coord_key(&r.coord))
+        .collect();
+    let write = view.current_write.as_ref().map(|w| coord_key(w));
+    let pitch = layout::dp::grid_pitch(cols, rows, f32::INFINITY);
+    let dense = pitch < DIGIT_MIN;
+    let two_d = c.dims.len() == 2;
+    let cells = view
+        .cells
+        .iter()
+        .map(|v| {
+            let k = coord_key(&v.coord);
+            let count = counts
+                .as_ref()
+                .map_or(0, |c| c.get(&k).copied().unwrap_or(0));
+            let ghost = if reads_mode {
+                count == 0
+            } else {
+                v.write_step.is_none()
+            };
+            let shade = if reads_mode {
+                if max_count == 0 {
+                    0.
+                } else {
+                    count as f32 / max_count as f32
+                }
+            } else {
+                match v.write_step {
+                    Some(w) if view.max_write_step > 0 => {
+                        (w as f32 / view.max_write_step as f32).max(0.25)
+                    }
+                    _ => 0.,
+                }
+            };
+            let mut inset = hits.contains(&k).then_some(T::BLUE);
+            if edges
+                .as_ref()
+                .is_some_and(|e| e.operands.contains(&v.coord))
+            {
+                inset = Some(T::BLUE);
+            }
+            if edges
+                .as_ref()
+                .is_some_and(|e| e.dependents.contains(&v.coord))
+            {
+                inset = Some(T::BLUE_PALE);
+            }
+            let is_write = write.as_deref() == Some(k.as_str());
+            let outline = if misses.contains(&k) {
+                Some((T::RED, true))
+            } else if is_write {
+                Some((T::YELLOW, false))
+            } else {
+                None
+            };
+            let _ = changed(&v.id);
+            CellPaint {
+                suffix: v.coord.iter().map(|n| format!("[{n}]")).collect(),
+                coord: v.coord.clone(),
+                text: if dense {
+                    String::new()
+                } else if let Some(o) = &order {
+                    o.get(&k).map(usize::to_string).unwrap_or_default()
+                } else {
+                    v.value.clone()
+                },
+                fill: heat_fill(if ghost { 0. } else { shade }),
+                opacity: if ghost { 0.3 } else { 1. },
+                bold: is_write,
+                inset,
+                outline,
+            }
+        })
+        .collect();
+    let arrows = match &view.current_write {
+        Some(w) => view
+            .reads
             .iter()
-            .filter(|v| v.write_step.is_some())
-            .max_by_key(|v| v.write_step)
-            .map(|v| v.coord.clone());
-    }
-    let cone = a.cone(s, &c);
-    let adjacent = state.selected.as_ref().and_then(|p| cone.get(&coord(p)));
-    ui.monospace(format!(
-        "{} × {}   ·   {}   ·   {} reads   ·   {} hits",
-        rows,
-        cols,
-        match c.mode {
+            .filter(|r| r.hit)
+            .map(|r| (r.coord.clone(), w.clone()))
+            .collect(),
+        None => Vec::new(),
+    };
+    let active = match view.current_write.as_deref() {
+        Some([r, c]) => (Some(*r as usize), Some(*c as usize)),
+        Some([c]) => (Some(0), Some(*c as usize)),
+        _ => (None, None),
+    };
+    let indices: Vec<String> = if two_d {
+        Vec::new()
+    } else if view.keyed {
+        view.cells
+            .iter()
+            .map(|v| v.label.clone().unwrap_or_default())
+            .collect()
+    } else {
+        view.cells.iter().map(|v| v.coord[0].to_string()).collect()
+    };
+    let detail_spans = detail.and_then(|d| {
+        let v = view.cells.iter().find(|v| &v.coord == d)?;
+        let label = match (&v.label, view.keyed) {
+            (Some(l), true) => l.clone(),
+            _ => v
+                .coord
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join("]["),
+        };
+        let mut spans = vec![
+            (format!("{}[{label}] = {}", c.name, v.value), false),
+            (
+                v.write_step.map_or("not yet written".to_owned(), |w| {
+                    format!("written at step {w}")
+                }),
+                false,
+            ),
+        ];
+        if let Some(p) = v.write_step.and_then(|w| explain_write(s, c, d, w)) {
+            let base = if p.base_case { " base case" } else { "" };
+            spans.push((format!("{} {} {}{base}", p.lhs, p.assign, p.rhs), true));
+            if let Some(line) = values_line(&p) {
+                spans.push((line, false));
+            }
+            if let Some(w) = p.winner {
+                spans.push((format!("won: {}", p.operands[w].text), false));
+            }
+        }
+        if let Some(steps) = read_steps.get(&coord_key(d)).filter(|s| !s.is_empty()) {
+            let shown: Vec<String> = steps.iter().take(8).map(usize::to_string).collect();
+            let more = if steps.len() > 8 { ", …" } else { "" };
+            spans.push((format!("read at steps {}{more}", shown.join(", ")), false));
+        }
+        Some(spans)
+    });
+    let spec = DpSpec {
+        name: c.name.clone(),
+        mode: match c.mode {
             DpMode::TopDown => "top-down",
             DpMode::BottomUp => "bottom-up",
-        },
-        view.reads.len(),
-        view.reads.iter().filter(|r| r.hit).count()
-    ));
-    if let Some(p) = &state.selected {
-        if let Some(cell) = view.cells.iter().find(|v| v.coord == *p) {
-            ui.horizontal_wrapped(|ui| {
-                ui.monospace(format!(
-                    "{}[{}] = {}   {}",
-                    c.name,
-                    cell.label.clone().unwrap_or_else(|| coord(p)),
-                    cell.value,
-                    cell.write_step
-                        .map(|n| format!("written at step {}", n + 1))
-                        .unwrap_or_default()
+        }
+        .to_owned(),
+        heat: format!("heat: {}", if reads_mode { "reads" } else { "writes" }),
+        show: format!("show: {}", if order.is_some() { "order" } else { "value" }),
+        rows,
+        cols,
+        headers: two_d && !view.keyed,
+        indices: indices.clone(),
+        detail: detail_spans,
+    };
+    let paint = DpPaint {
+        cell,
+        id: c.cell_id.clone(),
+        cells,
+        arrows,
+        active,
+        indices,
+        keyed: view.keyed,
+        dense,
+    };
+    (spec, paint)
+}
+
+/// What a click in a DP panel asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DpAction {
+    Heat(String),
+    Show(String),
+    Raw(String),
+    Select(String, Coord),
+    Close(String),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint(
+    ui: &mut egui::Ui,
+    painter: &Painter,
+    at: &dyn Fn(layout::Rect) -> ERect,
+    l: &DpLayout,
+    d: &DpPaint,
+    spec_name: &str,
+    path: &str,
+    rec: &mut SceneRecorder,
+) -> Option<DpAction> {
+    let mut action = None;
+    let r = at(l.rect);
+    painter.rect_filled(r, 0., T::PANEL);
+    dotted(painter, r);
+    rec.node(
+        || path.to_owned(),
+        r,
+        NodeStyle::new().fill(T::PANEL).border(Line::dotted(T::INK)),
+    );
+    let font = FontSpec::mono(12.);
+    let bold = FontSpec::new(12., 700);
+    let text = |rec: &mut SceneRecorder,
+                id: &str,
+                rr: ERect,
+                lines: &[String],
+                f: FontSpec,
+                color: Color32,
+                lh: f32| {
+        for (k, line) in lines.iter().enumerate() {
+            css_text(
+                painter,
+                rr.min + vec2(0., lh * k as f32),
+                line,
+                f,
+                0.,
+                lh,
+                color,
+                None,
+            );
+        }
+        rec.node(
+            || format!("{path}/{id}"),
+            rr,
+            NodeStyle::new().text(&joined(lines), f, color),
+        );
+    };
+    text(
+        rec,
+        "label",
+        at(l.name),
+        &[spec_name.to_owned()],
+        bold,
+        T::INK,
+        18.,
+    );
+    text(
+        rec,
+        "mode",
+        at(l.mode),
+        &l.mode_lines,
+        font,
+        T::INK_SOFT,
+        18.,
+    );
+    let chip_font = FontSpec::mono(11.);
+    let chip = |rec: &mut SceneRecorder, id: &str, rr: ERect, lines: &[String], on: bool| {
+        let hit = ui
+            .interact(rr, Id::new(("dp-chip", &d.id, id)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let color = if on {
+            T::BLUE
+        } else if hit.hovered() {
+            T::INK
+        } else {
+            T::INK_SOFT
+        };
+        painter.rect_filled(rr, 0., T::PANEL);
+        if on {
+            crate::theme::dotted_in(painter, rr, T::BLUE);
+        } else {
+            dotted(painter, rr);
+        }
+        for (k, line) in lines.iter().enumerate() {
+            css_text(
+                painter,
+                rr.min + vec2(7., 1. + 15.39 * k as f32),
+                line,
+                chip_font,
+                0.,
+                15.39,
+                color,
+                None,
+            );
+        }
+        rec.node(
+            || format!("{path}/{id}"),
+            rr,
+            NodeStyle::new()
+                .fill(T::PANEL)
+                .border(Line::dotted(if on { T::BLUE } else { T::INK }))
+                .text(&joined(lines), chip_font, color),
+        );
+        hit.clicked()
+    };
+    let heat_on = l.heat_lines.join(" ").ends_with("reads");
+    let show_on = l.show_lines.join(" ").ends_with("order");
+    if chip(rec, "chip.heat", at(l.heat), &l.heat_lines, heat_on) {
+        action = Some(DpAction::Heat(d.id.clone()));
+    }
+    if chip(rec, "chip.show", at(l.show), &l.show_lines, show_on) {
+        action = Some(DpAction::Show(d.id.clone()));
+    }
+    if chip(rec, "chip.raw", at(l.raw), &["raw".to_owned()], false) {
+        action = Some(DpAction::Raw(d.id.clone()));
+    }
+    let origin = at(layout::Rect {
+        left: l.grid.x,
+        top: l.grid.y,
+        right: l.grid.x,
+        bottom: l.grid.y,
+    })
+    .min;
+    let pitch = l.pitch;
+    for (k, h) in l.col_heads.iter().enumerate() {
+        let active = d.active.1 == Some(k);
+        head(
+            painter,
+            rec,
+            at(*h),
+            &k.to_string(),
+            active,
+            &format!("{path}/col[{k}]"),
+        );
+    }
+    for (k, h) in l.row_heads.iter().enumerate() {
+        let active = d.active.0 == Some(k);
+        head(
+            painter,
+            rec,
+            at(*h),
+            &k.to_string(),
+            active,
+            &format!("{path}/row[{k}]"),
+        );
+    }
+    for c in &d.cells {
+        let (row, col) = rc(&c.coord);
+        let cr = ERect::from_min_size(
+            origin + vec2(col as f32 * pitch, row as f32 * pitch),
+            vec2(pitch, pitch),
+        );
+        let mut p = painter.clone();
+        p.multiply_opacity(c.opacity);
+        p.rect_filled(cr, 0., c.fill);
+        let border = if d.dense {
+            Line::NONE
+        } else {
+            dotted(&p, cr);
+            Line::dotted(T::INK)
+        };
+        let f = if c.bold { bold } else { font };
+        let w = layout::advance(&c.text) * 12.;
+        css_text(
+            &p,
+            pos2(cr.center().x - w / 2., cr.center().y - 9.),
+            &c.text,
+            f,
+            0.,
+            18.,
+            T::INK,
+            None,
+        );
+        let id = format!("{path}/{}", c.suffix);
+        let mut style = NodeStyle::new()
+            .fill(c.fill)
+            .border(border)
+            .opacity(c.opacity);
+        if !c.text.is_empty() {
+            style = style.text(&c.text, f, T::INK);
+        }
+        rec.node(|| id.clone(), cr, style);
+        if let Some((color, dashed)) = c.outline {
+            if dashed {
+                p.extend(egui::Shape::dashed_line(
+                    &[
+                        cr.left_top() + vec2(1., 1.),
+                        cr.right_top() + vec2(-1., 1.),
+                        cr.right_bottom() - vec2(1., 1.),
+                        cr.left_bottom() + vec2(1., -1.),
+                        cr.left_top() + vec2(1., 1.),
+                    ],
+                    Stroke::new(2., color),
+                    6.,
+                    2.,
                 ));
-                if let Some(edges) = adjacent {
-                    ui.monospace(format!(
-                        "{} inputs · {} dependents",
-                        edges.operands.len(),
-                        edges.dependents.len()
-                    ));
-                }
-            });
-            if let Some(reason) = cell.write_step.and_then(|w| explain_write(s, &c, p, w)) {
-                if reason.operands.len() > 1 {
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, op) in reason.operands.iter().enumerate() {
-                            let label = format!(
-                                "{} = {}",
-                                op.text,
-                                op.value
-                                    .map(|n| n.to_string())
-                                    .unwrap_or_else(|| "?".into())
-                            );
-                            ui.label(RichText::new(label).monospace().color(
-                                if reason.winner == Some(i) {
-                                    T::BLUE
-                                } else {
-                                    T::INK_SOFT
-                                },
-                            ));
-                        }
-                    });
-                }
-                ui.monospace(format!(
-                    "{} {} {}   →   {}",
-                    reason.lhs, reason.assign, reason.rhs, reason.written
-                ));
+            } else {
+                p.rect_stroke(cr, 0., Stroke::new(2., color), egui::StrokeKind::Inside);
             }
+            rec.node(
+                || format!("{id}.outline"),
+                cr,
+                NodeStyle::new()
+                    .border(if dashed {
+                        Line::dashed(2., color)
+                    } else {
+                        Line::solid(2., color)
+                    })
+                    .opacity(c.opacity),
+            );
+        }
+        if let Some(color) = c.inset {
+            p.rect_stroke(cr, 0., Stroke::new(2., color), egui::StrokeKind::Inside);
+            rec.node(
+                || format!("{id}.inset"),
+                cr,
+                NodeStyle::new()
+                    .border(Line::solid(2., color))
+                    .opacity(c.opacity),
+            );
+        }
+        let hit = ui
+            .interact(cr, Id::new(("dp-cell", &d.id, &c.suffix)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if hit.clicked() {
+            action = Some(DpAction::Select(d.id.clone(), c.coord.clone()));
         }
     }
-    ui.add_space(8.);
-    let d = grid_pitch(cols, rows, ui.available_width() - 34.);
-    ScrollArea::both().id_salt("dp-grid").show(ui, |ui| {
-        let (canvas, _) = ui.allocate_exact_size(
-            vec2(34. + cols as f32 * d, 26. + rows as f32 * d),
-            Sense::hover(),
+    for (k, (from, to)) in d.arrows.iter().enumerate() {
+        let pts = arrow_path(rc(from), rc(to), pitch).map(|(x, y)| origin + vec2(x, y));
+        let stroke = Stroke::new(1.5, T::BLUE);
+        painter.add(QuadraticBezierShape::from_points_stroke(
+            pts,
+            false,
+            Color32::TRANSPARENT,
+            stroke,
+        ));
+        let b = ERect::from_points(&pts);
+        rec.node(
+            || format!("{path}/arrow[{k}]"),
+            b,
+            NodeStyle::new().border(Line::solid(1.5, T::BLUE)),
         );
-        let origin = canvas.min + vec2(34., 26.);
-        let painter = ui.painter_at(canvas);
-        let center = |(r, c): (usize, usize)| origin + vec2(c as f32 + 0.5, r as f32 + 0.5) * d;
-        for cell in &view.cells {
-            let rect = Rect::from_center_size(center(rc(&cell.coord)), Vec2::splat(d - 2.));
-            if !painter.clip_rect().intersects(rect) {
-                continue;
-            }
-            let k = coord(&cell.coord);
-            let ratio = heat.get(&k).copied().unwrap_or(0) as f32 / max;
-            // `.dp-cell`: --yellow mixed into --panel by up to 55% heat.
-            let mut color = T::PANEL.lerp_to_gamma(T::YELLOW, 0.55 * ratio);
-            // `.dp-cone-operand` / `.dp-cone-dependent`: an inset 2px ring.
-            let cone = adjacent.and_then(|edges| {
-                if edges.dependents.contains(&cell.coord) {
-                    Some(T::BLUE_PALE)
-                } else if edges.operands.contains(&cell.coord) {
-                    Some(T::BLUE)
-                } else {
-                    None
-                }
-            });
-            if cell.write_step == Some(step) {
-                color = T::YELLOW
-            }
-            let hit = view.reads.iter().any(|r| r.coord == cell.coord && r.hit);
-            let miss = view.reads.iter().any(|r| r.coord == cell.coord && !r.hit);
-            painter.rect_filled(rect, 0., color);
-            dotted(&painter, rect);
-            if let Some(ring) = cone {
-                painter.rect_stroke(rect, 0., Stroke::new(2., ring), StrokeKind::Inside);
-            }
-            if hit {
-                painter.rect_stroke(rect, 0., Stroke::new(2., T::BLUE), StrokeKind::Inside);
-            }
-            if miss {
-                painter.circle_filled(rect.right_top() + vec2(-4., 4.), 3., T::RED);
-            }
-            if state.selected.as_ref() == Some(&cell.coord) {
-                painter.rect_stroke(
-                    rect.expand(1.),
-                    0.,
-                    Stroke::new(2., T::INK),
-                    StrokeKind::Inside,
-                );
-            }
-            if d >= DIGIT_MIN {
-                let label = if state.order {
-                    order.get(&k).map(usize::to_string).unwrap_or_default()
-                } else {
-                    cell.value.clone()
-                };
-                painter
-                    .with_clip_rect(rect.intersect(painter.clip_rect()))
-                    .text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        &label,
-                        FontId::monospace(12.),
-                        T::INK,
-                    );
-            }
-            let response = ui
-                .interact(rect, ui.id().with(&cell.id), Sense::click())
-                .on_hover_text(format!(
-                    "{}[{}] = {} ",
-                    c.name,
-                    cell.label.as_deref().unwrap_or(&k),
-                    cell.value
-                ));
-            if response.clicked() {
-                state.selected = if state.selected.as_ref() == Some(&cell.coord) {
-                    None
-                } else {
-                    Some(cell.coord.clone())
-                };
-            }
-        }
-        if let Some(write) = &view.current_write {
-            for read in view.reads.iter().filter(|r| r.hit && &r.coord != write) {
-                let [a, b, end] =
-                    arrow_path(rc(&read.coord), rc(write), d).map(|(x, y)| origin + vec2(x, y));
-                let stroke = Stroke::new(1.4, T::BLUE);
-                let tip = end - (end - b).normalized() * d * 0.36;
-                painter.add(epaint::QuadraticBezierShape::from_points_stroke(
-                    [a, b, tip],
-                    false,
-                    Color32::TRANSPARENT,
-                    stroke,
-                ));
-                let delta = (tip - b).normalized() * 5.;
-                painter.arrow(tip - delta, delta, stroke);
-            }
-        }
-        let top = canvas.top().max(ui.clip_rect().top());
-        let left = canvas.left().max(ui.clip_rect().left());
-        painter.rect_filled(
-            Rect::from_min_size(pos2(canvas.left(), top), vec2(canvas.width(), 24.)),
+    }
+    for (k, (ir, label)) in l.indices.iter().zip(&d.indices).enumerate() {
+        let ir = at(*ir);
+        let w = layout::advance(label) * 12.;
+        css_text(
+            painter,
+            pos2(ir.center().x - w / 2., ir.top()),
+            label,
+            font,
             0.,
-            T::PANEL,
+            18.,
+            T::INK_SOFT,
+            None,
         );
-        painter.rect_filled(
-            Rect::from_min_size(pos2(left, canvas.top()), vec2(32., canvas.height())),
-            0.,
-            T::PANEL,
+        rec.node(
+            || format!("{path}/index[{k}]"),
+            ir,
+            NodeStyle::new().text(label, font, T::INK_SOFT),
         );
-        for col in 0..cols {
-            let x = center((0, col)).x;
-            if x > left + 31. {
-                painter.text(
-                    pos2(x, top + 12.),
-                    Align2::CENTER_CENTER,
-                    col,
-                    FontId::monospace(10.),
-                    T::INK_SOFT,
-                );
+    }
+    if let Some(det) = &l.detail {
+        let dr = at(det.rect);
+        dotted(painter, dr);
+        let mut all = Vec::new();
+        for span in &det.spans {
+            for (rr, line) in span {
+                all.push(line.clone());
+                css_text(painter, at(*rr).min, line, font, 0., 18., T::INK, None);
             }
         }
-        for row in 0..rows {
-            let y = center((row, 0)).y;
-            if y > top + 24. {
-                painter.text(
-                    pos2(left + 19., y),
-                    Align2::CENTER_CENTER,
-                    row,
-                    FontId::monospace(10.),
-                    T::INK_SOFT,
-                );
-            }
+        all.push("×".to_owned());
+        rec.node(
+            || format!("{path}/detail"),
+            dr,
+            NodeStyle::new()
+                .border(Line::dotted(T::INK))
+                .text(&all.join(" "), font, T::INK),
+        );
+        if close_button(ui, rec, format!("{path}/detail.close"), at(det.close), 0) {
+            action = Some(DpAction::Close(d.id.clone()));
         }
-    });
+    }
+    action
+}
+
+/// Wrapped lines as `innerText` reads them: a soft break after a hyphen
+/// adds nothing, one at a space keeps the space.
+fn joined(lines: &[String]) -> String {
+    let mut out = String::new();
+    for l in lines {
+        if !out.is_empty() && !out.ends_with('-') {
+            out.push(' ');
+        }
+        out.push_str(l);
+    }
+    out
+}
+
+/// `.dp-col-head span` / `.dp-row-head span`; the written row and column
+/// read `.dp-head-active` (yellow, bold, ink).
+fn head(p: &Painter, rec: &mut SceneRecorder, r: ERect, label: &str, active: bool, id: &str) {
+    let (f, color) = if active {
+        p.rect_filled(r, 0., T::YELLOW);
+        (FontSpec::new(12., 700), T::INK)
+    } else {
+        (FontSpec::mono(12.), T::INK_SOFT)
+    };
+    let w = layout::advance(label) * 12.;
+    css_text(
+        p,
+        pos2(r.center().x - w / 2., r.center().y - 9.),
+        label,
+        f,
+        0.,
+        18.,
+        color,
+        None,
+    );
+    let mut style = NodeStyle::new().text(label, f, color);
+    if active {
+        style = style.fill(T::YELLOW);
+    }
+    rec.node(|| id.to_owned(), r, style);
 }
