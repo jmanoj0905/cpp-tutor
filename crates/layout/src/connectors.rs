@@ -135,6 +135,8 @@ pub fn edges(layout: &MemoryLayout, links: &[Link], scroll: Point) -> Vec<Edge> 
         x: -scroll.x,
         y: -scroll.y,
     };
+    let unresolved: std::collections::HashSet<u32> =
+        layout.unresolved.iter().map(|(c, _)| *c).collect();
     let mut out: Vec<_> = links
         .iter()
         .filter_map(|link| {
@@ -142,7 +144,7 @@ pub fn edges(layout: &MemoryLayout, links: &[Link], scroll: Point) -> Vec<Edge> 
             let to_cell = *layout.id_to_cell.get(&link.to_id)?;
             let from = *layout.ports.get(&from_cell)?;
             let to = *layout.targets.get(&to_cell)?;
-            if layout.unresolved.iter().any(|(c, _)| *c == from_cell) {
+            if unresolved.contains(&from_cell) {
                 return None;
             }
             let a = source_point(from.translated(back));

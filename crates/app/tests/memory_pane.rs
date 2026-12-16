@@ -317,9 +317,20 @@ fn arrows_from_suspended_frames_are_inactive_unless_selected() {
     assert_eq!((conn.opacity, conn.border.clone().unwrap().width), (1., 3.));
     node(&nodes, "frame[0:main]/p.outline");
     node(&nodes, "frame[0:main]/a/[1].outline");
-    // A step clears the selection.
+    // A step clears the selection, for good: stepping back to the step it
+    // was made on (0 -> 1 -> 0) does not bring it back.
     let (nodes, _) = pane.frame(&b.0, &l, 1, vec![]);
     assert!(nodes.iter().all(|n| !n.id.ends_with(".outline")));
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    assert!(nodes.iter().all(|n| !n.id.ends_with(".outline")));
+    assert_eq!(
+        node(&nodes, "conn[frame[0:main]/p]")
+            .border
+            .clone()
+            .unwrap()
+            .width,
+        1.5
+    );
     // So does a click elsewhere.
     pane.click(&b.0, &l, 0, at);
     pane.click(&b.0, &l, 0, pos2(700., 790.));
@@ -734,4 +745,83 @@ fn divider_drags_the_stack_heap_split() {
         },
     );
     assert!((l.divider.left - to.x).abs() < 1.);
+}
+
+/// `main` holding `v`, a vector of `n` strings, "ab" and "a" in turn
+/// (ragged, so it is a grid of string boxes, not a char matrix).
+fn strings(n: u32) -> B {
+    let mut b = B::new();
+    let top = b.0.cells.alloc(1);
+    let rows = b.0.cells.alloc(n);
+    b.set(
+        top.start,
+        "v",
+        "v",
+        &format!("vector<string> · {n}"),
+        None,
+        Kind::Container,
+    );
+    b.container(top.start, "vector", rows);
+    for i in 0..n {
+        let s = rows.start + i;
+        let text: &[&str] = if i % 2 == 0 { &["a", "b"] } else { &["a"] };
+        let chars = b.0.cells.alloc(text.len() as u32);
+        let quoted = format!("\"{}\"", text.concat());
+        b.set(
+            s,
+            &format!("v/{i}"),
+            &format!("[{i}]"),
+            &quoted,
+            None,
+            Kind::Container,
+        );
+        b.container(s, "string", chars);
+        for (j, c) in text.iter().enumerate() {
+            b.set(
+                chars.start + j as u32,
+                &format!("v/{i}/{j}"),
+                "",
+                c,
+                Some("char"),
+                Kind::Scalar,
+            );
+        }
+    }
+    b.frame("main", top);
+    b
+}
+
+#[test]
+fn ten_thousand_expanded_strings_stay_cheap() {
+    // Every string carries a "⇄ chars" chip; opened past "… N more", 10k of
+    // them must lay out in linear time and paint only the chips on screen.
+    let b = strings(10_000);
+    let strings = b.0.frames[0].cells.start + 1..b.0.frames[0].cells.start + 10_001;
+    let char_view = |i: u32| strings.contains(&i).then_some(false);
+    let opts = MemoryOptions {
+        char_view: &char_view,
+        expanded: &|_| true,
+        ..Default::default()
+    };
+    let t = std::time::Instant::now();
+    let l = layout_memory(&b.0, 12., 714., &opts);
+    let layout_ms = t.elapsed().as_secs_f64() * 1000.;
+    assert!(l.chips.len() >= 10_000, "{} chips", l.chips.len());
+    let pane = Pane::new();
+    pane.frame(&b.0, &l, 0, vec![]);
+    let t = std::time::Instant::now();
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let paint_ms = t.elapsed().as_secs_f64() * 1000.;
+    let chips = nodes.iter().filter(|n| n.id.ends_with("/chip")).count();
+    eprintln!(
+        "10k strings: layout {layout_ms:.1} ms, paint {paint_ms:.1} ms, {chips} chips on screen"
+    );
+    // An 800pt viewport holds a few dozen rows, not 10k.
+    assert!((1..200).contains(&chips), "{chips} chips painted");
+    // Linear: about 23 ms and 6 ms here. The quadratic versions (a chip's
+    // opacity found by scanning every box, every chip painted, a shift
+    // scanning every chip) took 138 ms and 101 ms. The bounds leave room
+    // for a loaded machine.
+    assert!(layout_ms < 80., "layout {layout_ms:.1} ms");
+    assert!(paint_ms < 40., "paint {paint_ms:.1} ms");
 }

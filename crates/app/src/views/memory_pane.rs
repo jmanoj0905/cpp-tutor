@@ -217,10 +217,17 @@ pub fn paint(
 
             // The selected arrow's ends get the selection outline.
             let sel_key = Id::new("memory-selected-arrow");
-            let selected = ui
-                .ctx()
-                .data_mut(|d| d.get_temp::<Selected>(sel_key))
-                .filter(|s| s.step == step);
+            // Any step change clears it for good, as the site's
+            // `useEffect(() => setSelected(null), [point])`: stepping back
+            // to the step it was made on does not bring it back.
+            let selected = ui.ctx().data_mut(|d| {
+                let s = d.get_temp::<Selected>(sel_key);
+                if s.as_ref().is_some_and(|s| s.step != step) {
+                    d.remove::<Selected>(sel_key);
+                    return None;
+                }
+                s
+            });
             let picked = |i: u32| {
                 selected.as_ref().is_some_and(|s| {
                     let id = mem.cells.get(mem.cells.cell(i).id);
@@ -459,13 +466,8 @@ pub fn paint(
                     );
                 }
             }
-            let opacity = |cell: u32| {
-                layout
-                    .boxes
-                    .iter()
-                    .find(|b| b.cell == cell)
-                    .map_or(1., |b| b.opacity)
-            };
+            // Chips off screen are neither painted nor hit-tested, as boxes.
+            let visible = |r: ERect| painter.clip_rect().intersects(r.expand(4.));
             // Head chips and "more" chips.
             let chip_font = FontSpec::mono(CHIP_PX * k);
             let chip =
@@ -500,13 +502,16 @@ pub fn paint(
                 };
             for c in &layout.chips {
                 let r = at(c.rect);
+                if !visible(r) {
+                    continue;
+                }
                 let color = if c.chip.on() || c.chip == Chip::Dp {
                     Theme::BLUE
                 } else {
                     Theme::INK_SOFT
                 };
                 let border = if c.chip.on() { Theme::BLUE } else { Theme::INK };
-                let op = opacity(c.cell);
+                let op = c.opacity;
                 if chip(
                     r,
                     Id::new(("memory-chip", c.cell, c.chip.text())),
@@ -531,8 +536,11 @@ pub fn paint(
             }
             for m in &layout.more {
                 let r = at(m.rect);
+                if !visible(r) {
+                    continue;
+                }
                 let text = m.text();
-                let op = opacity(m.cell);
+                let op = m.opacity;
                 if chip(
                     r,
                     Id::new(("memory-more", m.cell)),

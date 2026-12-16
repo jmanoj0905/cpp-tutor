@@ -56,12 +56,20 @@ fn every_visible_link_has_a_port_and_target() {
             let drawn = edges(&geometry, &model.links, Point::default());
             let mut resolved = 0;
             for link in &model.links {
-                let Some(&id) = geometry.id_to_cell.get(&link.from_id) else {
-                    continue;
-                };
-                let Some(port) = geometry.ports.get(&id).map(|r| layout::source_point(*r)) else {
-                    continue;
-                };
+                // With every container and internals row open, every
+                // pointer is drawn with its port (none is skipped across the
+                // fixtures; a matrix row or a string's char is never a link
+                // source).
+                let from = model.cells.get(link.from_id);
+                let id = *geometry
+                    .id_to_cell
+                    .get(&link.from_id)
+                    .unwrap_or_else(|| panic!("{path:?} step {i}: source {from} not drawn"));
+                let port = geometry
+                    .ports
+                    .get(&id)
+                    .map(|r| layout::source_point(*r))
+                    .unwrap_or_else(|| panic!("{path:?} step {i}: source {from} has no port"));
                 // The engine can retain a freed target's former id. Its
                 // unresolved flag takes precedence over that historical id.
                 if model.cells.cell(id).unresolved == Some(true) {

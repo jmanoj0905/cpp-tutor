@@ -176,6 +176,8 @@ pub struct ChipLayout {
     pub cell: u32,
     pub rect: Rect,
     pub chip: Chip,
+    /// The owning box's opacity.
+    pub opacity: f32,
 }
 
 /// A "… N more" or "show N chars" chip.
@@ -185,6 +187,8 @@ pub struct MoreLayout {
     pub rect: Rect,
     pub count: usize,
     pub chars: bool,
+    /// The owning box's opacity.
+    pub opacity: f32,
 }
 impl MoreLayout {
     pub fn text(&self) -> String {
@@ -202,8 +206,6 @@ pub struct BoxLayout {
     /// The border box.
     pub rect: Rect,
     pub border: Border,
-    /// `.cell-head`'s content box (`rect` itself for a char box).
-    pub head: Rect,
     /// `.cell-name`; zero-sized when the name is empty.
     pub name_rect: Rect,
     /// A bento tile's dimmed 10 px caption.
@@ -220,8 +222,6 @@ pub struct BoxLayout {
     pub opacity: f32,
     /// `.cell-changed` on the whole box.
     pub tinted: bool,
-    pub depth: u16,
-    pub composite: bool,
     /// The value is wider than its line (it overflows; the pane scrolls).
     pub clamped: bool,
 }
@@ -287,10 +287,6 @@ pub struct MemoryLayout {
     pub content_size: (f32, f32),
 }
 impl MemoryLayout {
-    /// The innermost call frame's box.
-    pub fn active_frame_rect(&self) -> Option<Rect> {
-        self.frames.iter().find(|f| f.active).map(|f| f.rect)
-    }
     /// Whether arrows from `cell` are drawn inactive: it sits in a call
     /// frame other than the innermost (`dimmedLinkSources`).
     pub fn dimmed(&self, cell: u32) -> bool {
@@ -308,7 +304,6 @@ struct Ctx {
     direct: Direct,
     force_linear: bool,
     opacity: f32,
-    depth: u16,
     frame: Option<usize>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -327,7 +322,6 @@ impl Ctx {
             direct,
             force_linear: false,
             opacity: 1.,
-            depth: 0,
             frame,
         }
     }
@@ -335,7 +329,6 @@ impl Ctx {
         Ctx {
             direct,
             force_linear: false,
-            depth: self.depth.saturating_add(1),
             ..self
         }
     }
@@ -515,6 +508,15 @@ fn flex_lines(
         })
         .collect();
     (out, y)
+}
+
+/// Lengths of the layout's output lists at one moment.
+#[derive(Clone, Copy)]
+struct Mark {
+    boxes: usize,
+    chips: usize,
+    more: usize,
+    unresolved: usize,
 }
 
 struct Engine<'a, 'o> {
@@ -1009,15 +1011,10 @@ impl Engine<'_, '_> {
                     cell: i,
                     rect: r,
                     chip: *chip,
+                    opacity: ctx.opacity,
                 }),
             }
         }
-        let head = Rect {
-            left: cx,
-            top: cy,
-            right: cx + cw,
-            bottom: cy + head_h,
-        };
         // The children.
         let mut bottom = cy + head_h;
         let mut children = None;
@@ -1046,7 +1043,6 @@ impl Engine<'_, '_> {
             cell: i,
             rect,
             border: st.border,
-            head,
             name_rect,
             caption: st.caption,
             type_rect,
@@ -1057,8 +1053,6 @@ impl Engine<'_, '_> {
             char_box: false,
             opacity: ctx.opacity,
             tinted: !composite && (self.opts.changed)(i),
-            depth: ctx.depth,
-            composite,
             clamped,
         });
         self.out.targets.insert(i, rect);
@@ -1068,7 +1062,16 @@ impl Engine<'_, '_> {
     /// A chip on its own line box after block children (`.more-toggle` is
     /// inline-block in a 12 px / 1.5 line): the box is 18.06 px tall at M
     /// and the chip 0.66 px below its top. Returns the line height.
-    fn more_line(&mut self, i: u32, x: f32, y: f32, count: usize, chars: bool) -> f32 {
+    #[allow(clippy::too_many_arguments)]
+    fn more_line(
+        &mut self,
+        i: u32,
+        x: f32,
+        y: f32,
+        count: usize,
+        chars: bool,
+        opacity: f32,
+    ) -> f32 {
         let label = if chars {
             format!("show {count} chars")
         } else {
@@ -1086,6 +1089,7 @@ impl Engine<'_, '_> {
             },
             count,
             chars,
+            opacity,
         });
         self.px(18.06)
     }
@@ -1108,7 +1112,9 @@ impl Engine<'_, '_> {
         let ids: Vec<u32> = all.indices().take(shown).map(|j| j as u32).collect();
         let cctx = Self::child_ctx(ctx, mode, linear);
         match mode {
-            ChildrenKind::StringCollapsed => self.more_line(i, x + self.px(9.), y, hidden, true),
+            ChildrenKind::StringCollapsed => {
+                self.more_line(i, x + self.px(9.), y, hidden, true, ctx.opacity)
+            }
             ChildrenKind::StringChars => {
                 let items: Vec<FlexItem> = ids
                     .iter()
@@ -1147,7 +1153,6 @@ impl Engine<'_, '_> {
                         cell: j,
                         rect,
                         border: Border::All,
-                        head: rect,
                         name_rect: Rect {
                             right: rect.left,
                             bottom: rect.top,
@@ -1162,8 +1167,6 @@ impl Engine<'_, '_> {
                         char_box: true,
                         opacity: ctx.opacity,
                         tinted: (self.opts.changed)(j),
-                        depth: ctx.depth + 1,
-                        composite: false,
                         clamped: false,
                     });
                     self.out.targets.insert(j, rect);
@@ -1194,18 +1197,18 @@ impl Engine<'_, '_> {
                 let mut hs = Vec::with_capacity(items.len());
                 let mut runs = Vec::with_capacity(ids.len());
                 for (n, &j) in ids.iter().enumerate() {
-                    let start = self.out.boxes.len();
+                    let start = self.mark();
                     hs.push(self.place(j, cctx, x + placed[n].x, y, placed[n].w));
-                    runs.push(start..self.out.boxes.len());
+                    runs.push((start, self.mark()));
                 }
                 if hidden > 0 {
                     hs.push(self.px(17.4));
                 }
                 let (ys, h) = flex_lines(&placed, &hs, gap, true);
-                for (n, run) in runs.into_iter().enumerate() {
+                for (n, (start, end)) in runs.into_iter().enumerate() {
                     // Move the child's subtree to its line and stretch it.
-                    let own = run.end - 1;
-                    self.shift(run, ys[n].0);
+                    let own = end.boxes - 1;
+                    self.shift(start, end, ys[n].0);
                     self.stretch(own, ys[n].1);
                 }
                 if hidden > 0 {
@@ -1221,6 +1224,7 @@ impl Engine<'_, '_> {
                         },
                         count: hidden,
                         chars: false,
+                        opacity: ctx.opacity,
                     });
                 }
                 h
@@ -1302,6 +1306,7 @@ impl Engine<'_, '_> {
                         },
                         count: hidden,
                         chars: false,
+                        opacity: ctx.opacity,
                     });
                     top += self.px(17.4);
                 }
@@ -1314,7 +1319,7 @@ impl Engine<'_, '_> {
                     top += self.place(j, cctx, x + inset, top, w - inset);
                 }
                 if hidden > 0 {
-                    top += self.more_line(i, x + inset, top, hidden, false);
+                    top += self.more_line(i, x + inset, top, hidden, false, ctx.opacity);
                 }
                 top - y
             }
@@ -1329,9 +1334,21 @@ impl Engine<'_, '_> {
         self.out.targets.insert(id, r);
     }
 
-    /// Moves the boxes `run` (and their ports, chips and more chips) down
-    /// by `dy`.
-    fn shift(&mut self, run: std::ops::Range<usize>, dy: f32) {
+    /// How far each output list has grown: a subtree placed between two
+    /// marks owns exactly the items pushed between them.
+    fn mark(&self) -> Mark {
+        Mark {
+            boxes: self.out.boxes.len(),
+            chips: self.out.chips.len(),
+            more: self.out.more.len(),
+            unresolved: self.out.unresolved.len(),
+        }
+    }
+
+    /// Moves the subtree placed between `from` and `to` (its boxes, ports,
+    /// targets, chips and more chips) down by `dy`. Linear in the
+    /// subtree's size, so a long flex row stays linear overall.
+    fn shift(&mut self, from: Mark, to: Mark, dy: f32) {
         if dy == 0. {
             return;
         }
@@ -1339,10 +1356,8 @@ impl Engine<'_, '_> {
             r.top += dy;
             r.bottom += dy;
         };
-        let mut cells = Vec::with_capacity(run.len());
-        for b in &mut self.out.boxes[run] {
+        for b in &mut self.out.boxes[from.boxes..to.boxes] {
             mv(&mut b.rect);
-            mv(&mut b.head);
             mv(&mut b.name_rect);
             mv(&mut b.value_rect);
             if let Some(r) = &mut b.type_rect {
@@ -1357,26 +1372,21 @@ impl Engine<'_, '_> {
             if let Some((r, _)) = &mut b.children {
                 mv(r)
             }
-            cells.push(b.cell);
+            if let Some(r) = self.out.ports.get_mut(&b.cell) {
+                mv(r)
+            }
+            if let Some(r) = self.out.targets.get_mut(&b.cell) {
+                mv(r)
+            }
         }
-        for cell in cells {
-            if let Some(r) = self.out.ports.get_mut(&cell) {
-                mv(r)
-            }
-            if let Some(r) = self.out.targets.get_mut(&cell) {
-                mv(r)
-            }
-            for (c, r) in &mut self.out.unresolved {
-                if *c == cell {
-                    mv(r)
-                }
-            }
-            for ch in self.out.chips.iter_mut().filter(|ch| ch.cell == cell) {
-                mv(&mut ch.rect)
-            }
-            for mo in self.out.more.iter_mut().filter(|mo| mo.cell == cell) {
-                mv(&mut mo.rect)
-            }
+        for (_, r) in &mut self.out.unresolved[from.unresolved..to.unresolved] {
+            mv(r)
+        }
+        for ch in &mut self.out.chips[from.chips..to.chips] {
+            mv(&mut ch.rect)
+        }
+        for mo in &mut self.out.more[from.more..to.more] {
+            mv(&mut mo.rect)
         }
     }
 

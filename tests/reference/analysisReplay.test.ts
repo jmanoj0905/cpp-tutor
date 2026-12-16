@@ -23,7 +23,10 @@ describe.skipIf(!dir)("same-recording analysis replay", () => {
     mkdirSync(out, { recursive: true });
     const mismatches: string[] = [];
     const files = readdirSync(inputs).filter((f) => f.endsWith(".json"));
-    expect(files).toHaveLength(77);
+    // One input per web golden (compare-web.sh puts `goldens/` beside
+    // `engine/`), so a new fixture needs no edit here.
+    const goldens = readdirSync(join(dir!, "..", "goldens")).filter((f) => f.endsWith(".json"));
+    expect(files.sort()).toEqual(goldens.sort());
     let compared = 0;
     for (const file of files) {
       const input: { source: string; params: string[][][]; trace: { steps: Row[] } } =
