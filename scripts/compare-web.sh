@@ -16,6 +16,17 @@ trap 'rm -rf "$work"' EXIT
 git archive "$base" frontend | tar -x -C "$work"
 (cd "$work" && git apply --no-index --unidiff-zero "$root/tests/reference/compact-graph.patch")
 cp tests/reference/*.ts "$work/frontend/tests/"
+# Fixtures that exist only in this repo are absent from the archived frontend,
+# so its exporters would skip them and the gate would find no golden. Copy them
+# in at the same relative path (the golden key is group__name); never overwrite
+# a legacy fixture.
+(cd tests/fixtures && find . -name '*.json' -print) | while IFS= read -r rel; do
+  dest="$work/frontend/tests/fixtures/$rel"
+  if [ ! -e "$dest" ]; then
+    mkdir -p "$(dirname "$dest")"
+    cp "tests/fixtures/$rel" "$dest"
+  fi
+done
 docker image inspect cpp-tutor-recorder:dev cpp-tutor-tracer:dev >/dev/null
 mkdir "$out/extras"
 for file in tests/equivalence/*.cpp; do
