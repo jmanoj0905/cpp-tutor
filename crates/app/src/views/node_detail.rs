@@ -1,7 +1,13 @@
-//! Invocation inspector popup shared by call tree and call log.
-
-use crate::theme::Theme;
-use eframe::egui::{self, RichText};
+//! The site's `NodeDetail` (`.ct-detail`), shared by the call tree and the
+//! call log: docked 8px from the panel's bottom-right, 180–280 wide, the
+//! final label and a ×, one row per argument (click to expand its decoded
+//! value), "returns", "frame", then the called / returned steps.
+use crate::{
+    scene::{FontSpec, Line, NodeStyle, SceneRecorder},
+    theme::{css_galley, dotted_in, half_leading, Theme as T},
+    views::call_tree::State,
+};
+use eframe::egui::*;
 use engine::{
     analysis::calls::{
         final_label, inspect_variable, settled_entry_step, CallTreeNode, InspectedCell,
@@ -9,102 +15,259 @@ use engine::{
     Session,
 };
 
-pub(super) fn show(
-    ctx: &egui::Context,
+const EM: f32 = 7.2;
+/// `line-height: normal` at 12px.
+const LINE: f32 = 16.;
+/// The CloseButton: "×" at 12px on a 1.4 line, `padding: 0 6px`, 1px border.
+pub const CLOSE: Vec2 = vec2(7.2 + 12. + 2., 12. * 1.4 + 2.);
+
+fn w(s: &str) -> f32 {
+    s.chars().count() as f32 * EM
+}
+
+/// The CloseButton at `r`; returns whether it was clicked.
+pub fn close_button(ui: &mut Ui, rec: &mut SceneRecorder, id: String, r: Rect, z: i32) -> bool {
+    let hit = ui
+        .interact(r, Id::new(&id), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let color = if hit.hovered() { T::INK } else { T::INK_SOFT };
+    let p = ui.painter();
+    p.rect_filled(r, 0., T::PANEL);
+    dotted_in(p, r, T::INK);
+    let font = FontSpec::mono(12.);
+    let g = css_galley(ui.ctx(), "×", font, 0., r.height(), color, None);
+    p.galley(r.center() - g.size() / 2., g, color);
+    rec.node(
+        || id,
+        r,
+        NodeStyle::new()
+            .fill(T::PANEL)
+            .border(Line::dotted(T::INK))
+            .text("×", font, color)
+            .z(z),
+    );
+    hit.clicked()
+}
+
+struct Row {
+    key: String,
+    value: String,
+    arg: bool,
+}
+
+fn inspected_lines(cell: &InspectedCell, depth: usize, out: &mut Vec<String>) {
+    let ty = cell
+        .ty
+        .as_deref()
+        .map(|t| format!(" {t}"))
+        .unwrap_or_default();
+    out.push(format!(
+        "{}{}{} {}",
+        "  ".repeat(depth),
+        cell.name,
+        ty,
+        cell.value
+    ));
+    for c in &cell.children {
+        inspected_lines(c, depth + 1, out)
+    }
+}
+
+/// Draws the detail inside `area` (the panel). Returns whether it closed.
+pub fn show(
+    ui: &mut Ui,
+    area: Rect,
     s: &Session,
-    _step: usize,
-    state: &mut super::call_tree::State,
-) {
-    let Some(id) = state.selected else { return };
-    let Some(node) = s.call_tree().nodes.iter().find(|n| n.id == id) else {
-        state.selected = None;
-        return;
-    };
-    let mut open = true;
-    egui::Window::new(final_label(node))
-        .id(egui::Id::new(("call-detail", id)))
-        .open(&mut open)
-        .collapsible(false)
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("called at step {}", node.enter_step + 1)).monospace(),
-                );
-                if let Some(exit) = node.exit_step {
-                    ui.label(RichText::new(format!("returned at step {}", exit + 1)).monospace());
-                }
-            });
-            ui.separator();
-            for arg in &node.args {
-                ui.horizontal(|ui| {
-                    let expanded = state.expanded.contains(&arg.name);
-                    if ui.selectable_label(expanded, &arg.name).clicked() {
-                        if expanded {
-                            state.expanded.remove(&arg.name);
-                        } else {
-                            state.expanded.insert(arg.name.clone());
-                        }
-                    }
-                    ui.monospace(&arg.value);
-                });
-                if state.expanded.contains(&arg.name) {
-                    let step = settled_entry_step(s, node);
-                    if let Some(inspected) = inspect_variable(s, node, &arg.name, step) {
-                        ui.label(
-                            RichText::new(format!(
-                                "at step {}{}",
-                                inspected.step + 1,
-                                if inspected.deref {
-                                    " · dereferenced"
-                                } else {
-                                    ""
-                                }
-                            ))
-                            .color(Theme::INK_SOFT)
-                            .monospace(),
-                        );
-                        inspected_cell(ui, &inspected.cell, 0);
-                    } else {
-                        ui.label(
-                            RichText::new("not recoverable")
-                                .color(Theme::INK_SOFT)
-                                .monospace(),
-                        );
-                    }
-                }
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label("returns");
-                ui.monospace(if node.exit_step.is_none() {
-                    "not returned yet"
-                } else {
-                    node.return_value.as_deref().unwrap_or("?")
-                });
-            });
-            ui.horizontal(|ui| {
-                ui.label("frame");
-                ui.monospace(&node.address);
-            });
-        });
-    if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        state.selected = None;
-    }
-}
-
-fn inspected_cell(ui: &mut egui::Ui, cell: &InspectedCell, depth: usize) {
-    ui.horizontal(|ui| {
-        ui.add_space((depth * 14) as f32);
-        ui.label(RichText::new(&cell.name).color(Theme::BLUE).monospace());
-        if let Some(ty) = &cell.ty {
-            ui.label(RichText::new(ty).color(Theme::INK_SOFT).monospace());
-        }
-        ui.monospace(&cell.value);
+    node: &CallTreeNode,
+    state: &mut State,
+    rec: &mut SceneRecorder,
+) -> bool {
+    let title = final_label(node);
+    let mut rows: Vec<Row> = node
+        .args
+        .iter()
+        .map(|a| Row {
+            key: a.name.clone(),
+            value: a.value.clone(),
+            arg: true,
+        })
+        .collect();
+    rows.push(Row {
+        key: "returns".into(),
+        value: if node.exit_step.is_none() {
+            "not returned yet".into()
+        } else {
+            node.return_value.clone().unwrap_or_else(|| "?".into())
+        },
+        arg: false,
     });
-    for child in &cell.children {
-        inspected_cell(ui, child, depth + 1);
+    rows.push(Row {
+        key: "frame".into(),
+        value: node.address.clone(),
+        arg: false,
+    });
+    let steps = match node.exit_step {
+        Some(e) => format!("called at step {} · returned at step {e}", node.enter_step),
+        None => format!("called at step {}", node.enter_step),
+    };
+    // Expanded arguments: their decoded value as text lines.
+    let mut expansions: Vec<Option<Vec<String>>> = Vec::new();
+    for r in &rows {
+        expansions.push((r.arg && state.expanded.contains(&r.key)).then(|| {
+            let at = settled_entry_step(s, node);
+            match inspect_variable(s, node, &r.key, at) {
+                Some(v) => {
+                    let mut lines = vec![format!(
+                        "at step {}{}",
+                        v.step,
+                        if v.deref { " · dereferenced" } else { "" }
+                    )];
+                    inspected_lines(&v.cell, 0, &mut lines);
+                    lines
+                }
+                None => vec!["not recoverable".into()],
+            }
+        }));
     }
+    // Shrink-to-fit between `min-width: 180px` and `max-width: 280px`.
+    let content = rows
+        .iter()
+        .map(|r| w(&r.key) + 8. + w(&r.value))
+        .chain([w(&title) + 8. + CLOSE.x, w(&steps)])
+        .fold(0f32, f32::max);
+    let width = (content + 2. * 10. + 2.).clamp(180., 280.);
+    let inner = width - 22.;
+    let per_line = (inner / EM).floor().max(1.);
+    let lines = |t: &str| (t.chars().count() as f32 / per_line).ceil().max(1.);
+    let row_h = |r: &Row, e: &Option<Vec<String>>| {
+        let one = if w(&r.key) + 8. + w(&r.value) > inner {
+            1. + lines(&r.value)
+        } else {
+            1.
+        } * LINE;
+        one + e
+            .as_ref()
+            .map_or(0., |l| 4. + 6. + 12. + l.len() as f32 * LINE + 6.)
+    };
+    let head = CLOSE.y.max(LINE);
+    let body: f32 = rows.iter().zip(&expansions).map(|(r, e)| row_h(r, e)).sum();
+    let height = 1. + 8. + head + 4. + 1. + 6. + body + 6. + lines(&steps) * LINE + 8. + 1.;
+    let r = Rect::from_min_size(
+        area.right_bottom() - vec2(8. + width, 8. + height),
+        vec2(width, height),
+    );
+    // Swallow clicks on the panel so the canvas beneath keeps its selection.
+    ui.interact(r, Id::new("ct-detail"), Sense::click());
+    let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    p.rect_filled(r, 0., T::PANEL);
+    dotted_in(&p, r, T::INK);
+    rec.node(
+        || "detail".into(),
+        r,
+        NodeStyle::new().fill(T::PANEL).border(Line::dotted(T::INK)),
+    );
+    let ctx = ui.ctx().clone();
+    let x = r.left() + 11.;
+    let top = r.top() + 9.;
+    let text =
+        |p: &Painter, at: Pos2, t: &str, font: FontSpec, color: Color32, wrap: Option<f32>| {
+            let g = css_galley(&ctx, t, font, 0., LINE, color, wrap);
+            p.galley(at + vec2(0., half_leading(&ctx, font, LINE)), g, color);
+        };
+    let bold = FontSpec::new(12., 700);
+    let plain = FontSpec::mono(12.);
+    let tr = Rect::from_min_size(pos2(x, top + (head - LINE) / 2.), vec2(w(&title), LINE));
+    text(&p, tr.min, &title, bold, T::INK, None);
+    rec.node(
+        || "detail.title".into(),
+        tr,
+        NodeStyle::new().text(&title, bold, T::INK),
+    );
+    let close = Rect::from_min_size(
+        pos2(r.right() - 11. - CLOSE.x, top + (head - CLOSE.y) / 2.),
+        CLOSE,
+    );
+    let closed = close_button(ui, rec, "detail.close".into(), close, 0);
+    let rule = top + head + 4.;
+    crate::theme::dots(&p, pos2(x, rule), pos2(x + inner, rule));
+    let mut y = rule + 1. + 6.;
+    for (row, e) in rows.iter().zip(&expansions) {
+        let h = row_h(row, e);
+        let rr = Rect::from_min_size(pos2(x, y), vec2(inner, h));
+        let key = row.key.clone();
+        rec.node(
+            || format!("detail.row[{key}]"),
+            Rect::from_min_size(rr.min, vec2(inner, h)),
+            NodeStyle::new(),
+        );
+        let clicked = row.arg
+            && ui
+                .interact(
+                    Rect::from_min_size(rr.min, vec2(inner, LINE)),
+                    Id::new(("ct-var", &key)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked();
+        if clicked && !state.expanded.remove(&key) {
+            state.expanded.insert(key.clone());
+        }
+        let kr = Rect::from_min_size(rr.min, vec2(w(&key), LINE));
+        text(&p, kr.min, &key, plain, T::INK_SOFT, None);
+        rec.node(
+            || format!("detail.row[{key}].key"),
+            kr,
+            NodeStyle::new().text(&key, plain, T::INK_SOFT),
+        );
+        let vw = w(&row.value).min(inner - w(&key) - 8.);
+        let vr = if w(&key) + 8. + w(&row.value) > inner {
+            Rect::from_min_size(pos2(x, y + LINE), vec2(inner, lines(&row.value) * LINE))
+        } else {
+            Rect::from_min_size(pos2(rr.right() - vw, y), vec2(vw, LINE))
+        };
+        let g = css_galley(
+            &ctx,
+            &row.value,
+            bold,
+            0.,
+            LINE,
+            T::INK,
+            Some(vr.width() + 0.5),
+        );
+        p.galley(vr.min + vec2(0., half_leading(&ctx, bold, LINE)), g, T::INK);
+        rec.node(
+            || format!("detail.row[{key}].value"),
+            vr,
+            NodeStyle::new().text(&row.value, bold, T::INK),
+        );
+        if let Some(lines) = e {
+            let ir = Rect::from_min_max(
+                pos2(x, vr.bottom() + 4.),
+                pos2(rr.right(), rr.bottom() - 6.),
+            );
+            p.rect_filled(ir, 0., T::PANEL);
+            dotted_in(&p, ir, T::INK);
+            for (i, l) in lines.iter().enumerate() {
+                let color = if i == 0 { T::INK_SOFT } else { T::INK };
+                text(
+                    &p,
+                    ir.min + vec2(7., 7. + i as f32 * LINE),
+                    l,
+                    plain,
+                    color,
+                    None,
+                );
+            }
+        }
+        y += h;
+    }
+    let sr = Rect::from_min_size(pos2(x, y + 6.), vec2(inner, lines(&steps) * LINE));
+    text(&p, sr.min, &steps, plain, T::INK_SOFT, Some(inner + 0.5));
+    rec.node(
+        || "detail.steps".into(),
+        sr,
+        NodeStyle::new().text(&steps, plain, T::INK_SOFT),
+    );
+    // Esc (`useEscape`) is handled with the other shortcuts in `root`.
+    closed
 }
-
-#[allow(dead_code)]
-fn _assert_node_type(_: &CallTreeNode) {}

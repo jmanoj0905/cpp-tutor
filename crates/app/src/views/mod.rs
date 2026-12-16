@@ -12,6 +12,7 @@ mod help;
 pub mod memory_pane;
 pub mod node_detail;
 mod palette;
+pub mod panels;
 pub mod root;
 pub mod shape_panel;
 pub mod stdout_pane;

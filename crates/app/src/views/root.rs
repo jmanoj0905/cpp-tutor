@@ -1,7 +1,4 @@
-use super::{
-    code_pane, divider, editor_pane::Editor, files, help, memory_pane, palette, stdout_pane,
-    ub_pane, vcr,
-};
+use super::{code_pane, divider, editor_pane::Editor, files, help, palette, vcr};
 use crate::{
     keymap::*,
     run::{reads_stdin, RunState},
@@ -10,8 +7,7 @@ use crate::{
     theme::{css_galley, css_text, half_leading, text, Theme as T},
 };
 use eframe::egui::*;
-use layout::{shell, Chip, DpChip};
-use memory_pane::MemoryAction;
+use layout::shell;
 use runner::EnvStatus;
 use std::time::Instant;
 fn pane(ui: &mut Ui, r: Rect, id: &str) -> Ui {
@@ -103,12 +99,13 @@ fn shortcuts(ctx: &Context, s: &mut AppState) {
     for a in actions {
         if a == Action::Stop {
             let p = &mut s.panels;
+            // An open inspector takes Esc before Stop does (`useEscape`).
             let closed = match p.view {
-                View::Calls | View::Log => p.calls.close_detail(),
+                View::CallTree => p.calls.close_detail(),
                 View::Graph => p.graph.selected.take().is_some(),
-                View::Shapes => p.shapes.selected.take().is_some(),
-                View::Dp => p.dp.selected.take().is_some(),
-                _ => false,
+                View::Memory => {
+                    p.shapes.selected.take().is_some() || p.dp.selected.take().is_some()
+                }
             };
             if closed {
                 continue;
@@ -197,268 +194,7 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
             }
             code_pane::show(&mut pane(ui, left, "source-pane"), s, editor);
             if let Some(session) = s.run.session().cloned() {
-                let step = s.player.index;
-                let font = s.settings.font_size.px();
-                let error = session.error_at(step);
-                let label = session.label();
-                let diagnosis_height = (right.height() * 0.32).min(185.);
-                let output = session.stdout_at(step);
-                let fixed = shell::DIVIDER
-                    + if label.is_some() { 48. } else { 0. }
-                    + if error.is_some() {
-                        diagnosis_height + 11.
-                    } else {
-                        0.
-                    };
-                let output_h = stdout_pane::height(
-                    stdout_pane::content_height(ctx, output, font, right.width()),
-                    right.height(),
-                    s.panels.stdout_fraction,
-                    fixed,
-                    s.panels.below,
-                );
-                let region = Rect::from_min_size(right.min, vec2(right.width(), output_h));
-                stdout_pane::show(
-                    &mut pane(ui, region, "stdout-pane"),
-                    output,
-                    font,
-                    &mut s.scene,
-                );
-                // `.divider-h` under it: drags the region between 8 % and
-                // 60 % of the column; a double click returns it to auto.
-                let grip =
-                    Rect::from_min_size(region.left_bottom(), vec2(right.width(), shell::DIVIDER));
-                let drag = ui
-                    .interact(grip, Id::new("stdout-divider"), Sense::click_and_drag())
-                    .on_hover_cursor(CursorIcon::ResizeVertical);
-                if drag.double_clicked() {
-                    s.panels.stdout_fraction = None;
-                } else if drag.dragged() {
-                    if let Some(at) = drag.interact_pointer_pos() {
-                        s.panels.stdout_fraction = Some(shell::split_from_pointer(
-                            at.y,
-                            right.top(),
-                            right.height(),
-                            0.08,
-                            0.6,
-                        ));
-                    }
-                }
-                s.scene
-                    .node(|| "divider.stdout".into(), grip, NodeStyle::new());
-                // The panels below scroll, and egui snaps a scroll area's
-                // content to whole pixels: start them on a whole point so a
-                // scene is the same at every scale (the stdout region keeps
-                // its exact, fractional height). The memory canvas then
-                // draws `nudge` lower, at the site's exact offset.
-                let mut top = grip.bottom().floor();
-                let nudge = grip.bottom() - top;
-                if let Some(label) = label {
-                    let rect = Rect::from_min_size(
-                        pos2(right.left() + 8., top + 4.),
-                        vec2(right.width() - 16., 44.),
-                    );
-                    let mut limit = pane(ui, rect, "label");
-                    let font = FontSpec::ui_body(&limit);
-                    let shown = limit.label(RichText::new(label).color(T::RED));
-                    s.scene.node(
-                        || "limit".into(),
-                        shown.rect,
-                        NodeStyle::new().text(label, font, T::RED),
-                    );
-                    top = rect.bottom();
-                }
-                if let Some(error) = error {
-                    let rect = Rect::from_min_size(
-                        pos2(right.left() + 8., top + 6.),
-                        vec2(right.width() - 16., diagnosis_height),
-                    );
-                    ub_pane::show(&mut pane(ui, rect, "diagnosis"), error, &mut s.scene);
-                    top = rect.bottom() + 5.;
-                }
-                // `.panel-tabs`: 27 tall with an 8px bottom margin, so the
-                // memory pane starts 35 below the stdout divider (the strip's
-                // own look is Task 10's).
-                let strip = Rect::from_min_size(
-                    pos2(right.left() + 8., top),
-                    vec2(right.width() - 16., 27.),
-                );
-                s.scene.node(|| "tabs".into(), strip, NodeStyle::new());
-                ScrollArea::horizontal().id_salt("views").show(
-                    &mut pane(ui, strip, "tabs"),
-                    |ui| {
-                        let viewport = s.scene.clip(ui.clip_rect());
-                        ui.horizontal(|ui| {
-                            for (view, title, id) in [
-                                (View::Memory, "Memory", "tabs.memory"),
-                                (View::Calls, "Call tree", "tabs.calltree"),
-                                (View::Log, "Call log", "tabs.calllog"),
-                                (View::Heap, "Heap", "tabs.heap"),
-                                (View::Shapes, "Shapes", "tabs.shapes"),
-                                (View::Graph, "Graph", "tabs.graph"),
-                                (View::Dp, "DP", "tabs.dp"),
-                            ] {
-                                let (tab, _) = ui.allocate_exact_size(
-                                    vec2(
-                                        title.len() as f32
-                                            * layout::Metrics::for_font_px(12.).char_w
-                                            + 14.,
-                                        24.,
-                                    ),
-                                    Sense::hover(),
-                                );
-                                let current = view == s.panels.view;
-                                if current {
-                                    ui.painter().rect_filled(tab, 0., T::YELLOW);
-                                }
-                                if scene::button(
-                                    ui,
-                                    &mut s.scene,
-                                    || id.into(),
-                                    tab,
-                                    title,
-                                    current.then_some(T::YELLOW),
-                                ) {
-                                    s.panels.view = view;
-                                }
-                            }
-                        });
-                        s.scene.clip(viewport);
-                    },
-                );
-                let rect = Rect::from_min_max(pos2(right.left(), strip.bottom() + 8.), right.max);
-                let mut body = pane(ui, rect.shrink(9.), "analysis");
-                let panels = &mut s.panels;
-                match panels.view {
-                    View::Memory | View::Heap => {
-                        // Each tracked table's dp chip, once the analysis is in.
-                        let dp = if panels.ready {
-                            session
-                                .dp()
-                                .tables
-                                .keys()
-                                .filter_map(|id| {
-                                    let chip = match s.chips.label(&session, id)? {
-                                        "dp" => DpChip::Promote,
-                                        _ => DpChip::Demote,
-                                    };
-                                    Some((id.clone(), chip))
-                                })
-                                .collect()
-                        } else {
-                            Default::default()
-                        };
-                        s.frames.set_dp(dp);
-                        if let Some(frame) = s.frames.show(ctx, &session, step, rect.width(), font)
-                        {
-                            s.rendered = true;
-                            if panels.view == View::Heap {
-                                super::heap_tree::show(
-                                    &mut body,
-                                    &frame.model,
-                                    &frame.changes,
-                                    None,
-                                );
-                            } else {
-                                panels.below =
-                                    Some(rect.top() - top + frame.geometry.content_size.1);
-                                let clicked = memory_pane::paint(
-                                    &mut pane(ui, rect, "memory"),
-                                    &frame.model,
-                                    &frame.geometry,
-                                    step,
-                                    nudge,
-                                    &mut s.scene,
-                                );
-                                if let Some(id) = panels.heap.as_ref() {
-                                    if super::heap_tree::popup(
-                                        ctx,
-                                        &frame.model,
-                                        &frame.changes,
-                                        id,
-                                    ) {
-                                        panels.heap = None;
-                                    }
-                                }
-                                if let Some(action) = clicked {
-                                    match action {
-                                        MemoryAction::Chip(i, Chip::CharView(_)) => {
-                                            s.frames.toggle(i)
-                                        }
-                                        MemoryAction::Chip(i, Chip::Tree) => {
-                                            let cell = frame.model.cells.cell(i);
-                                            panels.heap =
-                                                Some(frame.model.cells.get(cell.id).to_owned());
-                                        }
-                                        MemoryAction::Chip(i, Chip::Dp | Chip::Raw) => {
-                                            let cell = frame.model.cells.cell(i);
-                                            let id = frame.model.cells.get(cell.id).to_owned();
-                                            match s.chips.toggle(&session, &id, s.automated) {
-                                                Ok(true) => {
-                                                    panels.dp.table = Some(id);
-                                                    panels.dp.selected = None;
-                                                    panels.view = View::Dp;
-                                                }
-                                                Ok(false) => {}
-                                                Err(e) => {
-                                                    s.error = Some(format!(
-                                                        "Saving table preference failed · {e}"
-                                                    ))
-                                                }
-                                            }
-                                        }
-                                        MemoryAction::Expand(id) => s.frames.expand(&id),
-                                        MemoryAction::Internals(id) => {
-                                            s.frames.toggle_internals(&id)
-                                        }
-                                        MemoryAction::Split(f) => s.frames.set_split(f),
-                                    }
-                                    ctx.request_repaint()
-                                }
-                            }
-                        }
-                    }
-                    _ if !panels.ready => {
-                        body.monospace(if panels.work.as_ref().is_some_and(|w| w.failed) {
-                            "Analysis failed"
-                        } else {
-                            "Updating…"
-                        });
-                    }
-                    view => {
-                        s.rendered = true;
-                        match view {
-                            View::Calls | View::Log => super::call_tree::show(
-                                &mut body,
-                                &session,
-                                step,
-                                &mut panels.calls,
-                                view == View::Log,
-                            ),
-                            View::Shapes => super::shape_panel::show(
-                                &mut body,
-                                &session,
-                                step,
-                                &mut panels.shapes,
-                            ),
-                            View::Graph => super::graph_panel::show(
-                                &mut body,
-                                &session,
-                                step,
-                                &mut panels.graph,
-                            ),
-                            View::Dp => super::dp_panel::show(
-                                &mut body,
-                                &session,
-                                step,
-                                &mut panels.dp,
-                                &s.chips,
-                                s.automated,
-                            ),
-                            _ => unreachable!(),
-                        }
-                    }
-                }
+                super::panels::right_column(ui, ctx, s, &session, right);
             } else {
                 let rec = &mut s.scene;
                 let id = |id: &'static str| move || id.to_owned();

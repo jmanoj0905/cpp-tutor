@@ -16,7 +16,8 @@ impl Theme {
     pub const BLUE: Color32 = Color32::from_rgb(0x24, 0x52, 0xcc);
     pub const BLUE_PALE: Color32 = Color32::from_rgb(0xdb, 0xe6, 0xff);
     pub const BLUE_DEEP: Color32 = Color32::from_rgb(0x13, 0x27, 0x6b);
-    /// "Current": a changed value, the current frame and call.
+    /// "Current": a changed value, the current code line, and the current
+    /// call in the call *log* (the call tree marks it `--blue-pale`).
     pub const YELLOW: Color32 = Color32::from_rgb(0xf2, 0xb1, 0x00);
 
     /// `.cm-line.cm-just-executed`: rgba(46, 139, 61, 0.12).
@@ -39,6 +40,8 @@ impl Theme {
     pub const BACKDROP: Color32 = Color32::from_rgba_unmultiplied_const(26, 26, 26, 89);
     /// `.run:hover` text: `#fff`.
     pub const WHITE: Color32 = Color32::WHITE;
+    /// CSS `transparent` (an unselected tab's bottom border).
+    pub const TRANSPARENT: Color32 = Color32::TRANSPARENT;
     /// The browser's default button face (`.help-close` has no rule of its
     /// own, so Chrome draws it): `#efefef` …
     pub const BUTTON_FACE: Color32 = Color32::from_rgb(0xef, 0xef, 0xef);

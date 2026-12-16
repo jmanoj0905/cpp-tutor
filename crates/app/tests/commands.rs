@@ -44,13 +44,7 @@ fn context_ranking_dynamic_jump_and_recents() {
 #[test]
 fn analysis_commands_are_trace_only() {
     let settings = Settings::default();
-    for id in [
-        "toggle-tree",
-        "call-log",
-        "show-graph",
-        "show-dp",
-        "show-shapes",
-    ] {
+    for id in ["toggle-tree", "call-log", "show-graph", "show-memory"] {
         assert!(
             commands(true, &settings, Lang::Cpp, "")
                 .iter()

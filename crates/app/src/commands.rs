@@ -93,13 +93,14 @@ pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Comma
             "T",
             "View",
         );
+        // The site's three tabs (and the log sub-tab). Shapes, DP tables
+        // and the priority-queue tree are drawn inside Memory, as on the
+        // site, so they have no command of their own; "Graph" does nothing
+        // for a program whose Graph tab is hidden.
         for (id, title) in [
             ("show-memory", "Memory"),
             ("call-log", "Call log"),
-            ("show-shapes", "Lists, trees and tries"),
             ("show-graph", "Graph and grid"),
-            ("show-dp", "DP tables"),
-            ("show-heap", "Priority queue tree"),
         ] {
             add(id, title, "", "", "View");
         }

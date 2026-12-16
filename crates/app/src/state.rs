@@ -76,16 +76,55 @@ impl<T: Send + 'static> Background<T> {
     }
 }
 
+/// The site's top-level panel tabs (`App.tsx` `tab`): Memory, Call Tree,
+/// and Graph when the program is graph-shaped. Shapes, DP tables and the
+/// priority-queue tree live inside Memory, as on the site.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum View {
     #[default]
     Memory,
-    Calls,
-    Log,
-    Shapes,
+    CallTree,
     Graph,
-    Dp,
-    Heap,
+}
+/// The Call Tree tab's `tree | log` sub-tabs (`App.tsx` `treeMode`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum TreeMode {
+    #[default]
+    Tree,
+    Log,
+}
+/// What the background pass found that the tabs need.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Found {
+    /// `graphAvailable`: a confirmed pointer tree, list or trie, or graph
+    /// content (a heap, or a matrix or edge list in graph-reading code) at
+    /// any step.
+    pub graph: bool,
+    /// `callTree.hasRecursion`.
+    pub recursion: bool,
+}
+/// `graphAvailable` from `App.tsx`, over the whole trace.
+pub fn graph_available(session: &engine::Session) -> bool {
+    use engine::analysis::{graph, shapes::ShapeKind};
+    if session
+        .shape_info()
+        .confirmed
+        .values()
+        .any(|k| matches!(k, ShapeKind::Tree | ShapeKind::List | ShapeKind::Trie))
+    {
+        return true;
+    }
+    let matrices = graph::detect::has_graph_code(session.source());
+    let mut arena = engine::model::CellArena::default();
+    for step in 0..session.rows() {
+        let m = session.model_at(step, &mut arena);
+        let hit = graph::has_graph_content(&m, matrices);
+        arena = m.into_arena();
+        if hit {
+            return true;
+        }
+    }
+    false
 }
 #[derive(Default)]
 pub struct Panels {
@@ -94,19 +133,24 @@ pub struct Panels {
     /// last drawn, which the column's flex sizing shrinks with stdout.
     pub below: Option<f32>,
     pub view: View,
+    pub tree_mode: TreeMode,
+    /// `treeSeen`: the Call Tree tab has been opened this trace, which
+    /// clears its recursion dot.
+    pub tree_seen: bool,
+    pub found: Found,
     pub calls: crate::views::call_tree::State,
     pub shapes: crate::views::shape_panel::State,
     pub heap: Option<String>,
     pub dp: crate::views::dp_panel::State,
     pub graph: crate::views::graph_panel::State,
-    pub work: Option<Background<()>>,
+    pub work: Option<Background<Found>>,
     pub ready: bool,
 }
 impl Panels {
     fn start(session: std::sync::Arc<engine::Session>) -> Self {
         Self {
             work: Some(Background::start(move || {
-                session.call_tree();
+                let recursion = session.call_tree().has_recursion;
                 session.shape_info();
                 session.graph_history();
                 let dp = session.dp();
@@ -114,9 +158,35 @@ impl Panels {
                     dp.read_steps(&session, c);
                     dp.cone(&session, c);
                 }
+                Found {
+                    graph: graph_available(&session),
+                    recursion,
+                }
             })),
             ..Self::default()
         }
+    }
+    /// `openTab`: switches the panel; opening Call Tree clears its dot.
+    pub fn open(&mut self, view: View) {
+        if view == View::Graph && !self.found.graph {
+            return;
+        }
+        self.view = view;
+        if view == View::CallTree {
+            self.tree_seen = true
+        }
+    }
+    /// The tabs the strip shows, in order.
+    pub fn tabs(&self) -> Vec<View> {
+        let mut tabs = vec![View::Memory, View::CallTree];
+        if self.found.graph {
+            tabs.push(View::Graph)
+        }
+        tabs
+    }
+    /// Whether Call Tree carries its yellow dot (`tab-dot`).
+    pub fn tree_dot(&self) -> bool {
+        self.found.recursion && !self.tree_seen
     }
 }
 pub struct AppState {
@@ -272,7 +342,8 @@ impl AppState {
             }
         }
         if let Some(work) = self.panels.work.as_mut() {
-            if work.poll().is_some() {
+            if let Some(found) = work.poll() {
+                self.panels.found = *found;
                 self.panels.ready = true;
                 self.panels.work = None;
             } else if !work.failed {
@@ -449,13 +520,13 @@ impl AppState {
                 self.help = !self.help;
                 self.focus = self.editable() && !self.help;
             }
-            ToggleTree => {
-                self.panels.view = if self.panels.view == View::Calls {
-                    View::Memory
-                } else {
-                    View::Calls
-                }
-            }
+            // `toggleTree`: Memory opens Call Tree; any other tab (Call
+            // Tree or Graph) returns to Memory.
+            ToggleTree => self.panels.open(if self.panels.view == View::Memory {
+                View::CallTree
+            } else {
+                View::Memory
+            }),
             CloseHeap => self.panels.heap = None,
             FontBigger | FontSmaller | FontReset => {
                 let f = self.settings.font_size;
@@ -517,13 +588,13 @@ impl AppState {
             "ln-rel" => self.settings.line_numbers = LineNumbers::Relative,
             "ln-abs" => self.settings.line_numbers = LineNumbers::Absolute,
             "clear-bp" => self.player.clear(),
-            "show-memory" => self.panels.view = View::Memory,
+            "show-memory" => self.panels.open(View::Memory),
             "toggle-tree" => self.act(Action::ToggleTree),
-            "show-graph" => self.panels.view = View::Graph,
-            "show-shapes" => self.panels.view = View::Shapes,
-            "show-heap" => self.panels.view = View::Heap,
-            "show-dp" => self.panels.view = View::Dp,
-            "call-log" => self.panels.view = View::Log,
+            "show-graph" => self.panels.open(View::Graph),
+            "call-log" => {
+                self.panels.open(View::CallTree);
+                self.panels.tree_mode = TreeMode::Log
+            }
             "record-ahead" => {
                 self.settings.record_ahead = !self.settings.record_ahead;
                 if !self.settings.record_ahead {

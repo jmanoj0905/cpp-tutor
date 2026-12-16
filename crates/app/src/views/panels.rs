@@ -1,0 +1,358 @@
+//! The right column in trace mode, in the site's arrangement (`App.tsx`):
+//! stdout, its divider, the UB panel on a faulting step, the `Memory |
+//! Call Tree | Graph` strip, then the chosen panel. Shapes, DP tables and
+//! the priority-queue tree are drawn inside Memory.
+use super::{memory_pane, stdout_pane, ub_pane};
+use crate::{
+    scene::{FontSpec, Line, NodeStyle, SceneRecorder},
+    state::{AppState, TreeMode, View},
+    theme::{css_galley, half_leading, Theme as T},
+};
+use eframe::egui::*;
+use engine::Session;
+use layout::{panels as geo, shell, Chip, DpChip};
+use memory_pane::MemoryAction;
+use std::sync::Arc;
+
+pub(super) fn pane(ui: &mut Ui, r: Rect, id: &str) -> Ui {
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .id_salt(id)
+            .max_rect(r)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.set_clip_rect(r.intersect(ui.clip_rect()));
+    child
+}
+
+fn er(r: layout::Rect) -> Rect {
+    Rect::from_min_max(pos2(r.left, r.top), pos2(r.right, r.bottom))
+}
+
+/// One tab strip: `(id, label, selected, dot)` per tab, from `at`, the
+/// strip `width` wide. Returns the index of a clicked tab.
+pub fn strip(
+    ui: &mut Ui,
+    rec: &mut SceneRecorder,
+    id: &'static str,
+    at: Pos2,
+    width: f32,
+    items: &[(&'static str, &str, bool, bool)],
+) -> Option<usize> {
+    let r = Rect::from_min_size(at, vec2(width, geo::STRIP_H));
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    crate::theme::dots(
+        &p,
+        r.left_bottom() - vec2(0., 1.),
+        r.right_bottom() - vec2(0., 1.),
+    );
+    let none = Line::NONE;
+    rec.node(
+        || id.into(),
+        r,
+        NodeStyle::new().sides(none, none, Line::dotted(T::INK), none),
+    );
+    let pairs: Vec<_> = items.iter().map(|(_, l, _, d)| (*l, *d)).collect();
+    let rects = geo::tabs(at.x, at.y, &pairs);
+    let font = FontSpec::mono(12.);
+    let mut clicked = None;
+    for (i, ((tid, label, selected, dot), tr)) in items.iter().zip(rects).enumerate() {
+        let tab = er(tr);
+        let response = ui
+            .interact(tab, Id::new((id, i)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        // `:hover` and `[aria-selected]` read ink; the rest ink-soft.
+        let color = if *selected || response.hovered() {
+            T::INK
+        } else {
+            T::INK_SOFT
+        };
+        let g = css_galley(ui.ctx(), label, font, 0., 16., color, None);
+        let lead = half_leading(ui.ctx(), font, 16.);
+        p.galley(tab.min + vec2(geo::TAB_PAD_X, 4. + lead), g, color);
+        let edge = if *selected { T::BLUE } else { T::TRANSPARENT };
+        if *selected {
+            p.rect_filled(
+                Rect::from_min_max(pos2(tab.left(), tab.bottom() - 2.), tab.max),
+                0.,
+                T::BLUE,
+            );
+        }
+        rec.node(
+            || (*tid).into(),
+            tab,
+            NodeStyle::new()
+                .sides(Line::NONE, Line::NONE, Line::solid(2., edge), Line::NONE)
+                .text(label, font, color),
+        );
+        if *dot {
+            let d = er(geo::tab_dot(tr, label));
+            p.circle_filled(d.center(), geo::DOT / 2., T::YELLOW);
+            rec.node(|| format!("{tid}.dot"), d, NodeStyle::new().fill(T::YELLOW));
+        }
+        if response.clicked() {
+            clicked = Some(i)
+        }
+    }
+    clicked
+}
+
+/// Stdout, the UB panel, the tabs and the panel below them.
+pub fn right_column(
+    ui: &mut Ui,
+    ctx: &Context,
+    s: &mut AppState,
+    session: &Arc<Session>,
+    right: Rect,
+) {
+    let step = s.player.index;
+    let font = s.settings.font_size.px();
+    let diagnosis = session.error_at(step).and_then(ub_pane::diagnose);
+    let label = session.label();
+    // `.ub-panel { flex: 0 0 auto; max-height: 40% }`.
+    let ub_h = diagnosis.as_ref().map(|d| {
+        ub_pane::layout(d, right.width(), step)
+            .height
+            .min(right.height() * 0.4)
+    });
+    let output = session.stdout_at(step);
+    let fixed = shell::DIVIDER + if label.is_some() { 48. } else { 0. } + ub_h.unwrap_or(0.);
+    let output_h = stdout_pane::height(
+        stdout_pane::content_height(ctx, output, font, right.width()),
+        right.height(),
+        s.panels.stdout_fraction,
+        fixed,
+        s.panels.below,
+    );
+    let region = Rect::from_min_size(right.min, vec2(right.width(), output_h));
+    stdout_pane::show(
+        &mut pane(ui, region, "stdout-pane"),
+        output,
+        font,
+        &mut s.scene,
+    );
+    // `.divider-h` under it: drags the region between 8 % and 60 % of the
+    // column; a double click returns it to auto.
+    let grip = Rect::from_min_size(region.left_bottom(), vec2(right.width(), shell::DIVIDER));
+    let drag = ui
+        .interact(grip, Id::new("stdout-divider"), Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::ResizeVertical);
+    if drag.double_clicked() {
+        s.panels.stdout_fraction = None;
+    } else if drag.dragged() {
+        if let Some(at) = drag.interact_pointer_pos() {
+            s.panels.stdout_fraction = Some(shell::split_from_pointer(
+                at.y,
+                right.top(),
+                right.height(),
+                0.08,
+                0.6,
+            ));
+        }
+    }
+    s.scene
+        .node(|| "divider.stdout".into(), grip, NodeStyle::new());
+    let mut top = grip.bottom();
+    if let Some(label) = label {
+        let rect = Rect::from_min_size(
+            pos2(right.left() + 8., top + 4.),
+            vec2(right.width() - 16., 44.),
+        );
+        let mut limit = pane(ui, rect, "label");
+        let font = FontSpec::ui_body(&limit);
+        let shown = limit.label(RichText::new(label).color(T::RED));
+        s.scene.node(
+            || "limit".into(),
+            shown.rect,
+            NodeStyle::new().text(label, font, T::RED),
+        );
+        top = rect.bottom();
+    }
+    if let (Some(d), Some(h)) = (diagnosis.as_ref(), ub_h) {
+        let rect = Rect::from_min_size(pos2(right.left(), top), vec2(right.width(), h));
+        ub_pane::show(ui, rect, d, step, &mut s.scene);
+        top = rect.bottom();
+    }
+    // `.panel-tabs`: Memory, Call Tree (with its recursion dot until first
+    // opened), and Graph when the program is graph-shaped.
+    let tabs = s.panels.tabs();
+    let dot = s.panels.tree_dot();
+    let items: Vec<_> = tabs
+        .iter()
+        .map(|v| match v {
+            View::Memory => ("tabs.memory", "Memory", *v == s.panels.view, false),
+            View::CallTree => ("tabs.calltree", "Call Tree", *v == s.panels.view, dot),
+            View::Graph => ("tabs.graph", "Graph", *v == s.panels.view, false),
+        })
+        .collect();
+    if let Some(i) = strip(
+        ui,
+        &mut s.scene,
+        "tabs",
+        pos2(right.left(), top),
+        right.width(),
+        &items,
+    ) {
+        s.panels.open(tabs[i]);
+    }
+    top += geo::STRIP_H;
+    let strip_top = top - geo::STRIP_H;
+    let view = s.panels.view;
+    // `.panel-tabs`' 8px margin, then the panel.
+    top += geo::STRIP_GAP;
+    // The panels below scroll, and egui snaps a scroll area's content to
+    // whole pixels: start them on a whole point so a scene is the same at
+    // every scale. The memory canvas then draws `nudge` lower, at the
+    // site's exact offset.
+    let floor = top.floor();
+    let nudge = top - floor;
+    let rect = Rect::from_min_max(pos2(right.left(), floor), right.max);
+    match view {
+        View::Memory => memory(ui, ctx, s, session, step, font, rect, nudge, strip_top),
+        _ if !s.panels.ready => {
+            let mut body = pane(ui, rect.shrink(9.), "analysis");
+            body.monospace(if s.panels.work.as_ref().is_some_and(|w| w.failed) {
+                "Analysis failed"
+            } else {
+                "Updating…"
+            });
+        }
+        View::CallTree => {
+            s.rendered = true;
+            let mode = s.panels.tree_mode;
+            let items = [
+                ("tabs.tree", "tree", mode == TreeMode::Tree, false),
+                ("tabs.log", "log", mode == TreeMode::Log, false),
+            ];
+            if let Some(i) = strip(
+                ui,
+                &mut s.scene,
+                "tabs.mode",
+                pos2(right.left(), top),
+                right.width(),
+                &items,
+            ) {
+                s.panels.tree_mode = [TreeMode::Tree, TreeMode::Log][i];
+            }
+            let body = Rect::from_min_max(pos2(right.left(), top + geo::STRIP_H), right.max);
+            // Flex basis: strip, gap, mode strip and the SVG's default
+            // 150px (plus its border): the region itself is `flex: 1`.
+            s.panels.below = Some(geo::STRIP_H + geo::STRIP_GAP + geo::STRIP_H + 152.);
+            super::call_tree::show(
+                &mut pane(ui, body, "calltree"),
+                session,
+                step,
+                &mut s.panels.calls,
+                s.panels.tree_mode == TreeMode::Log,
+                &mut s.scene,
+            );
+        }
+        View::Graph => {
+            s.rendered = true;
+            // Flex basis: strip, gap, then the panel's content (its view
+            // strip, the square SVG at most 560 wide, the detail line).
+            let detail = if s.panels.graph.selected.is_some() {
+                22.5
+            } else {
+                0.
+            };
+            s.panels.below = Some(
+                geo::STRIP_H
+                    + geo::STRIP_GAP
+                    + geo::STRIP_H
+                    + 8.
+                    + (right.width() - 16.).min(560.)
+                    + detail
+                    + 8.,
+            );
+            super::graph_panel::show(
+                &mut pane(ui, rect, "graph"),
+                session,
+                step,
+                &mut s.panels.graph,
+                &mut s.scene,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn memory(
+    ui: &mut Ui,
+    ctx: &Context,
+    s: &mut AppState,
+    session: &Arc<Session>,
+    step: usize,
+    font: f32,
+    rect: Rect,
+    nudge: f32,
+    strip_top: f32,
+) {
+    let panels = &mut s.panels;
+    // Each tracked table's dp chip, once the analysis is in.
+    let dp = if panels.ready {
+        session
+            .dp()
+            .tables
+            .keys()
+            .filter_map(|id| {
+                let chip = match s.chips.label(session, id)? {
+                    "dp" => DpChip::Promote,
+                    _ => DpChip::Demote,
+                };
+                Some((id.clone(), chip))
+            })
+            .collect()
+    } else {
+        Default::default()
+    };
+    s.frames.set_dp(dp);
+    let Some(frame) = s.frames.show(ctx, session, step, rect.width(), font) else {
+        return;
+    };
+    s.rendered = true;
+    // The flex basis of everything under stdout: strip, gap and memory.
+    panels.below = Some(rect.top() + nudge - strip_top + frame.geometry.content_size.1);
+    let clicked = memory_pane::paint(
+        &mut pane(ui, rect, "memory"),
+        &frame.model,
+        &frame.geometry,
+        step,
+        nudge,
+        &mut s.scene,
+    );
+    if let Some(id) = panels.heap.as_ref() {
+        let window = ctx.content_rect();
+        if super::heap_tree::popup(
+            ui,
+            window,
+            &frame.model,
+            &frame.changes,
+            id,
+            step,
+            &mut s.scene,
+        ) {
+            panels.heap = None;
+        }
+    }
+    if let Some(action) = clicked {
+        match action {
+            MemoryAction::Chip(i, Chip::CharView(_)) => s.frames.toggle(i),
+            MemoryAction::Chip(i, Chip::Tree) => {
+                let cell = frame.model.cells.cell(i);
+                panels.heap = Some(frame.model.cells.get(cell.id).to_owned());
+            }
+            MemoryAction::Chip(i, Chip::Dp | Chip::Raw) => {
+                let cell = frame.model.cells.cell(i);
+                let id = frame.model.cells.get(cell.id).to_owned();
+                if let Err(e) = s.chips.toggle(session, &id, s.automated) {
+                    s.error = Some(format!("Saving table preference failed · {e}"))
+                }
+            }
+            MemoryAction::Expand(id) => s.frames.expand(&id),
+            MemoryAction::Internals(id) => s.frames.toggle_internals(&id),
+            MemoryAction::Split(f) => s.frames.set_split(f),
+        }
+        ctx.request_repaint()
+    }
+}

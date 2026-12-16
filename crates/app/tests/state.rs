@@ -56,6 +56,7 @@ fn enter_trace_paints_memory_while_analysis_is_blocked() {
     let (tx, rx) = std::sync::mpsc::channel();
     state.panels.work = Some(Background::start(move || {
         rx.recv_timeout(Duration::from_millis(500)).ok();
+        Default::default()
     }));
     let mut editor = Editor::default();
     let start = Instant::now();
@@ -69,16 +70,10 @@ fn enter_trace_paints_memory_while_analysis_is_blocked() {
     assert_eq!(state.player.index, 0);
     assert!(!state.panels.ready);
     state.act(Action::ToggleTree);
-    assert_eq!(state.panels.view, View::Calls);
+    assert_eq!(state.panels.view, View::CallTree);
     state.act(Action::ToggleTree);
     assert_eq!(state.panels.view, View::Memory);
-    for id in [
-        "call-log",
-        "show-shapes",
-        "show-graph",
-        "show-dp",
-        "show-heap",
-    ] {
+    for id in ["call-log", "show-graph", "show-memory"] {
         state.command(id, None);
         assert_eq!(state.player.index, 0);
     }
@@ -667,5 +662,343 @@ mod shell {
         frame(&ctx, &mut s, &mut e, vec![Event::PointerMoved(row1)]);
         let nodes = frame(&ctx, &mut s, &mut e, vec![]);
         assert_eq!(selected(&nodes), ["palette.row[1]"]);
+    }
+}
+
+// ---- Panels in the site's arrangement (UI parity Task 10) ---------------
+
+mod panels {
+    use cpp_tutor_app::{
+        keymap::{resolve_shortcut, Action, KeyDescriptor, ShortcutContext},
+        state::{AppState, Found, Panels, TreeMode, View},
+    };
+
+    /// `App.tsx`: the strip is Memory | Call Tree, Memory selected, and a
+    /// click on a tab switches the panel.
+    #[test]
+    fn tabs_are_memory_and_call_tree() {
+        let mut p = Panels::default();
+        assert_eq!(p.tabs(), vec![View::Memory, View::CallTree]);
+        assert_eq!(p.view, View::Memory);
+        p.open(View::CallTree);
+        assert_eq!(p.view, View::CallTree);
+        assert_eq!(p.tree_mode, TreeMode::Tree);
+    }
+
+    /// `graphAvailable`: the Graph tab exists only for a graph-shaped
+    /// program; without it, asking for Graph changes nothing.
+    #[test]
+    fn graph_tab_only_when_graph_detected() {
+        let mut p = Panels::default();
+        p.open(View::Graph);
+        assert_eq!(p.view, View::Memory);
+        p.found = Found {
+            graph: true,
+            recursion: false,
+        };
+        assert_eq!(p.tabs(), vec![View::Memory, View::CallTree, View::Graph]);
+        p.open(View::Graph);
+        assert_eq!(p.view, View::Graph);
+    }
+
+    /// The yellow `tab-dot` marks Call Tree on a recursive trace until the
+    /// tab is first opened, and never comes back.
+    #[test]
+    fn tree_dot_until_call_tree_seen() {
+        let mut p = Panels::default();
+        assert!(!p.tree_dot(), "no dot on a non-recursive trace");
+        p.found.recursion = true;
+        assert!(p.tree_dot());
+        p.open(View::CallTree);
+        assert!(!p.tree_dot());
+        p.open(View::Memory);
+        assert!(!p.tree_dot());
+    }
+
+    /// `shortcuts/keymap.ts`: plain `t` (no repeat, no modifiers, not while
+    /// typing) in trace mode is `toggleTree`, which opens Call Tree from
+    /// Memory and returns to Memory from any other tab.
+    #[test]
+    fn t_follows_site_keymap() {
+        let trace = ShortcutContext {
+            trace: true,
+            ..Default::default()
+        };
+        let t = KeyDescriptor {
+            key: "t",
+            ..Default::default()
+        };
+        assert_eq!(resolve_shortcut(&t, &trace), Some(Action::ToggleTree));
+        for (k, c) in [
+            (KeyDescriptor { repeat: true, ..t }, trace),
+            (KeyDescriptor { shift: true, ..t }, trace),
+            (KeyDescriptor { meta: true, ..t }, trace),
+            (t, ShortcutContext::default()),
+            (
+                t,
+                ShortcutContext {
+                    editable: true,
+                    ..trace
+                },
+            ),
+        ] {
+            assert_eq!(resolve_shortcut(&k, &c), None);
+        }
+        let ctx = eframe::egui::Context::default();
+        let mut s = AppState::new(&ctx, true);
+        s.act(Action::ToggleTree);
+        assert_eq!(s.panels.view, View::CallTree);
+        s.act(Action::ToggleTree);
+        assert_eq!(s.panels.view, View::Memory);
+        s.panels.found.graph = true;
+        s.panels.open(View::Graph);
+        s.act(Action::ToggleTree);
+        assert_eq!(s.panels.view, View::Memory, "Graph returns to Memory");
+    }
+}
+
+/// Panels drawn over a real recording (Docker): one frame's scene at
+/// 1440 × 900 with the trace at a chosen step.
+mod traced {
+    use cpp_tutor_app::{
+        keymap::Action,
+        run::{RunEvent, RunState},
+        scene::SceneRecorder,
+        state::{AppState, View},
+        views::{editor_pane::Editor, root},
+    };
+    use eframe::egui::{pos2, vec2, Context, Event, Key, Modifiers, PointerButton, RawInput, Rect};
+    use layout::scene::Node;
+    use std::{sync::Arc, time::Instant};
+
+    fn docker() -> bool {
+        std::env::var_os("CPP_TUTOR_DOCKER").is_some()
+    }
+    struct App {
+        ctx: Context,
+        s: AppState,
+        e: Editor,
+    }
+    impl App {
+        fn open(fixture: &str) -> App {
+            let ctx = Context::default();
+            let mut s = AppState::new(&ctx, true);
+            let path = format!(
+                "{}/../../tests/fixtures/{fixture}.cpp",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            s.source = std::fs::read_to_string(path).unwrap();
+            let rec = runner::record_compat(&s.source, runner::Lang::Cpp, "").unwrap();
+            let session = Arc::new(engine::Session::open(&rec).unwrap());
+            s.run = RunState::Indexing;
+            s.dispatch(RunEvent::Indexed(Ok(session)));
+            let mut app = App {
+                ctx,
+                s,
+                e: Editor::default(),
+            };
+            let t = Instant::now();
+            while !app.s.panels.ready {
+                app.frame(vec![]);
+                assert!(t.elapsed().as_secs() < 60, "analysis never finished");
+            }
+            app
+        }
+        fn session(&self) -> Arc<engine::Session> {
+            self.s.run.session().unwrap().clone()
+        }
+        fn frame(&mut self, events: Vec<Event>) -> Vec<Node> {
+            self.s.scene = SceneRecorder::on();
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1440., 900.))),
+                events,
+                ..Default::default()
+            };
+            let (s, e) = (&mut self.s, &mut self.e);
+            let _ = self.ctx.run(input, |ctx| {
+                s.poll(ctx);
+                root::show(ctx, s, e)
+            });
+            self.s.scene.take()
+        }
+        /// Frames until the scene settles (background decodes).
+        fn settle(&mut self) -> Vec<Node> {
+            let mut last = vec![];
+            for _ in 0..12 {
+                last = self.frame(vec![]);
+            }
+            last
+        }
+        fn click(&mut self, id: &str) -> Vec<Node> {
+            let nodes = self.settle();
+            let n = node(&nodes, id);
+            let at = pos2(n.rect[0] + n.rect[2] / 2., n.rect[1] + n.rect[3] / 2.);
+            self.frame(vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                self.frame(vec![Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            self.settle()
+        }
+        fn key(&mut self, key: Key) -> Vec<Node> {
+            for pressed in [true, false] {
+                self.frame(vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            self.settle()
+        }
+    }
+    fn node<'a>(nodes: &'a [Node], id: &str) -> &'a Node {
+        nodes
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("no {id}"))
+    }
+    fn find<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
+        nodes.iter().find(|n| n.id == id)
+    }
+
+    /// `App.tsx`: on the faulting step the UB panel sits between the stdout
+    /// divider and the tabs, full width, and says the step the desktop's own
+    /// trace is at ("step N", N the 0-based index, as the site counts).
+    #[test]
+    #[ignore = "requires a recording"]
+    fn ub_panel_above_memory() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("ub/invalid-read");
+        let s = app.session();
+        let fault = (0..s.rows()).find(|&i| s.error_at(i).is_some()).unwrap();
+        let nodes = app.settle();
+        assert!(find(&nodes, "ub").is_none(), "no panel before the fault");
+        app.s.player.goto(fault);
+        let nodes = app.settle();
+        let (ub, tabs, div) = (
+            node(&nodes, "ub"),
+            node(&nodes, "tabs"),
+            node(&nodes, "divider.stdout"),
+        );
+        assert!((ub.rect[1] - (div.rect[1] + div.rect[3])).abs() < 0.01);
+        assert!((ub.rect[1] + ub.rect[3] - tabs.rect[1]).abs() < 0.01);
+        assert_eq!(ub.rect[0], tabs.rect[0]);
+        assert_eq!(ub.rect[2], tabs.rect[2]);
+        assert_eq!(
+            node(&nodes, "ub.step").text.as_deref(),
+            Some(format!("step {fault}").as_str())
+        );
+        assert_eq!(
+            node(&nodes, "ub.title").text.as_deref(),
+            Some("INVALID READ")
+        );
+        assert!(find(&nodes, "ub.stopped").is_some());
+    }
+
+    /// `NodeDetail`: "called at step E · returned at step X" in the
+    /// desktop's own trace steps (0-based, as the site prints them).
+    #[test]
+    #[ignore = "requires a recording"]
+    fn call_detail_counts_the_desktops_own_steps() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("recursion/fib");
+        app.s.act(Action::ToggleTree);
+        assert_eq!(app.s.panels.view, View::CallTree);
+        let nodes = app.click("tree.node[3]");
+        let tree = app.session();
+        let n = tree
+            .call_tree()
+            .nodes
+            .iter()
+            .find(|n| n.id == 3)
+            .unwrap()
+            .clone();
+        let want = format!(
+            "called at step {} · returned at step {}",
+            n.enter_step,
+            n.exit_step.unwrap()
+        );
+        assert_eq!(
+            node(&nodes, "detail.steps").text.as_deref(),
+            Some(want.as_str())
+        );
+        let nodes = app.key(Key::Escape);
+        assert!(find(&nodes, "detail").is_none(), "Esc closes the detail");
+        assert!(app.s.trace(), "…without stopping the trace");
+    }
+
+    /// The heap-tree popup: opened by the queue's ⇄ tree chip, docked 8px
+    /// from the window's bottom-right over everything (z 40), edges painted
+    /// before the nodes (the site's nested `z-index: 1`); Esc closes it.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn heap_tree_opens_as_popup_and_esc_closes() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("stl/adaptor");
+        let s = app.session();
+        let step = (0..s.rows()).rev().find(|&i| s.row(i).line == 7).unwrap();
+        app.s.player.goto(step);
+        let nodes = app.click("frame[0:main]/pq/chip");
+        assert!(app.s.panels.heap.is_some());
+        let h = node(&nodes, "heaptree");
+        assert_eq!(h.z, 40);
+        assert!((h.rect[0] + h.rect[2] - 1432.).abs() < 0.01);
+        assert!((h.rect[1] + h.rect[3] - 892.).abs() < 0.01);
+        assert_eq!(
+            node(&nodes, "heaptree.step").text.as_deref(),
+            Some(format!("step {step}").as_str())
+        );
+        let pos = |id: &str| nodes.iter().position(|n| n.id == id).unwrap();
+        assert!(
+            pos("heaptree.edge[0]") < pos("heaptree/[0]"),
+            "nodes paint over edges"
+        );
+        assert!(nodes
+            .iter()
+            .filter(|n| n.id.starts_with("heaptree"))
+            .all(|n| n.z == 40));
+        let nodes = app.key(Key::Escape);
+        assert!(app.s.panels.heap.is_none());
+        assert!(find(&nodes, "heaptree").is_none());
+        assert!(app.s.trace(), "Esc closed the popup, not the trace");
+    }
+
+    /// `GraphPanel`: the Graph tab appears for a graph program; clicking a
+    /// node says "node N — inspected at step S" (S the desktop's own index).
+    #[test]
+    #[ignore = "requires a recording"]
+    fn graph_detail_names_node_and_step() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("graph/shortestPathDAG");
+        assert!(app.s.panels.found.graph);
+        let s = app.session();
+        let at = s.find_point(94, engine::steps::Event::StepLine, 2).unwrap();
+        app.s.player.goto(at);
+        let nodes = app.click("tabs.graph");
+        assert_eq!(app.s.panels.view, View::Graph);
+        assert!(find(&nodes, "graph.view.auto").is_some());
+        let nodes = app.click("graph.node[2]");
+        let step = app.s.player.index;
+        let want = format!("node 2 — inspected at step {step}");
+        assert_eq!(
+            node(&nodes, "graph.detail.text").text.as_deref(),
+            Some(want.as_str())
+        );
+        let nodes = app.click("graph.detail.close");
+        assert!(find(&nodes, "graph.detail").is_none());
     }
 }

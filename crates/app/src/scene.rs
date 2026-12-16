@@ -132,6 +132,11 @@ impl<'a> NodeStyle<'a> {
         self.color = Some(color);
         self
     }
+    /// CSS `opacity` on the element (not its colours).
+    pub fn opacity(mut self, o: f32) -> Self {
+        self.opacity = o;
+        self
+    }
     pub fn z(mut self, z: i32) -> Self {
         self.z = z;
         self

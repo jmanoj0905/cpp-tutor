@@ -29,7 +29,7 @@ enum Mode {
     Grid(Grid),
     Shot {
         file: String,
-        view: cpp_tutor_app::state::View,
+        view: (cpp_tutor_app::state::View, cpp_tutor_app::state::TreeMode),
         step: usize,
         out: PathBuf,
     },
@@ -151,15 +151,13 @@ impl Automation {
         } else if has("--shot") {
             Mode::Shot {
                 view: {
-                    use cpp_tutor_app::state::View::*;
+                    use cpp_tutor_app::state::{TreeMode::*, View::*};
                     match arg("--view").as_deref().unwrap_or("memory") {
-                        "memory" => Memory,
-                        "calls" => Calls,
-                        "log" => Log,
-                        "shapes" => Shapes,
-                        "graph" => Graph,
-                        "heap" => Heap,
-                        "dp" => Dp,
+                        // Shapes, DP tables and the heap tree are in Memory.
+                        "memory" | "shapes" | "heap" | "dp" => (Memory, Tree),
+                        "calls" => (CallTree, Tree),
+                        "log" => (CallTree, Log),
+                        "graph" => (Graph, Tree),
                         name => panic!("unknown view {name}"),
                     }
                 },
@@ -326,7 +324,8 @@ impl Automation {
                     if *step == 0 || *step > s.player.len {
                         return self.fail(ctx, "requested step outside trace");
                     }
-                    s.panels.view = *view;
+                    s.panels.open(view.0);
+                    s.panels.tree_mode = view.1;
                     s.player.goto(*step - 1);
                 }
                 if let Some(img) = ctx.input(|i| {

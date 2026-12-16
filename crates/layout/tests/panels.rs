@@ -1,0 +1,70 @@
+//! The site's panel geometry (`legacy-web:frontend/src/index.css`): the tab
+//! strips and the UB panel. Expected numbers are the web reference capture's
+//! (`~/.cache/cpp-tutor/ui-parity/web/<case>.json`), named per assertion.
+use layout::panels::*;
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.05
+}
+
+#[test]
+fn tabs_are_padded_12_with_a_dot_after_the_label() {
+    // stl-deque: tabs.memory 67.2 wide, tabs.calltree 88.81 from x 793.2.
+    let r = tabs(726., 135.59, &[("Memory", false), ("Call Tree", false)]);
+    assert!(close(r[0].right - r[0].left, 67.2));
+    assert!(close(r[1].left, 793.2) && close(r[1].right - r[1].left, 88.8));
+    assert!(close(r[0].bottom - r[0].top, TAB_H));
+    // `.tab-dot` is 8px after a 6px gap.
+    let d = tabs(0., 0., &[("Call Tree", true)]);
+    assert!(close(d[0].right, 88.8 + 14.));
+    assert_eq!(STRIP_H, 27.);
+    assert_eq!(STRIP_GAP, 8.);
+}
+
+#[test]
+fn ub_panel_stacks_head_paragraphs_detail_and_note() {
+    // ub-invalid-read-5 at 1440: the panel is 714 wide and 199.94 tall.
+    let l = ub(
+        714.,
+        &UbText {
+            title: "INVALID READ",
+            address: Some("at 0x4e53080 · 4 bytes"),
+            step: "step 4",
+            meaning: "The program read memory it does not own — past the end of an allocation, or through a pointer whose memory was already freed.",
+            why: "Freed or out-of-bounds memory often still holds its old contents, so this frequently returns a plausible-looking value and the bug hides until the allocator reuses the block.",
+            detail: "Invalid read of size 4 @ 0x4e53080",
+            stopped: UB_STOPPED,
+        },
+    );
+    assert!((l.height - 199.94).abs() < 0.5, "{}", l.height);
+    assert!(close(l.title.left, 15.) && close(l.title.top, 11.));
+    assert!(close(l.title.right - l.title.left, 92.16));
+    let a = l.address.unwrap();
+    assert!(close(a.left, 115.17) && close(a.top, 12.));
+    assert!(close(l.step.right, 701.) && close(l.step.right - l.step.left, 39.6));
+    assert!(close(l.meaning.top, 35.) && close(l.meaning.right - l.meaning.left, 686.));
+    assert!((l.why.top - 75.79).abs() < 0.1);
+    assert!((l.detail.top - 116.57).abs() < 0.1);
+    assert!(close(l.detail.bottom - l.detail.top, 28.5));
+    assert!((l.stopped.top - 151.07).abs() < 0.1);
+    assert!((l.stopped.bottom - l.stopped.top - 31.88).abs() < 0.1);
+}
+
+#[test]
+fn ub_panel_wraps_narrower_at_1280() {
+    // ub-invalid-read-5@1280: 634 wide, 217.33 tall (the paragraphs wrap to
+    // more lines).
+    let l = ub(
+        634.,
+        &UbText {
+            title: "INVALID READ",
+            address: Some("at 0x4e53080 · 4 bytes"),
+            step: "step 4",
+            meaning: "The program read memory it does not own — past the end of an allocation, or through a pointer whose memory was already freed.",
+            why: "Freed or out-of-bounds memory often still holds its old contents, so this frequently returns a plausible-looking value and the bug hides until the allocator reuses the block.",
+            detail: "Invalid read of size 4 @ 0x4e53080",
+            stopped: UB_STOPPED,
+        },
+    );
+    assert!((l.height - 217.33).abs() < 0.5, "{}", l.height);
+}

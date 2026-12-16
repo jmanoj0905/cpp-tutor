@@ -23,3 +23,4 @@ pub use metrics::{box_width, Metrics};
 pub mod dp;
 pub mod graph;
 pub mod heap_tree;
+pub mod panels;

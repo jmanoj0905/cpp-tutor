@@ -537,5 +537,173 @@
     "kind": "Extra",
     "reason": "Desktop-only, kept for clarity: in this case the pointer is unresolved (it dangles), and the site draws no arrow for an unresolved pointer (only its red value and dashed port), while the desktop adds a 35px dashed red stub from the port so a dangling pointer reads as pointing nowhere.",
     "test": "crates/app/tests/memory_pane.rs › unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label"
+  },
+  {
+    "case": "*",
+    "id": "ub.step",
+    "kind": "Text",
+    "reason": "Step numbers count the engine's own trace, which differs from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S9 merges the fault's two stops, S2/S3/S3b/S4b/S7 reshape recursive runs), so the same moment has a different index (\"step 3\" for the site's \"step 4\"). The wording and the 0-based count match the site.",
+    "test": "crates/app/tests/state.rs › traced::ub_panel_above_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "*",
+    "id": "heaptree.step",
+    "kind": "Text",
+    "reason": "Step numbers count the engine's own trace, which differs from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S9 merges the fault's two stops, S2/S3/S3b/S4b/S7 reshape recursive runs), so the same moment has a different index (\"step 3\" for the site's \"step 4\"). The wording and the 0-based count match the site.",
+    "test": "crates/app/tests/state.rs › traced::heap_tree_opens_as_popup_and_esc_closes; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "*",
+    "id": "detail.steps",
+    "kind": "Text",
+    "reason": "Step numbers count the engine's own trace, which differs from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S9 merges the fault's two stops, S2/S3/S3b/S4b/S7 reshape recursive runs), so the same moment has a different index (\"step 3\" for the site's \"step 4\"). The wording and the 0-based count match the site.",
+    "test": "crates/app/tests/state.rs › traced::call_detail_counts_the_desktops_own_steps; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "*",
+    "id": "graph.detail.text",
+    "kind": "Text",
+    "reason": "Step numbers count the engine's own trace, which differs from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt: S5 drops the duplicated first stop, S9 merges the fault's two stops, S2/S3/S3b/S4b/S7 reshape recursive runs), so the same moment has a different index (\"step 3\" for the site's \"step 4\"). The wording and the 0-based count match the site.",
+    "test": "crates/app/tests/state.rs › traced::graph_detail_names_node_and_step; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "recursion-fib-calltree-selected",
+    "id": "code.gutter[*]",
+    "kind": "Text",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. The relative line numbers count from line 4, which is the bold current number, instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calltree-selected",
+    "id": "code.gutter[*]",
+    "kind": "Paint",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4's number is the bold ink current one instead of line 3's.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calltree-selected",
+    "id": "code.gutter[*]",
+    "kind": "Type",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4's number is the bold current one instead of line 3's.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calltree-selected",
+    "id": "code.line[*]",
+    "kind": "Paint",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4 gets the just-executed tint instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calltree-selected",
+    "id": "code.marker.prev",
+    "kind": "Geometry",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. The green just-executed arrow sits on line 4 instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calltree-selected@1280",
+    "id": "code.gutter[*]",
+    "kind": "Text",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. The relative line numbers count from line 4, which is the bold current number, instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calltree-selected@1280",
+    "id": "code.gutter[*]",
+    "kind": "Paint",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4's number is the bold ink current one instead of line 3's.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calltree-selected@1280",
+    "id": "code.gutter[*]",
+    "kind": "Type",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4's number is the bold current one instead of line 3's.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calltree-selected@1280",
+    "id": "code.line[*]",
+    "kind": "Paint",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4 gets the just-executed tint instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calltree-selected@1280",
+    "id": "code.marker.prev",
+    "kind": "Geometry",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. The green just-executed arrow sits on line 4 instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calllog-selected",
+    "id": "code.gutter[*]",
+    "kind": "Text",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. The relative line numbers count from line 4, which is the bold current number, instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calllog-selected",
+    "id": "code.gutter[*]",
+    "kind": "Paint",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4's number is the bold ink current one instead of line 3's.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calllog-selected",
+    "id": "code.gutter[*]",
+    "kind": "Type",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4's number is the bold current one instead of line 3's.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calllog-selected",
+    "id": "code.line[*]",
+    "kind": "Paint",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4 gets the just-executed tint instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calllog-selected",
+    "id": "code.marker.prev",
+    "kind": "Geometry",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. The green just-executed arrow sits on line 4 instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calllog-selected@1280",
+    "id": "code.gutter[*]",
+    "kind": "Text",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. The relative line numbers count from line 4, which is the bold current number, instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calllog-selected@1280",
+    "id": "code.gutter[*]",
+    "kind": "Paint",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4's number is the bold ink current one instead of line 3's.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calllog-selected@1280",
+    "id": "code.gutter[*]",
+    "kind": "Type",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4's number is the bold current one instead of line 3's.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calllog-selected@1280",
+    "id": "code.line[*]",
+    "kind": "Paint",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. Line 4 gets the just-executed tint instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
+  },
+  {
+    "case": "recursion-fib-calllog-selected@1280",
+    "id": "code.marker.prev",
+    "kind": "Geometry",
+    "reason": "recursion__fib's engine trace has 45 steps to the old tracer's 70 (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt): GCC 13 stops on a returning call's closing brace, so the case's anchor (the 7th call of fib) is reached right after line 4's `}` rather than straight from the call on line 3. The green just-executed arrow sits on line 4 instead of line 3.",
+    "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › relative_line_numbers_match_site"
   }
 ]
