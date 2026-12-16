@@ -45,6 +45,11 @@ pub struct Allowed {
     pub kind: DiffKind,
     pub reason: String,
     pub test: String,
+    /// R26: the exact number of nodes the entry matches in every case it
+    /// applies to, for a derived count pinned elsewhere (`vcr.mark[*]`:
+    /// one mark per step up to 60). It replaces the 20-node cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -385,12 +390,15 @@ pub fn classify(diffs: Vec<Diff>, allowed: &[Allowed], scenes: &[Scene]) -> Clas
     r.too_broad = (0..allowed.len())
         .filter(|&i| {
             ids.iter().any(|(case, set)| {
+                let n = set
+                    .iter()
+                    .filter(|id| id_matches(&allowed[i].id, id))
+                    .count();
                 case_matches(&allowed[i].case, case)
-                    && set
-                        .iter()
-                        .filter(|id| id_matches(&allowed[i].id, id))
-                        .count()
-                        > MAX_ENTRY_NODES
+                    && match allowed[i].count {
+                        Some(want) => n != want,
+                        None => n > MAX_ENTRY_NODES,
+                    }
             })
         })
         .collect();
@@ -546,10 +554,16 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
         lines.push(format!("stale allowlist entry {i}: {}", entry(i)));
     }
     for &i in &r.too_broad {
-        lines.push(format!(
-            "allowlist entry {i} matches more than {MAX_ENTRY_NODES} nodes in one case: {}",
-            entry(i)
-        ));
+        lines.push(match allowed[i].count {
+            Some(n) => format!(
+                "allowlist entry {i} does not match exactly {n} nodes in every case: {}",
+                entry(i)
+            ),
+            None => format!(
+                "allowlist entry {i} matches more than {MAX_ENTRY_NODES} nodes in one case: {}",
+                entry(i)
+            ),
+        });
     }
     if let Some(out) = report {
         let mut case_scales: BTreeMap<String, f32> = BTreeMap::new();

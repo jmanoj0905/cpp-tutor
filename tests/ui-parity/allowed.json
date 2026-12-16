@@ -7,20 +7,6 @@
     "test": "crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned; crates/app/tests/playback.rs › counter_reads_step_k_of_n_beside_slider"
   },
   {
-    "case": "*",
-    "id": "vcr.mark[*]",
-    "kind": "Geometry",
-    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n.",
-    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
-  },
-  {
-    "case": "*",
-    "id": "vcr.mark[*]",
-    "kind": "Missing",
-    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer.",
-    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
-  },
-  {
     "case": "stl-vector-bool",
     "id": "vcr.slider",
     "kind": "Geometry",
@@ -761,5 +747,549 @@
     "kind": "Text",
     "reason": "The detail's step numbers count the engine's own trace (\"written at step 30\" for the site's 31, the read steps one lower: gate class S5, crates/cli/tests/data/gate-counts.txt), and the engine's provenance prints the substituted statement as \"dp[0]+ 1\" where the old one printed \"dp[0] + 1\" (engine output is out of scope here). The spans, their order and wording are the site's.",
     "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "recursion-fib-calllog-selected",
+    "id": "vcr.mark[*]",
+    "kind": "Extra",
+    "count": 45,
+    "reason": "The site draws a mark per step only for traces of at most 60 steps (markLeft, maxMarks). recursion__fib is 70 steps on the old tracer and 45 on the engine (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt), so the site draws none and the desktop, applying the same rule to its own trace, draws all 45 (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "recursion-fib-calllog-selected@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Extra",
+    "count": 45,
+    "reason": "The site draws a mark per step only for traces of at most 60 steps (markLeft, maxMarks). recursion__fib is 70 steps on the old tracer and 45 on the engine (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt), so the site draws none and the desktop, applying the same rule to its own trace, draws all 45 (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "recursion-fib-calltree-selected",
+    "id": "vcr.mark[*]",
+    "kind": "Extra",
+    "count": 45,
+    "reason": "The site draws a mark per step only for traces of at most 60 steps (markLeft, maxMarks). recursion__fib is 70 steps on the old tracer and 45 on the engine (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt), so the site draws none and the desktop, applying the same rule to its own trace, draws all 45 (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "recursion-fib-calltree-selected@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Extra",
+    "count": 45,
+    "reason": "The site draws a mark per step only for traces of at most 60 steps (markLeft, maxMarks). recursion__fib is 70 steps on the old tracer and 45 on the engine (gate classes S2=8, S3=18, S4b=1 in crates/cli/tests/data/gate-counts.txt), so the site draws none and the desktop, applying the same rule to its own trace, draws all 45 (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+  },
+  {
+    "case": "stl-adaptor-heaptree",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-adaptor-heaptree",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-adaptor-heaptree@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-adaptor-heaptree@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-adaptor",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-adaptor",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-adaptor@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-adaptor@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-deque",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 7 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 7
+  },
+  {
+    "case": "stl-deque",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 7 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 7
+  },
+  {
+    "case": "stl-deque@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 7 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 7
+  },
+  {
+    "case": "stl-deque@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 7 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 7
+  },
+  {
+    "case": "stl-iterator-8",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-iterator-8",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-iterator-8@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-iterator-8@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-iterator",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-iterator",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-iterator@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-iterator@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-node-containers-help",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers-help",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers-help@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers-help@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers-narrow",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers-narrow",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers-narrow@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers-narrow@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-node-containers@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 17 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 17
+  },
+  {
+    "case": "stl-structlike",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-structlike",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-structlike@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-structlike@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 8 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 8
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool-breakpoint",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool-breakpoint@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool-dead",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool-dead@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-bool@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 10 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 10
+  },
+  {
+    "case": "stl-vector-of-strings-chars",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-vector-of-strings-chars",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-vector-of-strings-chars@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-vector-of-strings-chars@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-vector-of-strings",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-vector-of-strings",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-vector-of-strings@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-vector-of-strings@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-wide-values",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-wide-values",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-wide-values@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "stl-wide-values@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 9 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 9
+  },
+  {
+    "case": "ub-invalid-read-5",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 5 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 5
+  },
+  {
+    "case": "ub-invalid-read-5",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 5 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 5
+  },
+  {
+    "case": "ub-invalid-read-5@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Geometry",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). A mark sits at step/(n-1) of the thumb's travel, so with a different n every mark moves; the desktop places them with the site's markLeft formula for its own n. This case has 5 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 5
+  },
+  {
+    "case": "ub-invalid-read-5@1280",
+    "id": "vcr.mark[*]",
+    "kind": "Missing",
+    "reason": "The engine's trace differs in length from the old tracer's by the step classes the gate pins per fixture (crates/cli/tests/data/gate-counts.txt): S5 drops the duplicated first stop and S9 merges the fault's two stops (one step fewer: the stl, dp and ub cases), and S2/S3/S3b/S4b/S7 reshape the recursive ones (shortestPathDAG 254 vs 241, shapes-tree-insert 172 vs 144, nqueens 607 vs 652). Marks are drawn only up to 60 steps, and every such case is an S5 or S9 one, one step shorter than the site's, so it has one mark fewer. This case has 5 marks (R26 exact count).",
+    "test": "crates/layout/src/vcr.rs › ticks_match_site; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "count": 5
   }
 ]

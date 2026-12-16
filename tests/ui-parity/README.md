@@ -33,3 +33,9 @@ click on an id it does not draw) fails loudly; `ui-parity.sh` lists it and
 `prefix/**` for a node and its subtree, or `name[*]` for every index of one
 family (`vcr.mark[*]`). An entry that matches nothing is stale, and one
 that covers more than 20 nodes of a case is too broad; both fail the run.
+An entry may instead declare `count: N` (R26): the exact number of nodes it
+must match in every case it applies to, checked in place of the 20-node cap,
+so it fails on fewer, more or none. Use it only for nodes whose number is
+derived from something pinned elsewhere, such as `vcr.mark[*]` (one mark per
+step up to 60, with step counts pinned by `crates/cli/tests/data/gate-counts.txt`),
+and give such entries a single case each.

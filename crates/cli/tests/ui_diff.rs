@@ -253,6 +253,7 @@ fn allow(case: &str, id: &str, kind: DiffKind) -> Allowed {
         kind,
         reason: "r".into(),
         test: "t".into(),
+        count: None,
     }
 }
 
@@ -330,6 +331,50 @@ fn unused_allowlist_entry_is_stale() {
     let r = classify(vec![], &allowed, &[scene(vec![])]);
     assert_eq!(r.stale, vec![0]);
     assert!(r.unclassified.is_empty());
+}
+
+/// R26: `count: N` replaces the 20-node cap with an exact count in every
+/// case the entry applies to.
+#[test]
+fn allowlist_entry_with_count_matches_exactly() {
+    let marks = |case: &str, n: usize| Scene {
+        case: case.into(),
+        ..scene(
+            (0..n)
+                .map(|i| node(&format!("vcr.mark[{i}]"), [0.0; 4]))
+                .collect(),
+        )
+    };
+    let entry = |n| Allowed {
+        count: Some(n),
+        ..allow("c", "vcr.mark[*]", DiffKind::Extra)
+    };
+    let d = vec![diff("c", "vcr.mark[0]", DiffKind::Extra)];
+    let r = classify(d.clone(), &[entry(45)], &[marks("c", 45)]);
+    assert!(r.too_broad.is_empty() && r.unclassified.is_empty());
+    for (want, have) in [(45, 44), (45, 46), (45, 0)] {
+        let r = classify(d.clone(), &[entry(want)], &[marks("c", have)]);
+        assert_eq!(r.too_broad, vec![0], "count {want}, nodes {have}");
+    }
+    // Another case is not counted against it.
+    let r = classify(d, &[entry(45)], &[marks("c", 45), marks("other", 3)]);
+    assert!(r.too_broad.is_empty());
+}
+
+#[test]
+fn allowlist_entry_without_count_keeps_the_cap() {
+    let nodes = |n: usize| {
+        scene(
+            (0..n)
+                .map(|i| node(&format!("vcr.mark[{i}]"), [0.0; 4]))
+                .collect(),
+        )
+    };
+    let allowed = vec![allow("*", "vcr.mark[*]", DiffKind::Extra)];
+    assert_eq!(classify(vec![], &allowed, &[nodes(45)]).too_broad, vec![0]);
+    assert!(classify(vec![], &allowed, &[nodes(20)])
+        .too_broad
+        .is_empty());
 }
 
 #[test]
