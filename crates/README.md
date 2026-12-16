@@ -130,7 +130,7 @@ display choices persist in `~/Library/Application Support/cpp-tutor/dp-chips.jso
 The screenshot command accepts a fixture name or source path. Steps start at
 one. Use `--view calls|log|graph` to capture the Call Tree (tree or log) or
 Graph tab instead of Memory; `shapes`, `heap` and `dp` are accepted and show
-Memory, where those views now live. The review script saves eighteen PNGs under
+Memory, where those views now live. The review script saves seventeen PNGs under
 `~/.cache/cpp-tutor/shots`. The benchmark replays every visible step of six
 fixtures after recording each in a warm container with cache reuse disabled.
 Default window size is 1280×800 points. The large window is 1440×900 points.

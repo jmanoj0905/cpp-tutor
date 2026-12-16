@@ -62,7 +62,14 @@ pub fn show(ui: &mut Ui, rect: Rect, d: &UbDiagnosis, step: usize, rec: &mut Sce
         rect,
         NodeStyle::new().fill(T::PANEL).sides(dot, dot, dot, red),
     );
-    let at = rect.min;
+    // `.ub-panel { overflow: auto }` once `max-height: 40%` cuts it short.
+    let scroll = super::panels::scroll_offset(
+        ui,
+        rect.shrink(1.),
+        vec2(rect.width() - 2., l.height - 2.),
+        "ub-scroll",
+    );
+    let at = rect.min - vec2(0., scroll.y);
     let title = d.title.to_uppercase();
     let step_text = format!("step {step}");
     let address = address(d);

@@ -778,15 +778,18 @@ mod traced {
         ctx: Context,
         s: AppState,
         e: Editor,
+        size: eframe::egui::Vec2,
     }
     impl App {
         fn open(fixture: &str) -> App {
-            let ctx = Context::default();
-            let mut s = AppState::new(&ctx, true);
-            let path = format!(
+            Self::open_path(&format!(
                 "{}/../../tests/fixtures/{fixture}.cpp",
                 env!("CARGO_MANIFEST_DIR")
-            );
+            ))
+        }
+        fn open_path(path: &str) -> App {
+            let ctx = Context::default();
+            let mut s = AppState::new(&ctx, true);
             s.source = std::fs::read_to_string(path).unwrap();
             let rec = runner::record_compat(&s.source, runner::Lang::Cpp, "").unwrap();
             let session = Arc::new(engine::Session::open(&rec).unwrap());
@@ -796,6 +799,7 @@ mod traced {
                 ctx,
                 s,
                 e: Editor::default(),
+                size: vec2(1440., 900.),
             };
             let t = Instant::now();
             while !app.s.panels.ready {
@@ -810,7 +814,7 @@ mod traced {
         fn frame(&mut self, events: Vec<Event>) -> Vec<Node> {
             self.s.scene = SceneRecorder::on();
             let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1440., 900.))),
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), self.size)),
                 events,
                 ..Default::default()
             };
@@ -841,6 +845,23 @@ mod traced {
                     pressed,
                     modifiers: Modifiers::NONE,
                 }]);
+            }
+            self.settle()
+        }
+        /// Wheels over `id`'s centre, `delta` in points (content moves by
+        /// it), and lets the smoothing finish.
+        fn wheel(&mut self, id: &str, delta: eframe::egui::Vec2) -> Vec<Node> {
+            let nodes = self.settle();
+            let n = node(&nodes, id);
+            let at = pos2(n.rect[0] + n.rect[2] / 2., n.rect[1] + n.rect[3] / 2.);
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frame(vec![Event::MouseWheel {
+                unit: eframe::egui::MouseWheelUnit::Point,
+                delta,
+                modifiers: Modifiers::NONE,
+            }]);
+            for _ in 0..8 {
+                self.settle();
             }
             self.settle()
         }
@@ -1138,6 +1159,155 @@ mod traced {
         assert_eq!(
             node(&nodes, "frame[0:main]/dp/chip").text.as_deref(),
             Some("⇄ dp")
+        );
+    }
+
+    fn inside(n: &Node, r: &Node) -> bool {
+        n.rect[0] >= r.rect[0] - 0.5
+            && n.rect[1] >= r.rect[1] - 0.5
+            && n.rect[0] + n.rect[2] <= r.rect[0] + r.rect[2] + 0.5
+            && n.rect[1] + n.rect[3] <= r.rect[1] + r.rect[3] + 0.5
+    }
+
+    /// `.ub-panel { max-height: 40%; overflow: auto }`: cut short in a low
+    /// window, the panel scrolls to its last line.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn ub_panel_scrolls_when_cut_short() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("ub/invalid-read");
+        app.size = vec2(1440., 420.);
+        let s = app.session();
+        let fault = (0..s.rows()).find(|&i| s.error_at(i).is_some()).unwrap();
+        app.s.player.goto(fault);
+        let nodes = app.settle();
+        let ub = node(&nodes, "ub").clone();
+        let before = node(&nodes, "ub.stopped").clone();
+        assert!(!inside(&before, &ub), "the note starts cut off");
+        let nodes = app.wheel("ub", vec2(0., -2000.));
+        let after = node(&nodes, "ub.stopped");
+        assert!(after.rect[1] < before.rect[1]);
+        assert!(
+            inside(after, node(&nodes, "ub")),
+            "{:?} in {:?}",
+            after.rect,
+            ub.rect
+        );
+    }
+
+    /// `.shape-scroll { overflow: auto }`: every node of a long list can be
+    /// scrolled into the panel, and the arrow into the list follows it.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn shape_canvas_scrolls_to_every_node() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open_path(&format!(
+            "{}/tests/data/list-12.cpp",
+            env!("CARGO_MANIFEST_DIR")
+        ));
+        let s = app.session();
+        // The step with the most list nodes drawn.
+        let count = |nodes: &[Node]| {
+            nodes
+                .iter()
+                .filter(|n| {
+                    n.id.starts_with("shapes[")
+                        && n.id.contains(".node[")
+                        && !n.id.ends_with(".outline")
+                })
+                .count()
+        };
+        let mut best = (0, 0);
+        for step in (0..s.rows()).step_by(3) {
+            app.s.player.goto(step);
+            let n = count(&app.settle());
+            if n > best.1 {
+                best = (step, n);
+            }
+        }
+        app.s.player.goto(best.0);
+        let nodes = app.settle();
+        let panel_id = nodes
+            .iter()
+            .find(|n| n.id.starts_with("shapes[") && !n.id.contains('.'))
+            .unwrap()
+            .id
+            .clone();
+        let ids: Vec<String> = nodes
+            .iter()
+            .filter(|n| {
+                n.id.starts_with(&format!("{panel_id}.node[")) && !n.id.ends_with(".outline")
+            })
+            .map(|n| n.id.clone())
+            .collect();
+        let seen = |nodes: &[Node], id: &str| inside(node(nodes, id), node(nodes, &panel_id));
+        let hidden: Vec<_> = ids.iter().filter(|id| !seen(&nodes, id)).cloned().collect();
+        assert!(!hidden.is_empty(), "the list overflows its panel at 1440");
+        let a = app.wheel(&panel_id, vec2(-4000., -4000.));
+        let b = app.wheel(&panel_id, vec2(4000., 4000.));
+        for id in &ids {
+            assert!(seen(&a, id) || seen(&b, id), "{id} is never reachable");
+        }
+    }
+
+    /// `.dp-headed { max-width: 100%; max-height: 60vh; overflow: auto }`: a
+    /// wide 2-D table stays inside its panel and the stack pane, scrolls,
+    /// and only the cells in view are drawn (14px pitch, an 11×41 grid).
+    #[test]
+    #[ignore = "requires a recording"]
+    fn wide_dp_table_scrolls_inside_its_panel() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open_path(&format!(
+            "{}/tests/data/lcs-wide.cpp",
+            env!("CARGO_MANIFEST_DIR")
+        ));
+        let s = app.session();
+        // The last step with the whole table written and still live.
+        let step = s.find_point(22, engine::steps::Event::StepLine, 1).unwrap();
+        app.s.player.goto(step);
+        let nodes = app.settle();
+        let panel = node(&nodes, "frame[0:main]/dp").clone();
+        let stack = node(&nodes, "stack");
+        assert!(panel.rect[0] + panel.rect[2] <= stack.rect[0] + stack.rect[2] + 0.5);
+        let cells: Vec<&Node> = nodes
+            .iter()
+            .filter(|n| n.id.starts_with("frame[0:main]/dp/[") && !n.id.contains('.'))
+            .collect();
+        assert!(!cells.is_empty());
+        for c in &cells {
+            assert_eq!(c.rect[2], 14.);
+            assert!(
+                c.rect[0] < panel.rect[0] + panel.rect[2],
+                "{} drawn past the panel",
+                c.id
+            );
+        }
+        // Culled: at most the cells that fit the box, never all 961.
+        let w = panel.rect[2] - 2. - 12.;
+        let fit = ((w / 14.).ceil() as usize + 1) * 11;
+        assert!(
+            cells.len() <= fit && cells.len() < 11 * 41,
+            "{} cells drawn",
+            cells.len()
+        );
+        let first = cells[0].id.clone();
+        let x0 = cells[0].rect[0];
+        let nodes = app.wheel("frame[0:main]/dp/[1][1]", vec2(-300., 0.));
+        let moved = nodes.iter().find(|n| n.id == first).map(|n| n.rect[0]);
+        assert!(moved.is_none_or(|x| x < x0), "the grid scrolls left");
+        assert!(
+            find(&nodes, "frame[0:main]/dp/col[40]").is_some(),
+            "the last column comes into view"
+        );
+        assert!(
+            find(&nodes, "frame[0:main]/dp/row[0]").is_some(),
+            "row heads stick"
         );
     }
 }

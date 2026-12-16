@@ -304,9 +304,10 @@ pub fn paint_with(
             };
 
             // Shape panels, under the detail cells drawn in them.
+            let mut shape_scroll: std::collections::HashMap<u32, Vec2> = Default::default();
             for (shape, l) in sv.shapes.iter().zip(&layout.shapes) {
                 let changes = engine::diff::ChangedSet::default();
-                if let Some(a) = super::shape_panel::paint(
+                let (a, offset) = super::shape_panel::paint(
                     ui,
                     &painter,
                     &at,
@@ -317,8 +318,12 @@ pub fn paint_with(
                     sv.selected,
                     &sv.steps,
                     rec,
-                ) {
+                );
+                if let Some(a) = a {
                     action = Some(MemoryAction::Shape(a));
+                }
+                if offset != Vec2::ZERO {
+                    shape_scroll.extend(l.nodes.iter().map(|n| (n.0, offset)));
                 }
             }
 
@@ -698,7 +703,18 @@ pub fn paint_with(
 
             // Pointer arrows, over everything.
             let scroll = layout::Point { x: -o.x, y: -o.y };
-            let edges = layout::edges(layout, &mem.links, scroll);
+            let mut edges = layout::edges(layout, &mem.links, scroll);
+            // An arrow into a scrolled shape follows its node.
+            for e in &mut edges {
+                if let Some(d) = e.to_cell.and_then(|t| shape_scroll.get(&t)) {
+                    e.to = layout::Point {
+                        x: e.to.x - d.x,
+                        y: e.to.y - d.y,
+                    };
+                    let c = layout::bezier(e.from, e.to);
+                    e.ctrl = [c[1], c[2]];
+                }
+            }
             let is_selected = |e: &layout::Edge| {
                 selected.as_ref().is_some_and(|s| {
                     e.to_cell

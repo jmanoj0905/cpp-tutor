@@ -37,6 +37,20 @@ pub const GROUP_ORDER: [&str; 5] = ["Navigation", "Actions", "View", "Settings",
 /// typing, a flat list ranked by [`fuzzy`], ties in declared order (the
 /// site's `rank`). Declared order is the site's `commands.ts`, with the
 /// desktop's own commands after the site's in each group.
+/// [`commands`] as the palette lists them: "Graph and grid" only when the
+/// trace has a Graph tab to open.
+pub fn palette_commands(
+    trace: bool,
+    graph: bool,
+    s: &Settings,
+    lang: Lang,
+    query: &str,
+) -> Vec<Command> {
+    let mut all = commands(trace, s, lang, query);
+    all.retain(|c| graph || c.id != "show-graph");
+    all
+}
+
 pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Command> {
     let mut out = vec![];
     let mut add = |id, title: &str, keywords, hint, group| {

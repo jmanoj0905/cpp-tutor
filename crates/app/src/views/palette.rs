@@ -10,7 +10,7 @@
 //! selects: rows that open, scroll or refilter under it stay unselected, so
 //! opening and typing leave the selection on the first row.
 use crate::{
-    commands::commands,
+    commands::palette_commands,
     keymap::Action,
     scene::{FontSpec, Line, NodeStyle},
     state::AppState,
@@ -37,7 +37,13 @@ pub fn show(ctx: &Context, s: &mut AppState) {
             i.consume_key(Modifiers::NONE, Key::Enter),
         )
     });
-    let choices = commands(trace, &s.settings, s.lang, &palette.query);
+    let choices = palette_commands(
+        trace,
+        s.panels.found.graph,
+        &s.settings,
+        s.lang,
+        &palette.query,
+    );
     let n = choices.len();
     let grouped = palette.query.trim().is_empty();
     // Visible lines: a header before each group on an empty query.

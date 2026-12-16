@@ -511,64 +511,66 @@ pub fn paint(
     if chip(rec, "chip.raw", at(l.raw), &["raw".to_owned()], false) {
         action = Some(DpAction::Raw(d.id.clone()));
     }
+    // A 2-D table scrolls inside `.dp-headed` with sticky headers; a 1-D
+    // one overflows the panel, as on the site.
+    let (offset, view) = match l.headed {
+        Some((v, content)) => {
+            let v = at(v);
+            let o = super::panels::scroll_offset(
+                ui,
+                v,
+                vec2(content.0, content.1),
+                ("dp-headed", &d.id),
+            );
+            (o, Some(v))
+        }
+        None => (vec2(0., 0.), None),
+    };
+    let clip = view.map_or(painter.clip_rect(), |v| v.intersect(painter.clip_rect()));
+    let grid = painter.with_clip_rect(clip);
     let origin = at(layout::Rect {
         left: l.grid.x,
         top: l.grid.y,
         right: l.grid.x,
         bottom: l.grid.y,
     })
-    .min;
+    .min - offset;
     let pitch = l.pitch;
-    for (k, h) in l.col_heads.iter().enumerate() {
-        let active = d.active.1 == Some(k);
-        head(
-            painter,
-            rec,
-            at(*h),
-            &k.to_string(),
-            active,
-            &format!("{path}/col[{k}]"),
-        );
-    }
-    for (k, h) in l.row_heads.iter().enumerate() {
-        let active = d.active.0 == Some(k);
-        head(
-            painter,
-            rec,
-            at(*h),
-            &k.to_string(),
-            active,
-            &format!("{path}/row[{k}]"),
-        );
-    }
+    let mut ghost = grid.clone();
+    ghost.multiply_opacity(0.3);
+    // Only the cells in view are painted, recorded or hit-tested.
     for c in &d.cells {
         let (row, col) = rc(&c.coord);
         let cr = ERect::from_min_size(
             origin + vec2(col as f32 * pitch, row as f32 * pitch),
             vec2(pitch, pitch),
         );
-        let mut p = painter.clone();
-        p.multiply_opacity(c.opacity);
+        if !cr.intersects(clip) {
+            continue;
+        }
+        let p = if c.opacity < 1. { &ghost } else { &grid };
         p.rect_filled(cr, 0., c.fill);
         let border = if d.dense {
             Line::NONE
         } else {
-            dotted(&p, cr);
+            dotted(p, cr);
             Line::dotted(T::INK)
         };
         let f = if c.bold { bold } else { font };
-        let w = layout::advance(&c.text) * 12.;
-        css_text(
-            &p,
-            pos2(cr.center().x - w / 2., cr.center().y - 9.),
-            &c.text,
-            f,
-            0.,
-            18.,
-            T::INK,
-            None,
-        );
-        let id = format!("{path}/{}", c.suffix);
+        if !c.text.is_empty() {
+            let w = layout::advance(&c.text) * 12.;
+            css_text(
+                p,
+                pos2(cr.center().x - w / 2., cr.center().y - 9.),
+                &c.text,
+                f,
+                0.,
+                18.,
+                T::INK,
+                None,
+            );
+        }
+        let id = || format!("{path}/{}", c.suffix);
         let mut style = NodeStyle::new()
             .fill(c.fill)
             .border(border)
@@ -576,16 +578,17 @@ pub fn paint(
         if !c.text.is_empty() {
             style = style.text(&c.text, f, T::INK);
         }
-        rec.node(|| id.clone(), cr, style);
+        rec.node(id, cr, style);
         if let Some((color, dashed)) = c.outline {
             if dashed {
+                let q = cr.shrink(1.);
                 p.extend(egui::Shape::dashed_line(
                     &[
-                        cr.left_top() + vec2(1., 1.),
-                        cr.right_top() + vec2(-1., 1.),
-                        cr.right_bottom() - vec2(1., 1.),
-                        cr.left_bottom() + vec2(1., -1.),
-                        cr.left_top() + vec2(1., 1.),
+                        q.left_top(),
+                        q.right_top(),
+                        q.right_bottom(),
+                        q.left_bottom(),
+                        q.left_top(),
                     ],
                     Stroke::new(2., color),
                     6.,
@@ -595,7 +598,7 @@ pub fn paint(
                 p.rect_stroke(cr, 0., Stroke::new(2., color), egui::StrokeKind::Inside);
             }
             rec.node(
-                || format!("{id}.outline"),
+                || format!("{}.outline", id()),
                 cr,
                 NodeStyle::new()
                     .border(if dashed {
@@ -609,7 +612,7 @@ pub fn paint(
         if let Some(color) = c.inset {
             p.rect_stroke(cr, 0., Stroke::new(2., color), egui::StrokeKind::Inside);
             rec.node(
-                || format!("{id}.inset"),
+                || format!("{}.inset", id()),
                 cr,
                 NodeStyle::new()
                     .border(Line::solid(2., color))
@@ -617,7 +620,11 @@ pub fn paint(
             );
         }
         let hit = ui
-            .interact(cr, Id::new(("dp-cell", &d.id, &c.suffix)), Sense::click())
+            .interact(
+                cr.intersect(clip),
+                Id::new(("dp-cell", &d.id, &c.suffix)),
+                Sense::click(),
+            )
             .on_hover_cursor(CursorIcon::PointingHand);
         if hit.clicked() {
             action = Some(DpAction::Select(d.id.clone(), c.coord.clone()));
@@ -625,19 +632,54 @@ pub fn paint(
     }
     for (k, (from, to)) in d.arrows.iter().enumerate() {
         let pts = arrow_path(rc(from), rc(to), pitch).map(|(x, y)| origin + vec2(x, y));
-        let stroke = Stroke::new(1.5, T::BLUE);
-        painter.add(QuadraticBezierShape::from_points_stroke(
+        let b = ERect::from_points(&pts);
+        if !b.intersects(clip) {
+            continue;
+        }
+        grid.add(QuadraticBezierShape::from_points_stroke(
             pts,
             false,
             Color32::TRANSPARENT,
-            stroke,
+            Stroke::new(1.5, T::BLUE),
         ));
-        let b = ERect::from_points(&pts);
         rec.node(
             || format!("{path}/arrow[{k}]"),
             b,
             NodeStyle::new().border(Line::solid(1.5, T::BLUE)),
         );
+    }
+    // `position: sticky; background: var(--panel)`: the column heads keep
+    // to the box's top, the row heads to its left, over the cells.
+    let heads = painter.with_clip_rect(clip);
+    for (k, h) in l.col_heads.iter().enumerate() {
+        let r = at(*h).translate(vec2(-offset.x, 0.));
+        if r.intersects(clip) {
+            heads.rect_filled(r, 0., T::PANEL);
+            let active = d.active.1 == Some(k);
+            head(
+                &heads,
+                rec,
+                r,
+                &k.to_string(),
+                active,
+                &format!("{path}/col[{k}]"),
+            );
+        }
+    }
+    for (k, h) in l.row_heads.iter().enumerate() {
+        let r = at(*h).translate(vec2(0., -offset.y));
+        if r.intersects(clip) {
+            heads.rect_filled(r, 0., T::PANEL);
+            let active = d.active.0 == Some(k);
+            head(
+                &heads,
+                rec,
+                r,
+                &k.to_string(),
+                active,
+                &format!("{path}/row[{k}]"),
+            );
+        }
     }
     for (k, (ir, label)) in l.indices.iter().zip(&d.indices).enumerate() {
         let ir = at(*ir);

@@ -143,6 +143,8 @@ pub struct MemoryOptions<'a> {
     pub shapes_off: &'a str,
     /// A promoted DP table drawn in place of the cell (`DpTablePanel`).
     pub dp_table: &'a dyn Fn(u32) -> Option<DpSpec>,
+    /// The window's height, for `.dp-headed { max-height: 60vh }`.
+    pub window_h: f32,
 }
 
 /// What a `.dp-panel` shows, for its layout.
@@ -182,6 +184,10 @@ pub struct DpLayout {
     pub row_heads: Vec<Rect>,
     pub indices: Vec<Rect>,
     pub detail: Option<DpDetailLayout>,
+    /// A 2-D table's `.dp-headed` box (`max-width: 100%; max-height:
+    /// 60vh; overflow: auto`) and its scroll content. Grid and headers are
+    /// placed unscrolled; the headers stick to the box's top and left.
+    pub headed: Option<(Rect, (f32, f32))>,
 }
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DpDetailLayout {
@@ -288,8 +294,10 @@ pub struct ShapeLayout {
     pub head: Rect,
     pub title: Rect,
     pub raw: Rect,
-    /// `.shape-scroll` (padding 12, at most 340 tall).
+    /// `.shape-scroll` (padding 12, at most 340 tall, `overflow: auto`).
     pub scroll: Rect,
+    /// Its scroll content: the canvas and the padding round it.
+    pub content: (f32, f32),
     /// The canvas's top-left.
     pub origin: Point,
     pub nodes: Vec<(u32, Rect)>,
@@ -319,6 +327,7 @@ impl Default for MemoryOptions<'_> {
             consumed: &|_| false,
             shapes_off: "",
             dp_table: &|_| None,
+            window_h: f32::INFINITY,
         }
     }
 }
@@ -1721,6 +1730,7 @@ impl Engine<'_, '_> {
             title,
             raw,
             scroll,
+            content: (spec.canvas.0 + 24., spec.canvas.1 + 24.),
             origin,
             nodes,
             detail,
@@ -1804,8 +1814,26 @@ impl Engine<'_, '_> {
                 .map(|rw| r(cx, gy + pitch * rw as f32, pitch, pitch))
                 .collect();
         }
-        let grid_bottom = gy + pitch * spec.rows as f32;
-        self.right = self.right.max(gx + pitch * spec.cols as f32);
+        let mut grid_bottom = gy + pitch * spec.rows as f32;
+        let headed = spec.headers.then(|| {
+            let content = (
+                pitch * (spec.cols as f32 + 1.),
+                18. + pitch * spec.rows as f32,
+            );
+            let top = gy - 18.;
+            let view = r(
+                cx,
+                top,
+                content.0.min(cw),
+                content.1.min(0.6 * self.opts.window_h),
+            );
+            grid_bottom = view.bottom;
+            (view, content)
+        });
+        self.right = self.right.max(match headed {
+            Some((v, _)) => v.right,
+            None => gx + pitch * spec.cols as f32,
+        });
         // `.dp-indices`: flex spans `pitch` wide, shrunk to fit.
         let n = spec.indices.len();
         let iw = if n == 0 { 0. } else { pitch.min(cw / n as f32) };
@@ -1884,6 +1912,7 @@ impl Engine<'_, '_> {
             row_heads,
             indices,
             detail,
+            headed,
         });
         rect.bottom - y + 4.
     }

@@ -54,6 +54,7 @@ use std::{
 struct Key {
     step: usize,
     width: f32,
+    height: f32,
     font: f32,
     revision: u64,
 }
@@ -243,6 +244,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             consumed: &consumed,
             shapes_off: &off,
             dp_table: &dp_table,
+            window_h: key.height,
         },
     );
     drop(specs);
@@ -377,6 +379,7 @@ impl Frames {
         let key = Key {
             step: self.scheduler.take().unwrap(),
             width: width.floor(),
+            height: ctx.content_rect().height().floor(),
             font,
             revision: self.revision,
         };

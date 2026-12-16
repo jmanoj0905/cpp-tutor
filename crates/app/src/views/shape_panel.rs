@@ -11,7 +11,7 @@ use crate::{
 };
 use eframe::egui::{
     self, epaint::CubicBezierShape, pos2, vec2, Color32, CursorIcon, Id, Painter, Pos2,
-    Rect as ERect, Sense, Shape, Stroke,
+    Rect as ERect, Sense, Shape, Stroke, Vec2,
 };
 use engine::{
     analysis::shapes::{ShapeKind, ShapeModel},
@@ -82,7 +82,7 @@ pub fn paint(
     selected: Option<&str>,
     steps: &str,
     rec: &mut SceneRecorder,
-) -> Option<ShapeAction> {
+) -> (Option<ShapeAction>, Vec2) {
     let mut action = None;
     let sid = format!("shapes[{}]", shape.type_name);
     let none = Line::NONE;
@@ -150,13 +150,20 @@ pub fn paint(
     }
 
     // The canvas, clipped to `.shape-scroll`.
+    // `.shape-scroll { overflow: auto }`: the canvas scrolls inside it.
     let scroll = at(l.scroll);
+    let offset = super::panels::scroll_offset(
+        ui,
+        scroll,
+        vec2(l.content.0, l.content.1),
+        ("shape-scroll", &shape.type_name),
+    );
     let canvas = painter.with_clip_rect(scroll.intersect(painter.clip_rect()));
     let node_rect: HashMap<&str, ERect> = shape
         .nodes
         .iter()
         .zip(&l.nodes)
-        .map(|(n, (_, r))| (n.id.as_str(), at(*r)))
+        .map(|(n, (_, r))| (n.id.as_str(), at(*r).translate(-offset)))
         .collect();
     let index: HashMap<&str, u32> = (0..mem.cells.len() as u32)
         .map(|i| (mem.cells.get(mem.cells.cell(i).id), i))
@@ -294,6 +301,9 @@ pub fn paint(
                     .opacity(opacity),
             );
         }
+        if !nr.intersects(scroll) {
+            continue;
+        }
         let hit = ui
             .interact(
                 nr.intersect(scroll),
@@ -346,5 +356,5 @@ pub fn paint(
             NodeStyle::new().text(steps, font, T::INK_SOFT),
         );
     }
-    action
+    (action, offset)
 }

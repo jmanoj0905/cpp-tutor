@@ -56,3 +56,17 @@ fn analysis_commands_are_trace_only() {
             .any(|c| c.id == id));
     }
 }
+
+/// The palette hides "Graph and grid" while the trace has no Graph tab.
+#[test]
+fn graph_command_only_with_a_graph_tab() {
+    use cpp_tutor_app::commands::palette_commands;
+    let s = cpp_tutor_app::settings::Settings::default();
+    let has = |graph| {
+        palette_commands(true, graph, &s, Lang::Cpp, "")
+            .iter()
+            .any(|c| c.id == "show-graph")
+    };
+    assert!(has(true));
+    assert!(!has(false));
+}

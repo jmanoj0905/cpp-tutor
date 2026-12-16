@@ -432,3 +432,32 @@ fn memory(
         ctx.request_repaint()
     }
 }
+
+/// `overflow: auto` over a box: a scroll area at `rect` whose content is
+/// `content` big, painted by the caller at its returned offset (the boxes
+/// here paint absolutely, so the scroll area only tracks the offset and
+/// draws its bars). The wheel and the bars scroll it; a drag does not, so
+/// clicks on what is drawn underneath still land. Zero when it all fits.
+pub fn scroll_offset(ui: &mut Ui, rect: Rect, content: Vec2, salt: impl std::hash::Hash) -> Vec2 {
+    if content.x <= rect.width() + 0.5 && content.y <= rect.height() + 0.5 {
+        return Vec2::ZERO;
+    }
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    ScrollArea::new([
+        content.x > rect.width() + 0.5,
+        content.y > rect.height() + 0.5,
+    ])
+    .id_salt(salt)
+    .auto_shrink([false, false])
+    .scroll_source(scroll_area::ScrollSource {
+        scroll_bar: true,
+        drag: false,
+        mouse_wheel: true,
+    })
+    .show_viewport(&mut child, |ui, _| {
+        ui.allocate_exact_size(content, Sense::hover());
+    })
+    .state
+    .offset
+}

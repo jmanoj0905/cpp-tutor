@@ -79,6 +79,8 @@ pub struct Automation {
     target: Option<Instant>,
     /// `--bench --record-ahead`: type each fixture, idle 1 s, then Visualize.
     ahead: bool,
+    /// `--bench-fixture <name|path>` (repeatable) replaces the six.
+    fixtures: Vec<String>,
     /// When the current fixture was typed (record-ahead bench).
     typed: Option<Instant>,
     /// `--record-ahead-delay <ms>`: the bench's record-ahead delay.
@@ -186,6 +188,18 @@ impl Automation {
             submitted: false,
             target: None,
             ahead: has("--record-ahead"),
+            fixtures: {
+                let picked: Vec<String> = args
+                    .windows(2)
+                    .filter(|w| w[0] == "--bench-fixture")
+                    .map(|w| w[1].clone())
+                    .collect();
+                if picked.is_empty() {
+                    FIXTURES.iter().map(|f| f.to_string()).collect()
+                } else {
+                    picked
+                }
+            },
             typed: None,
             delay: arg("--record-ahead-delay").map(|n| n.parse().expect("delay in ms")),
         }
@@ -262,7 +276,7 @@ impl Automation {
             let name = match &self.mode {
                 Mode::Shot { file, .. } => file,
                 Mode::Dump { .. } => &self.dump.as_ref().unwrap().case.fixture,
-                Mode::Bench(i) => FIXTURES[*i],
+                Mode::Bench(i) => &self.fixtures[*i],
                 _ => unreachable!(),
             };
             let path = fixture(name);
@@ -475,18 +489,18 @@ impl Automation {
                         let indexed = s.indexed.map_or(f64::NAN, since);
                         eprintln!(
                             "BENCH {} steps={} recorder_ms={:.2} first_extra_ms={:.2} p95_ms={:.3} max_ms={:.3} rss_mib={:.1} prepare_p95_ms={:.3}",
-                            FIXTURES[*i],data.len(),since(record),
+                            self.fixtures[*i],data.len(),since(record),
                             (first-record).as_secs_f64()*1000.,sorted[p95],sorted.last().unwrap(),rss_mb(),prep[p95]);
                         eprintln!(
                             "STAGES {} indexed_ms={indexed:.2} first_paint_ms={:.2}",
-                            FIXTURES[*i],
+                            self.fixtures[*i],
                             since(first)
                         );
                         data.clear();
                         *i += 1;
                         s.act(Action::Stop);
                         self.submitted = false;
-                        if *i == FIXTURES.len() {
+                        if *i == self.fixtures.len() {
                             self.mode = Mode::Finished;
                             ctx.send_viewport_cmd(ViewportCommand::Close)
                         }
