@@ -20,7 +20,15 @@ fn pane(ui: &mut Ui, r: Rect, id: &str) -> Ui {
     child.set_clip_rect(r.intersect(ui.clip_rect()));
     child
 }
-fn shortcuts(ctx: &Context, s: &mut AppState) {
+fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
+    // What the focused editor or find bar takes first, as CodeMirror's
+    // keymap (and the browser's find bar) does before the window's
+    // listener: Esc with a list open or text selected, Shift-Cmd-K
+    // (`deleteLine`), and Esc in the find bar (which closes it).
+    let source = ctx.memory(|m| m.has_focus(Id::new("source")));
+    let find = ctx.memory(|m| m.has_focus(Id::new(super::editor_pane::FIND_ID)));
+    let editor_escape =
+        source && (editor.model.completion.is_some() || !editor.model.sel.is_empty());
     let mut c = ShortcutContext {
         trace: s.trace(),
         editable: ctx.wants_keyboard_input(),
@@ -66,7 +74,11 @@ fn shortcuts(ctx: &Context, s: &mut AppState) {
                 shift: m.shift,
                 alt: m.alt,
                 repeat: *repeat,
-                prevented: false,
+                prevented: match key {
+                    "Escape" => find || editor_escape,
+                    "k" => source && m.shift && m.mac_cmd,
+                    _ => false,
+                },
             };
             if key == "Enter" && c.loading {
                 c.loading = false
@@ -117,7 +129,7 @@ fn shortcuts(ctx: &Context, s: &mut AppState) {
     }
 }
 pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
-    shortcuts(ctx, s);
+    shortcuts(ctx, s, editor);
     if let Some(request) = s.file_request.take() {
         files::choose(s, request == FileRequest::Save)
     }

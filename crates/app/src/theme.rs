@@ -55,6 +55,21 @@ impl Theme {
     pub const TYPE: Color32 = Color32::from_rgb(0x0e, 0x74, 0x90);
     pub const NUMBER: Color32 = Color32::from_rgb(0xb3, 0x59, 0x00);
     pub const STRING: Color32 = Color32::from_rgb(0x0a, 0x7d, 0x3c);
+
+    // The editor's own colours: CodeMirror's base theme and Chrome's.
+    /// The native text selection (the site has no `drawSelection`):
+    /// Chrome's focused `::selection`, rgb(178, 210, 237) opaque.
+    pub const SELECTION: Color32 = Color32::from_rgb(178, 210, 237);
+    /// The caret: `caret-color: black` in CodeMirror's base theme.
+    pub const CARET: Color32 = Color32::BLACK;
+    /// `.cm-matchingBracket`: #328c8252.
+    pub const MATCHING_BRACKET: Color32 = Color32::from_rgba_unmultiplied_const(50, 140, 130, 82);
+    /// `.cm-nonmatchingBracket`: #bb555544.
+    pub const NONMATCHING_BRACKET: Color32 = Color32::from_rgba_unmultiplied_const(187, 85, 85, 68);
+    /// Chrome's find-in-page: every match yellow …
+    pub const FIND_MATCH: Color32 = Color32::from_rgb(255, 255, 0);
+    /// … the current one orange.
+    pub const FIND_ACTIVE: Color32 = Color32::from_rgb(255, 150, 50);
 }
 
 const REGULAR: &str = "JetBrainsMono-Regular";

@@ -17,9 +17,23 @@ pub const ARROW_PX: f32 = 11.;
 pub const ARROW_H: f32 = 14.;
 /// The fold marker CodeMirror draws on a foldable line.
 pub const FOLD: &str = "\u{2304}";
+/// The fold marker of a folded line.
+pub const UNFOLD: &str = "\u{203a}";
 /// `errorMarker`: the compile/UB error cross (inherits the 14px code size).
 pub const CROSS: &str = "\u{2716}";
 pub const ARROW: &str = "\u{25b6}";
+
+/// `.cm-tooltip.cm-tooltip-autocomplete > ul`: `min-width: 250px`,
+/// `max-width: min(700px, 95vw)`.
+pub const COMPLETE_MIN_W: f32 = 250.;
+pub const COMPLETE_MAX_W: f32 = 700.;
+
+/// The height of a character's box (`coordsAtPos`: the font's ascent plus
+/// descent, 1.32 em for JetBrains Mono, on whole pixels): what a bracket
+/// mark covers and where the completion tooltip starts below the caret.
+pub fn glyph_h(px: f32) -> f32 {
+    (px * 1.32).floor()
+}
 
 /// The height of one code line: 1.4 em, snapped down to Chrome's 1/64 px
 /// layout unit (19.59375 at 14px, so line 21 starts 0.12 above 20 × 19.6).
@@ -92,47 +106,75 @@ pub fn line_label(line: i32, current: Option<i32>, relative: bool) -> (String, b
 /// comments). Braces inside strings, character literals and comments are
 /// skipped.
 pub fn fold_lines(src: &str) -> Vec<usize> {
+    fold_ranges(src).into_iter().map(|r| r.line).collect()
+}
+
+/// A foldable range: what clicking the fold marker on 1-based `line`
+/// hides, as byte offsets (`foldInside`: just after the `{` to just
+/// before the `}`; a block comment inside its `/*` and `*/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoldRange {
+    pub line: usize,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// The fold range of every foldable line, in line order. A line where
+/// several ranges start folds the outermost (`syntaxFolding` keeps the
+/// last match walking out from the line end).
+pub fn fold_ranges(src: &str) -> Vec<FoldRange> {
     #[derive(PartialEq)]
     enum S {
         Code,
         Line,
-        Block(usize),
+        Block(usize, usize),
         Str(char),
     }
-    let mut out = Vec::new();
+    let mut out: Vec<FoldRange> = Vec::new();
     let mut open = Vec::new();
     let mut state = S::Code;
     let mut line = 1;
-    let mut chars = src.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut chars = src.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let next = chars.peek().map(|&(_, c)| c);
         match state {
             S::Code => match c {
-                '/' if chars.peek() == Some(&'/') => state = S::Line,
-                '/' if chars.peek() == Some(&'*') => {
+                '/' if next == Some('/') => state = S::Line,
+                '/' if next == Some('*') => {
                     chars.next();
-                    state = S::Block(line)
+                    state = S::Block(line, i + 2)
                 }
                 '"' | '\'' => state = S::Str(c),
-                '{' => open.push(line),
+                '{' => open.push((line, i + 1)),
                 '}' => {
-                    if let Some(start) = open.pop() {
+                    if let Some((start, from)) = open.pop() {
                         if start < line {
-                            out.push(start)
+                            out.push(FoldRange {
+                                line: start,
+                                from,
+                                to: i,
+                            })
                         }
                     }
                 }
                 _ => {}
             },
             S::Line if c == '\n' => state = S::Code,
-            S::Block(start) if c == '*' && chars.peek() == Some(&'/') => {
+            S::Block(start, from) if c == '*' && next == Some('/') => {
                 chars.next();
                 if start < line {
-                    out.push(start)
+                    out.push(FoldRange {
+                        line: start,
+                        from,
+                        to: i,
+                    })
                 }
                 state = S::Code
             }
             // An escape (a backslash-newline continues the string).
-            S::Str(_) if c == '\\' => line += usize::from(chars.next() == Some('\n')),
+            S::Str(_) if c == '\\' => {
+                line += usize::from(chars.next().map(|(_, c)| c) == Some('\n'))
+            }
             S::Str(q) if c == q || c == '\n' => state = S::Code,
             _ => {}
         }
@@ -140,8 +182,9 @@ pub fn fold_lines(src: &str) -> Vec<usize> {
             line += 1;
         }
     }
-    out.sort_unstable();
-    out.dedup();
+    // Outermost first within a line: the earliest `from`.
+    out.sort_unstable_by_key(|r| (r.line, r.from));
+    out.dedup_by_key(|r| r.line);
     out
 }
 
@@ -228,4 +271,36 @@ fn fold_lines_match_site() {
     // A backslash-newline continues a string (and still counts the line).
     let src = "int f() {\n  const char* s = \"a\\\n{\";\n}\nint g() {\n}\n";
     assert_eq!(fold_lines(src), vec![1, 5]);
+}
+
+#[test]
+fn fold_ranges_are_lang_cpp_fold_inside() {
+    // `foldInside`: from just after `{` to just before `}`; the outermost
+    // range a line starts wins (`syntaxFolding`); comments fold inside
+    // their `/*` and `*/`.
+    let src = "int main() { if (a) {\n  x;\n  }\n}\n/* a\n b */\n";
+    let got = fold_ranges(src);
+    let at = |s: &str| src.find(s).unwrap();
+    assert_eq!(
+        got,
+        vec![
+            FoldRange {
+                line: 1,
+                from: at("{") + 1,
+                to: src.rfind('}').unwrap()
+            },
+            FoldRange {
+                line: 5,
+                from: at("/*") + 2,
+                to: at("*/")
+            },
+        ]
+    );
+    // The site, folding line 1 of `int main() {…}`: the placeholder sits
+    // between the braces.
+    let src = "int main() {\n  return 0;\n}\n";
+    let r = fold_ranges(src)[0];
+    assert_eq!((&src[..r.from], &src[r.to..]), ("int main() {", "}\n"));
+    // fold_lines is the lines of these ranges.
+    assert_eq!(fold_lines(src), vec![1]);
 }

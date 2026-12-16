@@ -1,5 +1,6 @@
 pub mod charview;
 pub mod commands;
+pub mod edit;
 pub mod frames;
 pub mod keymap;
 pub mod menu;

@@ -1,0 +1,1578 @@
+[
+{
+"name": "enter-after-brace",
+"doc": "int main() {|\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  |\n"
+},
+{
+"name": "enter-between-braces",
+"doc": "int main() {|}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  |\n}\n"
+},
+{
+"name": "enter-keeps-indent",
+"doc": "int main() {\n  int x = 1;|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  int x = 1;\n  |\n}\n"
+},
+{
+"name": "enter-nested",
+"doc": "int main() {\n  if (x) {|\n  }\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  if (x) {\n    |\n  }\n}\n"
+},
+{
+"name": "enter-after-if-nobrace",
+"doc": "int main() {\n  if (x)|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  if (x)\n    |\n}\n"
+},
+{
+"name": "enter-unfinished-stmt",
+"doc": "int main() {\n  int x =|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  int x =\n  |\n}\n"
+},
+{
+"name": "enter-in-parens",
+"doc": "int main() {\n  f(a,|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  f(a,\n    |\n}\n"
+},
+{
+"name": "enter-after-case",
+"doc": "int main() {\n  switch (x) {\n  case 1:|\n  }\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  switch (x) {\n  case 1:\n    |\n  }\n}\n"
+},
+{
+"name": "enter-mid-line",
+"doc": "int main() {\n  int x = 1;| int y = 2;\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  int x = 1;\n  |int y = 2;\n}\n"
+},
+{
+"name": "enter-top-level",
+"doc": "#include <x>|\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "#include <x>\n|\n"
+},
+{
+"name": "enter-after-fn-sig",
+"doc": "int main()|\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main()\n|\n"
+},
+{
+"name": "enter-empty-indented-line",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n\n  |\n}\n"
+},
+{
+"name": "enter-in-comment",
+"doc": "int main() {\n  // hi|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  // hi\n  |\n}\n"
+},
+{
+"name": "enter-struct",
+"doc": "struct A {|\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "struct A {\n  |\n"
+},
+{
+"name": "enter-after-semicolon-toplevel",
+"doc": "int x = 1;|\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int x = 1;\n|\n"
+},
+{
+"name": "enter-selection",
+"doc": "int ^main|() {}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int \n|() {}\n"
+},
+{
+"name": "type-close-brace-dedent",
+"doc": "int main() {\n  int x;\n  |\n",
+"keys": [
+"}"
+],
+"want": "int main() {\n  int x;\n}|\n"
+},
+{
+"name": "type-close-brace-after-enter",
+"doc": "int main() {\n  int x;|\n",
+"keys": [
+{
+"press": "Enter"
+},
+"}"
+],
+"want": "int main() {\n  int x;\n}|\n"
+},
+{
+"name": "type-case-dedent",
+"doc": "int main() {\n  switch (x) {\n  case 1:\n    break;\n    |\n  }\n}\n",
+"keys": [
+"case "
+],
+"want": "int main() {\n  switch (x) {\n  case 1:\n    break;\n    case |\n  }\n}\n"
+},
+{
+"name": "type-open-brace-after-if",
+"doc": "int main() {\n  if (x)\n    |\n}\n",
+"keys": [
+"{"
+],
+"want": "int main() {\n  if (x)\n  {|}\n}\n"
+},
+{
+"name": "close-paren",
+"doc": "f|\n",
+"keys": [
+"("
+],
+"want": "f(|)\n"
+},
+{
+"name": "close-bracket",
+"doc": "a|\n",
+"keys": [
+"["
+],
+"want": "a[|]\n"
+},
+{
+"name": "close-brace",
+"doc": "int main() |\n",
+"keys": [
+"{"
+],
+"want": "int main() {|}\n"
+},
+{
+"name": "close-quote",
+"doc": "s = |\n",
+"keys": [
+"\""
+],
+"want": "s = \"|\"\n"
+},
+{
+"name": "close-squote",
+"doc": "c = |\n",
+"keys": [
+"'"
+],
+"want": "c = '|'\n"
+},
+{
+"name": "no-close-before-word",
+"doc": "f|x\n",
+"keys": [
+"("
+],
+"want": "f(|x\n"
+},
+{
+"name": "close-before-paren",
+"doc": "g(|)\n",
+"keys": [
+"("
+],
+"want": "g((|))\n"
+},
+{
+"name": "close-before-semicolon",
+"doc": "x = f|;\n",
+"keys": [
+"("
+],
+"want": "x = f(|);\n"
+},
+{
+"name": "quote-after-word",
+"doc": "don|\n",
+"keys": [
+"'"
+],
+"want": "don'|\n"
+},
+{
+"name": "skip-over-close",
+"doc": "f|\n",
+"keys": [
+"(",
+"a",
+")"
+],
+"want": "f(a)|\n"
+},
+{
+"name": "skip-over-manual",
+"doc": "f(a|)\n",
+"keys": [
+")"
+],
+"want": "f(a)|)\n"
+},
+{
+"name": "skip-over-quote",
+"doc": "s = |\n",
+"keys": [
+"\"",
+"a",
+"\""
+],
+"want": "s = \"a\"|\n"
+},
+{
+"name": "backspace-pair",
+"doc": "f(|)\n",
+"keys": [
+{
+"press": "Backspace"
+}
+],
+"want": "f|\n"
+},
+{
+"name": "backspace-quote-pair",
+"doc": "s = \"|\"\n",
+"keys": [
+{
+"press": "Backspace"
+}
+],
+"want": "s = |\n"
+},
+{
+"name": "backspace-indent",
+"doc": "int main() {\n    |x\n}\n",
+"keys": [
+{
+"press": "Backspace"
+}
+],
+"want": "int main() {\n  |x\n}\n"
+},
+{
+"name": "wrap-selection-paren",
+"doc": "^abc|\n",
+"keys": [
+"("
+],
+"want": "(^abc|)\n"
+},
+{
+"name": "wrap-selection-quote",
+"doc": "^abc|\n",
+"keys": [
+"\""
+],
+"want": "\"^abc|\"\n"
+},
+{
+"name": "tab-indent",
+"doc": "int main() {\nint |x;\n}\n",
+"keys": [
+{
+"press": "Tab"
+}
+],
+"want": "int main() {\n  int |x;\n}\n"
+},
+{
+"name": "tab-indent-sel",
+"doc": "^a\nb|\n",
+"keys": [
+{
+"press": "Tab"
+}
+],
+"want": "  ^a\n  b|\n"
+},
+{
+"name": "shift-tab",
+"doc": "    int |x;\n",
+"keys": [
+{
+"press": "Shift+Tab"
+}
+],
+"want": "  int |x;\n"
+},
+{
+"name": "shift-tab-odd",
+"doc": "   int |x;\n",
+"keys": [
+{
+"press": "Shift+Tab"
+}
+],
+"want": " int |x;\n"
+},
+{
+"name": "tab-empty-line",
+"doc": "|\n",
+"keys": [
+{
+"press": "Tab"
+}
+],
+"want": "  |\n"
+},
+{
+"name": "toggle-comment",
+"doc": "int |x;\n",
+"keys": [
+{
+"press": "Meta+/"
+}
+],
+"want": "// int |x;\n"
+},
+{
+"name": "toggle-uncomment",
+"doc": "  // int |x;\n",
+"keys": [
+{
+"press": "Meta+/"
+}
+],
+"want": "  int |x;\n"
+},
+{
+"name": "toggle-comment-multi",
+"doc": "^  a;\n    b;|\n",
+"keys": [
+{
+"press": "Meta+/"
+}
+],
+"want": "^  // a;\n  //   b;|\n"
+},
+{
+"name": "toggle-comment-mixed-indent",
+"doc": "^a;\n\n  b;|\n",
+"keys": [
+{
+"press": "Meta+/"
+}
+],
+"want": "// ^a;\n\n//   b;|\n"
+},
+{
+"name": "move-line-down",
+"doc": "a|\nb\nc\n",
+"keys": [
+{
+"press": "Alt+ArrowDown"
+}
+],
+"want": "b\na|\nc\n"
+},
+{
+"name": "move-line-up",
+"doc": "a\nb|\nc\n",
+"keys": [
+{
+"press": "Alt+ArrowUp"
+}
+],
+"want": "b|\na\nc\n"
+},
+{
+"name": "copy-line-down",
+"doc": "a|\nb\n",
+"keys": [
+{
+"press": "Shift+Alt+ArrowDown"
+}
+],
+"want": "a\na|\nb\n"
+},
+{
+"name": "copy-line-up",
+"doc": "a\nb|\n",
+"keys": [
+{
+"press": "Shift+Alt+ArrowUp"
+}
+],
+"want": "a\nb|\nb\n"
+},
+{
+"name": "delete-line",
+"doc": "a\nb|\nc\n",
+"keys": [
+{
+"press": "Shift+Meta+k"
+}
+],
+"want": "a\nc|\n"
+},
+{
+"name": "indent-more",
+"doc": "a|\n",
+"keys": [
+{
+"press": "Meta+]"
+}
+],
+"want": "  a|\n"
+},
+{
+"name": "indent-less",
+"doc": "    a|\n",
+"keys": [
+{
+"press": "Meta+["
+}
+],
+"want": "  a|\n"
+},
+{
+"name": "select-line",
+"doc": "a|b\nc\n",
+"keys": [
+{
+"press": "Alt+l"
+}
+],
+"want": "a|b\nc\n"
+},
+{
+"name": "insert-blank-line",
+"doc": "a|b\nc\n",
+"keys": [
+{
+"press": "Meta+Enter"
+}
+],
+"want": "ab\n|\nc\n"
+},
+{
+"name": "matching-bracket-jump",
+"doc": "f(|a, b)\n",
+"keys": [
+{
+"press": "Shift+Meta+\\"
+}
+],
+"want": "f(a, b|)\n"
+},
+{
+"name": "undo",
+"doc": "|\n",
+"keys": [
+"abc",
+{
+"press": "Meta+z"
+}
+],
+"want": "|\n"
+},
+{
+"name": "undo-autoindent",
+"doc": "int main() {|\n",
+"keys": [
+{
+"press": "Enter"
+},
+{
+"press": "Meta+z"
+}
+],
+"want": "int main() {|\n"
+},
+{
+"name": "undo-close",
+"doc": "f|\n",
+"keys": [
+"(",
+{
+"press": "Meta+z"
+}
+],
+"want": "f|\n"
+},
+{
+"name": "redo",
+"doc": "|\n",
+"keys": [
+"abc",
+{
+"press": "Meta+z"
+},
+{
+"press": "Meta+Shift+z"
+}
+],
+"want": "abc|\n"
+},
+{
+"name": "select-all",
+"doc": "a|b\n",
+"keys": [
+{
+"press": "Meta+a"
+}
+],
+"want": "^ab\n|"
+},
+{
+"name": "home",
+"doc": "  ab|c\n",
+"keys": [
+{
+"press": "Home"
+}
+],
+"want": "  |abc\n"
+},
+{
+"name": "home-twice",
+"doc": "  ab|c\n",
+"keys": [
+{
+"press": "Home"
+},
+{
+"press": "Home"
+}
+],
+"want": "|  abc\n"
+},
+{
+"name": "cmd-left",
+"doc": "  ab|c\n",
+"keys": [
+{
+"press": "Meta+ArrowLeft"
+}
+],
+"want": "  |abc\n"
+},
+{
+"name": "escape-selection",
+"doc": "^ab|c\n",
+"keys": [
+{
+"press": "Escape"
+}
+],
+"want": "ab|c\n"
+},
+{
+"name": "find",
+"doc": "ab|c\n",
+"keys": [
+{
+"press": "Meta+f"
+}
+],
+"want": "ab|c\n"
+},
+{
+"name": "complete-ve",
+"doc": "int main() {\n  std::|\n}\n",
+"keys": [
+"ve"
+],
+"want": "int main() {\n  std::ve|\n}\n",
+"opts": [
+"vector*",
+"reverse"
+]
+},
+{
+"name": "complete-s",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"s"
+],
+"want": "int main() {\n  s|\n}\n",
+"opts": [
+"scanf*",
+"set",
+"short",
+"signed",
+"size",
+"size_t",
+"sizeof",
+"sort",
+"stack",
+"static",
+"std",
+"string",
+"struct",
+"swap",
+"switch"
+]
+},
+{
+"name": "complete-pu",
+"doc": "int main() {\n  v.|\n}\n",
+"keys": [
+"pu"
+],
+"want": "int main() {\n  v.pu|\n}\n",
+"opts": [
+"public*",
+"push_back"
+]
+},
+{
+"name": "complete-docword",
+"doc": "int counter = 0;\nint main() {\n  |\n}\n",
+"keys": [
+"co"
+],
+"want": "int counter = 0;\nint main() {\n  co|\n}\n",
+"opts": [
+"const*",
+"constexpr",
+"continue",
+"count",
+"counter",
+"cout"
+]
+},
+{
+"name": "complete-mid",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"ap"
+],
+"want": "int main() {\n  ap|\n}\n",
+"opts": [
+"map*",
+"swap",
+"unordered_map"
+]
+},
+{
+"name": "complete-fuzzy",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"pb"
+],
+"want": "int main() {\n  pb|\n}\n",
+"opts": [
+"pop_back*",
+"push_back"
+]
+},
+{
+"name": "complete-case",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"V"
+],
+"want": "int main() {\n  V|\n}\n",
+"opts": [
+"vector*",
+"virtual",
+"void",
+"volatile"
+]
+},
+{
+"name": "complete-ctrl-space",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+{
+"press": "Control+Space"
+}
+],
+"want": "int main() {\n  |\n}\n",
+"opts": [
+"abs*",
+"alignas",
+"alignof",
+"array",
+"auto",
+"back",
+"begin",
+"bool",
+"break",
+"case",
+"catch",
+"cerr",
+"char",
+"cin",
+"class",
+"const",
+"constexpr",
+"continue",
+"count",
+"cout",
+"default",
+"delete",
+"deque",
+"do",
+"double",
+"else",
+"emplace_back",
+"empty",
+"end",
+"endl",
+"enum",
+"erase",
+"explicit",
+"extern",
+"false",
+"find",
+"float",
+"for",
+"friend",
+"front",
+"goto",
+"if",
+"inline",
+"insert",
+"int",
+"int32_t",
+"int64_t",
+"long",
+"main",
+"make_pair",
+"map",
+"max",
+"min",
+"mutable",
+"namespace",
+"new",
+"noexcept",
+"nullptr",
+"operator",
+"pair",
+"pop_back",
+"printf",
+"private",
+"protected",
+"public",
+"push_back",
+"queue",
+"return",
+"reverse",
+"scanf",
+"set",
+"short",
+"signed",
+"size",
+"size_t",
+"sizeof",
+"sort",
+"stack",
+"static",
+"std",
+"string",
+"struct",
+"swap",
+"switch",
+"template",
+"this",
+"throw",
+"true",
+"try",
+"tuple",
+"typedef",
+"typename",
+"uint32_t",
+"uint64_t",
+"union",
+"unordered_map",
+"unordered_set",
+"unsigned",
+"using",
+"vector"
+]
+},
+{
+"name": "complete-after-digit",
+"doc": "int main() {\n  x = |\n}\n",
+"keys": [
+"1"
+],
+"want": "int main() {\n  x = 1|\n}\n"
+},
+{
+"name": "complete-in-string",
+"doc": "int main() {\n  s = \"|\";\n}\n",
+"keys": [
+"ve"
+],
+"want": "int main() {\n  s = \"ve|\";\n}\n",
+"opts": [
+"vector*",
+"reverse"
+]
+},
+{
+"name": "complete-in-comment",
+"doc": "int main() {\n  // |\n}\n",
+"keys": [
+"ve"
+],
+"want": "int main() {\n  // ve|\n}\n",
+"opts": [
+"vector*",
+"reverse"
+]
+},
+{
+"name": "complete-exact",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"int"
+],
+"want": "int main() {\n  int|\n}\n",
+"opts": [
+"int*",
+"int32_t",
+"int64_t",
+"printf",
+"uint32_t",
+"uint64_t",
+"insert"
+]
+},
+{
+"name": "complete-docword-prefix-self",
+"doc": "int main() {\n  int alpha, alphabet;\n  |\n}\n",
+"keys": [
+"alp"
+],
+"want": "int main() {\n  int alpha, alphabet;\n  alp|\n}\n",
+"opts": [
+"alpha*",
+"alphabet"
+]
+},
+{
+"name": "complete-e",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"e"
+],
+"want": "int main() {\n  e|\n}\n",
+"opts": [
+"else*",
+"emplace_back",
+"empty",
+"end",
+"endl",
+"enum",
+"erase",
+"explicit",
+"extern"
+]
+},
+{
+"name": "complete-accept",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"ve",
+300,
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  vector|\n}\n"
+},
+{
+"name": "complete-down-accept",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"e",
+300,
+{
+"press": "ArrowDown"
+},
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  emplace_back|\n}\n"
+},
+{
+"name": "complete-up-wraps",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"e",
+300,
+{
+"press": "ArrowUp"
+},
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  extern|\n}\n"
+},
+{
+"name": "complete-tab",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"ve",
+300,
+{
+"press": "Tab"
+}
+],
+"want": "int main() {\n    ve|\n}\n"
+},
+{
+"name": "complete-escape",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"ve",
+300,
+{
+"press": "Escape"
+}
+],
+"want": "int main() {\n  ve|\n}\n"
+},
+{
+"name": "complete-escape-then-type",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"v",
+300,
+{
+"press": "Escape"
+},
+"e"
+],
+"want": "int main() {\n  ve|\n}\n",
+"opts": [
+"vector*",
+"reverse"
+]
+},
+{
+"name": "complete-backspace",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"vec",
+300,
+{
+"press": "Backspace"
+}
+],
+"want": "int main() {\n  ve|\n}\n",
+"opts": [
+"vector*",
+"reverse"
+]
+},
+{
+"name": "complete-backspace-to-empty",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"v",
+300,
+{
+"press": "Backspace"
+}
+],
+"want": "int main() {\n  |\n}\n"
+},
+{
+"name": "complete-nonword-closes",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"ve",
+300,
+" "
+],
+"want": "int main() {\n  ve |\n}\n"
+},
+{
+"name": "complete-arrow-left-closes",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"vec",
+300,
+{
+"press": "ArrowLeft"
+}
+],
+"want": "int main() {\n  ve|c\n}\n"
+},
+{
+"name": "complete-accept-mid-word",
+"doc": "int main() {\n  |tor\n}\n",
+"keys": [
+"ve",
+300,
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  vector|tor\n}\n"
+},
+{
+"name": "complete-backspace-closed",
+"doc": "int main() {\n  vec|\n}\n",
+"keys": [
+{
+"press": "Backspace"
+}
+],
+"want": "int main() {\n  ve|\n}\n"
+},
+{
+"name": "complete-pagedown",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"s",
+300,
+{
+"press": "PageDown"
+},
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  sizeof|\n}\n"
+},
+{
+"name": "complete-docword-underscore",
+"doc": "int my_val = 1;\nint main() {\n  |\n}\n",
+"keys": [
+"mv",
+300
+],
+"want": "int my_val = 1;\nint main() {\n  mv|\n}\n",
+"opts": [
+"my_val*"
+]
+},
+{
+"name": "complete-digits",
+"doc": "int x1, x2;\nint main() {\n  |\n}\n",
+"keys": [
+"x",
+300
+],
+"want": "int x1, x2;\nint main() {\n  x|\n}\n",
+"opts": [
+"x1*",
+"x2"
+]
+},
+{
+"name": "complete-paren-after",
+"doc": "int main() {\n  |\n}\n",
+"keys": [
+"sor",
+300,
+{
+"press": "Enter"
+},
+"("
+],
+"want": "int main() {\n  sort(|)\n}\n"
+},
+{
+"name": "esc-no-selection",
+"doc": "a|b\n",
+"keys": [
+{
+"press": "Escape"
+},
+"x"
+],
+"want": "ax|b\n"
+},
+{
+"name": "enter-after-close-brace-line",
+"doc": "int main() {\n  if (x) {\n  }|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  if (x) {\n  }\n  |\n}\n"
+},
+{
+"name": "enter-after-else",
+"doc": "int main() {\n  if (x) y();\n  else|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  if (x) y();\n  else\n    |\n}\n"
+},
+{
+"name": "enter-for-nobrace",
+"doc": "int main() {\n  for (;;)|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  for (;;)\n    |\n}\n"
+},
+{
+"name": "enter-after-stmt-in-if-nobrace",
+"doc": "int main() {\n  if (x)\n    y();|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  if (x)\n    y();\n  |\n}\n"
+},
+{
+"name": "enter-class-access",
+"doc": "class A {\npublic:|\n};\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "class A {\npublic:\n  |\n};\n"
+},
+{
+"name": "enter-in-block-comment",
+"doc": "/* a|\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "/* a\n|\n"
+},
+{
+"name": "enter-in-brackets",
+"doc": "int a[] = {|};\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int a[] = {\n  |\n};\n"
+},
+{
+"name": "enter-in-parens-split",
+"doc": "f(|)\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "f(\n  |\n)\n"
+},
+{
+"name": "enter-tab-indented",
+"doc": "int main() {\n\tint x;|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n\tint x;\n  |\n}\n"
+},
+{
+"name": "enter-4space",
+"doc": "int main() {\n    int x;|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n    int x;\n  |\n}\n"
+},
+{
+"name": "enter-4space-brace",
+"doc": "int main() {\n    if (x) {|\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n    if (x) {\n      |\n}\n"
+},
+{
+"name": "enter-after-default",
+"doc": "int main() {\n  switch (x) {\n  default:|\n  }\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  switch (x) {\n  default:\n    |\n  }\n}\n"
+},
+{
+"name": "enter-after-return-in-case",
+"doc": "int main() {\n  switch (x) {\n  case 1:\n    return 1;|\n  }\n}\n",
+"keys": [
+{
+"press": "Enter"
+}
+],
+"want": "int main() {\n  switch (x) {\n  case 1:\n    return 1;\n    |\n  }\n}\n"
+},
+{
+"name": "type-close-brace-4space",
+"doc": "int main() {\n    if (x) {\n        y();\n        |\n",
+"keys": [
+"}"
+],
+"want": "int main() {\n    if (x) {\n        y();\n    }|\n"
+},
+{
+"name": "type-close-brace-with-text",
+"doc": "int main() {\n  x|\n",
+"keys": [
+"}"
+],
+"want": "int main() {\n  x}|\n"
+},
+{
+"name": "type-default-dedent",
+"doc": "int main() {\n  switch (x) {\n  case 1:\n    break;\n    |\n  }\n}\n",
+"keys": [
+"default:"
+],
+"want": "int main() {\n  switch (x) {\n  case 1:\n    break;\n    default:|\n  }\n}\n"
+},
+{
+"name": "close-brace-midline",
+"doc": "int x = |1;\n",
+"keys": [
+"{"
+],
+"want": "int x = {|1;\n"
+},
+{
+"name": "close-angle",
+"doc": "vector|\n",
+"keys": [
+"<"
+],
+"want": "vector<|\n"
+},
+{
+"name": "close-quote-before-word",
+"doc": "s = |x\n",
+"keys": [
+"\""
+],
+"want": "s = \"|x\n"
+},
+{
+"name": "skip-twice",
+"doc": "|\n",
+"keys": [
+"(",
+"(",
+")",
+")"
+],
+"want": "(())|\n"
+},
+{
+"name": "skip-after-move",
+"doc": "|\n",
+"keys": [
+"(",
+{
+"press": "ArrowLeft"
+},
+{
+"press": "ArrowRight"
+},
+")"
+],
+"want": "()|\n"
+},
+{
+"name": "skip-after-newline",
+"doc": "|\n",
+"keys": [
+"{",
+{
+"press": "Enter"
+},
+"x",
+{
+"press": "ArrowDown"
+},
+"}"
+],
+"want": "{\n  x\n}}|\n"
+},
+{
+"name": "backspace-normal",
+"doc": "ab|\n",
+"keys": [
+{
+"press": "Backspace"
+}
+],
+"want": "a|\n"
+},
+{
+"name": "backspace-3space",
+"doc": "   |x\n",
+"keys": [
+{
+"press": "Backspace"
+}
+],
+"want": "  |x\n"
+},
+{
+"name": "backspace-1space",
+"doc": " |x\n",
+"keys": [
+{
+"press": "Backspace"
+}
+],
+"want": "|x\n"
+},
+{
+"name": "backspace-indent-midline",
+"doc": "a    |x\n",
+"keys": [
+{
+"press": "Backspace"
+}
+],
+"want": "a   |x\n"
+},
+{
+"name": "toggle-comment-empty",
+"doc": "|\n",
+"keys": [
+{
+"press": "Meta+/"
+}
+],
+"want": "// |\n"
+},
+{
+"name": "toggle-comment-nospace",
+"doc": "//x|\n",
+"keys": [
+{
+"press": "Meta+/"
+}
+],
+"want": "x|\n"
+},
+{
+"name": "tab-selection-partial",
+"doc": "a^b\nc|d\n",
+"keys": [
+{
+"press": "Tab"
+}
+],
+"want": "  a^b\n  c|d\n"
+},
+{
+"name": "shift-tab-zero",
+"doc": "a|\n",
+"keys": [
+{
+"press": "Shift+Tab"
+}
+],
+"want": "a|\n"
+},
+{
+"name": "move-line-first-up",
+"doc": "a|\nb\n",
+"keys": [
+{
+"press": "Alt+ArrowUp"
+}
+],
+"want": "|a\nb\n"
+},
+{
+"name": "move-line-last-down",
+"doc": "a\nb|",
+"keys": [
+{
+"press": "Alt+ArrowDown"
+}
+],
+"want": "a\nb|"
+},
+{
+"name": "move-lines-sel",
+"doc": "^a\nb|\nc\n",
+"keys": [
+{
+"press": "Alt+ArrowDown"
+}
+],
+"want": "c\n^a\nb|\n"
+},
+{
+"name": "ctrl-l",
+"doc": "a|b\nc\n",
+"keys": [
+{
+"press": "Control+l"
+}
+],
+"want": "^ab\n|c\n"
+},
+{
+"name": "shift-home",
+"doc": "  ab|c\n",
+"keys": [
+{
+"press": "Shift+Home"
+}
+],
+"want": "  |ab^c\n"
+},
+{
+"name": "end",
+"doc": "  a|bc\n",
+"keys": [
+{
+"press": "End"
+}
+],
+"want": "  abc|\n"
+},
+{
+"name": "undo-burst",
+"doc": "|\n",
+"keys": [
+"ab",
+700,
+"cd",
+{
+"press": "Meta+z"
+}
+],
+"want": "ab|\n"
+},
+{
+"name": "undo-twice",
+"doc": "|\n",
+"keys": [
+"ab",
+700,
+"cd",
+{
+"press": "Meta+z"
+},
+{
+"press": "Meta+z"
+}
+],
+"want": "|\n"
+},
+{
+"name": "undo-enter",
+"doc": "|\n",
+"keys": [
+"ab",
+{
+"press": "Enter"
+},
+"cd",
+{
+"press": "Meta+z"
+}
+],
+"want": "ab|\n"
+},
+{
+"name": "redo-y",
+"doc": "|\n",
+"keys": [
+"abc",
+{
+"press": "Meta+z"
+},
+{
+"press": "Meta+y"
+}
+],
+"want": "|\n"
+}
+]

@@ -1,0 +1,310 @@
+//! The editor through real egui frames: keys reach `edit::Model` before
+//! the text widget, and folds, find and completion draw where the site's
+//! CodeMirror draws them.
+use cpp_tutor_app::{
+    edit::Sel,
+    run::RunState,
+    scene::SceneRecorder,
+    state::AppState,
+    views::{editor_pane::Editor, root},
+};
+use eframe::egui::*;
+
+struct Harness {
+    ctx: Context,
+    s: AppState,
+    editor: Editor,
+    time: f64,
+}
+fn key(key: Key, m: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: m,
+    }
+}
+const CMD: Modifiers = Modifiers {
+    alt: false,
+    ctrl: false,
+    shift: false,
+    mac_cmd: true,
+    command: true,
+};
+const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..CMD };
+impl Harness {
+    fn new(source: &str) -> Self {
+        let ctx = Context::default();
+        let mut s = AppState::new(&ctx, true);
+        s.source = source.into();
+        let mut h = Harness {
+            ctx,
+            s,
+            editor: Editor::default(),
+            time: 1.,
+        };
+        h.frame(vec![]);
+        h.frame(vec![]);
+        h
+    }
+    /// One frame, `dt` seconds after the last; key presses are tapped
+    /// (pressed, then released).
+    fn frame_at(&mut self, dt: f64, events: Vec<Event>) -> Vec<layout::scene::Node> {
+        self.time += dt;
+        let events = events
+            .into_iter()
+            .flat_map(|e| {
+                let mut up = e.clone();
+                match &mut up {
+                    Event::Key { pressed, .. } => *pressed = false,
+                    Event::PointerButton { .. } => return vec![e],
+                    _ => return vec![e],
+                }
+                vec![e, up]
+            })
+            .collect();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 800.))),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        self.s.scene = SceneRecorder::on();
+        let (s, editor) = (&mut self.s, &mut self.editor);
+        let _ = self.ctx.run(input, |ctx| root::show(ctx, s, editor));
+        self.s.scene.take()
+    }
+    fn frame(&mut self, events: Vec<Event>) -> Vec<layout::scene::Node> {
+        self.frame_at(0.05, events)
+    }
+    fn cursor(&mut self, at: usize) {
+        self.editor.model.select(Sel::cursor(at));
+        self.frame(vec![]);
+    }
+    fn click(&mut self, at: Pos2) -> Vec<layout::scene::Node> {
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.frame(vec![button(true)]);
+        self.frame(vec![button(false)]);
+        self.frame(vec![])
+    }
+    fn focused(&self) -> bool {
+        self.ctx.memory(|m| m.has_focus(Id::new("source")))
+    }
+}
+fn node<'a>(nodes: &'a [layout::scene::Node], id: &str) -> Option<&'a layout::scene::Node> {
+    nodes.iter().find(|n| n.id == id)
+}
+fn centre(n: &layout::scene::Node) -> Pos2 {
+    pos2(n.rect[0] + n.rect[2] / 2., n.rect[1] + n.rect[3] / 2.)
+}
+
+#[test]
+fn typed_brackets_close_and_enter_indents() {
+    let mut h = Harness::new("int main() \n");
+    assert!(h.focused());
+    h.cursor(11);
+    h.frame(vec![Event::Text("{".into())]);
+    assert_eq!(h.s.source, "int main() {}\n");
+    h.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(h.s.source, "int main() {\n  \n}\n");
+    h.frame(vec![Event::Text("f(".into())]);
+    h.frame(vec![Event::Text("x".into())]);
+    h.frame(vec![Event::Text(")".into())]);
+    // The auto-inserted closer is stepped over, not doubled.
+    assert_eq!(h.s.source, "int main() {\n  f(x)\n}\n");
+    // Tab indents the line (indentWithTab) and keeps the focus.
+    h.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+    assert_eq!(h.s.source, "int main() {\n    f(x)\n}\n");
+    assert!(h.focused());
+    // Escape keeps the focus too (CodeMirror's editor never lets go).
+    h.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(h.focused());
+    assert!(matches!(h.s.run, RunState::Idle));
+}
+
+#[test]
+fn undo_and_redo_go_through_the_editor_history() {
+    let mut h = Harness::new("int x;\n");
+    h.cursor(6);
+    h.frame(vec![Event::Text(" ".into())]);
+    h.frame(vec![Event::Text("y".into())]);
+    assert_eq!(h.s.source, "int x; y\n");
+    h.frame(vec![key(Key::Z, CMD)]);
+    assert_eq!(h.s.source, "int x;\n");
+    assert_eq!(h.editor.model.sel, Sel::cursor(6));
+    h.frame(vec![key(Key::Z, CMD_SHIFT)]);
+    assert_eq!(h.s.source, "int x; y\n");
+    // Cmd-Y is not redo on macOS, and the text widget's own undo never runs.
+    h.frame(vec![key(Key::Z, CMD)]);
+    h.frame(vec![key(Key::Y, CMD)]);
+    assert_eq!(h.s.source, "int x;\n");
+}
+
+#[test]
+fn line_commands_and_comment_toggle() {
+    let mut h = Harness::new("a;\nb;\n");
+    h.cursor(0);
+    h.frame(vec![key(Key::Slash, CMD)]);
+    assert_eq!(h.s.source, "// a;\nb;\n");
+    h.frame(vec![key(
+        Key::ArrowDown,
+        Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        },
+    )]);
+    assert_eq!(h.s.source, "b;\n// a;\n");
+    // Shift-Cmd-K deletes the line in the editor; the palette stays shut.
+    h.frame(vec![key(Key::K, CMD_SHIFT)]);
+    assert_eq!(h.s.source, "b;\n");
+    assert!(h.s.palette.is_none());
+}
+
+#[test]
+fn completion_opens_after_the_pause_and_enter_accepts() {
+    let mut h = Harness::new("int main() {\n  \n}\n");
+    h.cursor(15);
+    h.frame_at(0.01, vec![Event::Text("p".into())]);
+    h.frame_at(0.03, vec![Event::Text("u".into())]);
+    // Nothing until typing pauses for 100 ms.
+    assert!(h.editor.model.completion.is_none());
+    let nodes = h.frame_at(0.15, vec![]);
+    let nodes = if node(&nodes, "code.complete").is_some() {
+        nodes
+    } else {
+        h.frame(vec![])
+    };
+    let tip = node(&nodes, "code.complete").expect("tooltip drawn");
+    assert_eq!(tip.rect[2], 252.);
+    let first = node(&nodes, "code.complete.row[0]").unwrap();
+    // Both prefix matches score alike; then `localeCompare`.
+    assert_eq!(first.text.as_deref(), Some("public"));
+    assert_eq!(
+        node(&nodes, "code.complete.row[1]")
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("push_back")
+    );
+    h.frame(vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    h.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(h.s.source, "int main() {\n  push_back\n}\n");
+    assert!(h.editor.model.completion.is_none());
+}
+
+#[test]
+fn fold_marker_folds_and_the_placeholder_unfolds() {
+    let src = "int main() {\n  int a = 1;\n  int b = 2;\n}\nint z;\n";
+    let mut h = Harness::new(src);
+    let nodes = h.frame(vec![]);
+    let marker = node(&nodes, "code.fold[1]").expect("fold marker").clone();
+    assert_eq!(marker.text.as_deref(), Some("\u{2304}"));
+    let nodes = h.click(centre(&marker));
+    assert!(h.editor.model.folds.is_folded(src, 1));
+    assert_eq!(h.s.source, src, "folding never edits");
+    // The folded lines are gone, the rest moves up, the marker turns.
+    assert!(node(&nodes, "code.line[2]").is_none());
+    assert!(node(&nodes, "code.line[4]").is_none());
+    let z = node(&nodes, "code.line[5]").unwrap();
+    let one = node(&nodes, "code.line[1]").unwrap();
+    assert_eq!(z.rect[1], one.rect[1] + one.rect[3]);
+    assert_eq!(
+        node(&nodes, "code.fold[1]").unwrap().text.as_deref(),
+        Some("\u{203a}")
+    );
+    // Clicking the marker again unfolds; so does clicking the `…`.
+    let nodes = h.click(centre(&marker));
+    assert!(!h.editor.model.folds.is_folded(src, 1));
+    assert!(node(&nodes, "code.line[3]").is_some());
+    let nodes = h.click(centre(&marker));
+    let placeholder = node(&nodes, "code.placeholder[1]")
+        .expect("placeholder")
+        .clone();
+    assert_eq!(placeholder.text.as_deref(), Some("\u{2026}"));
+    // `.cm-foldPlaceholder` at 14px: 18.4 wide.
+    assert!(
+        (placeholder.rect[2] - 18.4).abs() < 0.5,
+        "{:?}",
+        placeholder.rect
+    );
+    let nodes = h.click(centre(&placeholder));
+    assert!(!h.editor.model.folds.is_folded(src, 1));
+    assert!(node(&nodes, "code.placeholder[1]").is_none());
+}
+
+#[test]
+fn find_bar_counts_matches_and_escape_closes_only_it() {
+    let mut h = Harness::new("int a;\nint b;\nfloat c;\n");
+    h.frame(vec![key(Key::F, CMD)]);
+    assert!(h.editor.find.open);
+    h.frame(vec![]);
+    assert!(h.ctx.memory(|m| m.has_focus(Id::new("find"))));
+    let nodes = h.frame(vec![Event::Text("INT".into())]);
+    let nodes = if node(&nodes, "find.count").is_some_and(|n| n.text.as_deref() == Some("1/2")) {
+        nodes
+    } else {
+        h.frame(vec![])
+    };
+    assert_eq!(
+        node(&nodes, "find.count").unwrap().text.as_deref(),
+        Some("1/2")
+    );
+    h.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(h.editor.find.active, 1);
+    // Typing in the find bar never reaches the source.
+    assert_eq!(h.s.source, "int a;\nint b;\nfloat c;\n");
+    h.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!h.editor.find.open);
+    h.frame(vec![]);
+    assert!(h.focused());
+}
+
+#[test]
+fn cursor_line_is_tinted_while_editing() {
+    use cpp_tutor_app::{scene::css, theme::Theme};
+    let mut h = Harness::new("int a;\nint b;\n");
+    h.cursor(8);
+    let nodes = h.frame(vec![]);
+    let tint = Some(css(Theme::ACTIVE_LINE));
+    assert_eq!(node(&nodes, "code.line[2]").unwrap().fill, tint);
+    assert_eq!(node(&nodes, "code.gutter[2]").unwrap().fill, tint);
+    assert_eq!(node(&nodes, "code.line[1]").unwrap().fill, None);
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn trace_mode_locks_the_editor_and_drops_the_cursor_line() {
+    use cpp_tutor_app::{run::RunEvent, scene::css, theme::Theme};
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let mut h = Harness::new(include_str!("../../../tests/fixtures/recursion/fib.cpp"));
+    h.cursor(3);
+    let rec = runner::record_compat(&h.s.source, runner::Lang::Cpp, "").unwrap();
+    let session = std::sync::Arc::new(engine::Session::open(&rec).unwrap());
+    h.s.run = RunState::Indexing;
+    h.s.dispatch(RunEvent::Indexed(Ok(session)));
+    h.frame(vec![]);
+    assert!(h.s.trace());
+    let before = h.s.source.clone();
+    let nodes = h.frame(vec![
+        Event::Text("x".into()),
+        key(Key::Enter, Modifiers::NONE),
+        key(Key::Z, CMD),
+    ]);
+    assert_eq!(h.s.source, before);
+    assert!(nodes
+        .iter()
+        .filter(|n| n.id.starts_with("code.line["))
+        .all(|n| n.fill != Some(css(Theme::ACTIVE_LINE))));
+    // Stop: editable again, the same code, the cursor where it was.
+    h.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(h.s.editable());
+    h.frame(vec![Event::Text("x".into())]);
+    assert_eq!(h.s.source, format!("{}x{}", &before[..3], &before[3..]));
+}
