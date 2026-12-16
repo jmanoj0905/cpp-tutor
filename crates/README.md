@@ -120,9 +120,11 @@ of `tests/ui-parity/cases.json` (run from the repository root) and writes
 `~/.cache/cpp-tutor/ui-parity/desktop/` and compares them with the web
 reference (`cpp-tutor ui-diff`, review page `report.html`).
 
-During playback, press T to switch between memory and the call tree.
-Use the tabs for the call log, shapes, graph and DP views. Click to inspect
-without seeking. Open a priority queue's heap tree from memory. DP and raw
+During playback, press T to switch between Memory and Call Tree (whose
+tree / log strip switches to the call log); a Graph tab appears for
+graph-shaped programs. Shapes draw at the top of the heap pane, DP tables
+inline in their cell, and a priority queue's heap tree opens as a popup from
+its chip. Click to inspect without seeking; Esc closes an inspector. DP and raw
 display choices persist in `~/Library/Application Support/cpp-tutor/dp-chips.json`.
 
 The screenshot command accepts a fixture name or source path. Steps start at
