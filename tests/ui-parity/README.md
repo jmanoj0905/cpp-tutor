@@ -38,4 +38,6 @@ must match in every case it applies to, checked in place of the 20-node cap,
 so it fails on fewer, more or none. Use it only for nodes whose number is
 derived from something pinned elsewhere, such as `vcr.mark[*]` (one mark per
 step up to 60, with step counts pinned by `crates/cli/tests/data/gate-counts.txt`),
-and give such entries a single case each.
+and give such entries a single case each: ui-diff rejects a `count` entry
+whose case is `*` or whose id is not a `name[*]` family. Under `--only`, a
+counted entry outside the prefixes is skipped, like the stale check.

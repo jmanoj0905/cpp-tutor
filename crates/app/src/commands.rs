@@ -31,12 +31,6 @@ pub fn fuzzy(query: &str, text: &str) -> Option<i64> {
 /// The palette's group headers, in the order the site's `CommandPalette`
 /// shows them on an empty query.
 pub const GROUP_ORDER: [&str; 5] = ["Navigation", "Actions", "View", "Settings", "Help"];
-/// The palette's commands in the order it shows them: on an empty query,
-/// recent commands first within each group and the groups in
-/// [`GROUP_ORDER`] (the site's `emptyOrder` then its grouped list); while
-/// typing, a flat list ranked by [`fuzzy`], ties in declared order (the
-/// site's `rank`). Declared order is the site's `commands.ts`, with the
-/// desktop's own commands after the site's in each group.
 /// [`commands`] as the palette lists them: "Graph and grid" only when the
 /// trace has a Graph tab to open.
 pub fn palette_commands(
@@ -50,7 +44,12 @@ pub fn palette_commands(
     all.retain(|c| graph || c.id != "show-graph");
     all
 }
-
+/// The palette's commands in the order it shows them: on an empty query,
+/// recent commands first within each group and the groups in
+/// [`GROUP_ORDER`] (the site's `emptyOrder` then its grouped list); while
+/// typing, a flat list ranked by [`fuzzy`], ties in declared order (the
+/// site's `rank`). Declared order is the site's `commands.ts`, with the
+/// desktop's own commands after the site's in each group.
 pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Command> {
     let mut out = vec![];
     let mut add = |id, title: &str, keywords, hint, group| {

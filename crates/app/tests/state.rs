@@ -1288,13 +1288,20 @@ mod traced {
                 c.id
             );
         }
-        // Culled: at most the cells that fit the box, never all 961.
-        let w = panel.rect[2] - 2. - 12.;
-        let fit = ((w / 14.).ceil() as usize + 1) * 11;
+        // Culled: only the columns the .dp-headed view spans (from the sticky
+        // row heads at its left to the panel's edge, at most; plus a partly
+        // visible one each side), never all 451 cells.
+        let view_left = node(&nodes, "frame[0:main]/dp/row[0]").rect[0];
+        let view_w = panel.rect[0] + panel.rect[2] - view_left;
+        let fit = ((view_w / 14.).ceil() as usize + 1) * 11;
         assert!(
             cells.len() <= fit && cells.len() < 11 * 41,
-            "{} cells drawn",
+            "{} cells drawn, {fit} fit",
             cells.len()
+        );
+        assert!(
+            find(&nodes, "frame[0:main]/dp/col[40]").is_none(),
+            "the last column starts out of view"
         );
         let first = cells[0].id.clone();
         let x0 = cells[0].rect[0];

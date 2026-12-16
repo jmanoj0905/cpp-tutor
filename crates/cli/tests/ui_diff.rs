@@ -691,3 +691,69 @@ fn only_ignores_allowlist_entries_for_other_areas() {
     );
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// `--only` scopes the count check like the stale check: an entry outside
+/// the prefixes is skipped, one inside still has to match exactly.
+#[test]
+fn only_scopes_counted_entries() {
+    use cpp_tutor_cli::uidiff::{run, Options};
+    let root = std::env::temp_dir().join(format!("ui-diff-count-{}", std::process::id()));
+    let (web, desk) = (root.join("web"), root.join("desktop"));
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::create_dir_all(&desk).unwrap();
+    let write = |dir: &std::path::Path, nodes| {
+        let mut s = scene(nodes);
+        s.case = "k".into();
+        std::fs::write(dir.join("k.json"), serde_json::to_string(&s).unwrap()).unwrap();
+    };
+    write(&web, vec![node("stack/x", [0.0; 4])]);
+    write(
+        &desk,
+        vec![
+            node("stack/x", [0.0; 4]),
+            node("vcr.mark[0]", [0.0; 4]),
+            node("vcr.mark[1]", [0.0; 4]),
+        ],
+    );
+    let allow_path = root.join("allowed.json");
+    let check = |count: usize, only: &[&str]| {
+        let mut e = allow("k", "vcr.mark[*]", DiffKind::Extra);
+        e.count = Some(count);
+        std::fs::write(&allow_path, serde_json::to_string(&vec![e]).unwrap()).unwrap();
+        run(&Options {
+            web_dir: &web,
+            desktop_dir: &desk,
+            allowed: Some(&allow_path),
+            only: only.iter().map(|s| s.to_string()).collect(),
+        })
+        .unwrap()
+    };
+    for only in [&[][..], &["vcr"], &["stack"]] {
+        let (report, ok) = check(2, only);
+        assert!(ok, "{only:?}: {report}");
+    }
+    let (report, ok) = check(3, &["vcr"]);
+    assert!(
+        !ok && report.contains("does not match exactly 3"),
+        "{report}"
+    );
+    let (report, ok) = check(3, &["stack"]);
+    assert!(ok, "{report}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A counted entry must name one case and a `name[*]` family.
+#[test]
+fn count_entries_need_a_case_and_a_family() {
+    use cpp_tutor_cli::uidiff::check_allowed;
+    let counted = |case: &str, id: &str| {
+        let mut e = allow(case, id, DiffKind::Extra);
+        e.count = Some(3);
+        e
+    };
+    assert!(check_allowed(&[counted("k", "vcr.mark[*]")]).is_ok());
+    assert!(check_allowed(&[counted("*", "vcr.mark[*]")]).is_err());
+    assert!(check_allowed(&[counted("k", "stack/**")]).is_err());
+    assert!(check_allowed(&[counted("k", "vcr.mark[3]")]).is_err());
+    assert!(check_allowed(&[allow("*", "stack/**", DiffKind::Paint)]).is_ok());
+}

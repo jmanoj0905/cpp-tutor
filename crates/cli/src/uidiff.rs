@@ -405,6 +405,20 @@ pub fn classify(diffs: Vec<Diff>, allowed: &[Allowed], scenes: &[Scene]) -> Clas
     r
 }
 
+/// Rejects a `count` entry unless it names one case and a `name[*]` family:
+/// an exact count is only meaningful per case, over a numbered family.
+pub fn check_allowed(allowed: &[Allowed]) -> Result<(), String> {
+    for (i, a) in allowed.iter().enumerate() {
+        if a.count.is_some() && (a.case == "*" || !a.id.contains("[*]")) {
+            return Err(format!(
+                "allowlist entry {i} ({} {}): count needs a single case and a name[*] id",
+                a.case, a.id
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether an allowlist id pattern could match a node under one of the `--only`
 /// prefixes: its literal prefix and an `--only` prefix start with one another.
 fn pattern_in_scope(pattern: &str, only: &[String]) -> bool {
@@ -486,6 +500,7 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
         }
         None => Vec::new(),
     };
+    check_allowed(&allowed)?;
     let (web, desktop) = (load_dir(opts.web_dir)?, load_dir(opts.desktop_dir)?);
     let cases: BTreeSet<&String> = web.keys().chain(desktop.keys()).collect();
     let (mut diffs, mut scenes, mut lines) = (Vec::new(), Vec::new(), Vec::new());
@@ -536,8 +551,12 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
         }
     }
     let mut r = classify(diffs, &allowed, &scenes);
+    // `--only` drops the nodes outside its prefixes, so an entry outside
+    // them can be neither used nor counted.
     if !opts.only.is_empty() {
         r.stale
+            .retain(|&i| pattern_in_scope(&allowed[i].id, &opts.only));
+        r.too_broad
             .retain(|&i| pattern_in_scope(&allowed[i].id, &opts.only));
     }
     for d in &r.unclassified {
