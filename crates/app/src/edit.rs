@@ -1082,10 +1082,13 @@ pub fn delete_line(src: &str, sel: Sel) -> Change {
         to += 1;
     }
     // `moveVertically` down, then mapped through the deletion.
-    let col = sel.head - line_start(src, sel.head);
+    // The column in chars: a byte column would land inside a multibyte
+    // char on the next line.
+    let col = src[line_start(src, sel.head)..sel.head].chars().count();
     let target = if be < src.len() {
         let ns = be + 1;
-        ns + col.min(line_end(src, ns) - ns)
+        let next = &src[ns..line_end(src, ns)];
+        ns + next.char_indices().nth(col).map_or(next.len(), |(i, _)| i)
     } else {
         src.len()
     };

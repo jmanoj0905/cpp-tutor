@@ -220,11 +220,7 @@ fn editing_matches_site_scenarios() {
                 .map(|s| s.as_str().unwrap().to_string())
                 .collect::<Vec<_>>()
         });
-        // The probe read this one back 80 ms after the last key plus
-        // puppeteer's round trips, against the 100 ms activation pause:
-        // it caught the list in `complete-ve` but not here.
-        let racy = ["esc-no-selection"];
-        if got != opts && !racy.contains(&name) {
+        if got != opts {
             failed.push(format!("{name}: list {got:?} want {opts:?}"));
         }
         ran += 1;
@@ -483,5 +479,68 @@ fn token_styles_carry_weight_and_slant() {
         Token::Meta,
     ] {
         assert_eq!(t.style().1, 400, "{t:?}");
+    }
+}
+
+#[test]
+fn line_commands_are_char_safe() {
+    // deleteLine keeps the column in chars, not bytes.
+    let run = |marked: &str, k: Key| {
+        let (mut src, sel) = parse(marked);
+        let mut m = Model::default();
+        m.select(sel);
+        m.key(&mut src, k, 1.);
+        mark(&src, m.sel)
+    };
+    assert_eq!(run("a|\né", Key::DeleteLine), "é|");
+    assert_eq!(run("éü|x\nabcd", Key::DeleteLine), "ab|cd");
+    assert_eq!(run("ab|c\n😀é", Key::DeleteLine), "😀é|");
+    assert_eq!(run("a😀|\nxyz", Key::DeleteLine), "xy|z");
+    assert_eq!(run("é|\nü", Key::MoveLineDown), "ü\né|");
+    assert_eq!(run("😀\nü|", Key::MoveLineUp), "ü|\n😀");
+    assert_eq!(run("é|ü", Key::CopyLineDown), "éü\né|ü");
+    assert_eq!(run("é|ü", Key::CopyLineUp), "é|ü\néü");
+    assert_eq!(run("é😀|", Key::Backspace), "é|");
+    assert_eq!(run("  é|", Key::Home { extend: false }), "  |é");
+    assert_eq!(run("é|", Key::ToggleComment), "// é|");
+    // Every command at every char boundary of non-ASCII text: no panic,
+    // and the selection always lands on a char boundary.
+    let docs = ["é\nü😀\n  ab\n😀(é)\n", "{ü}\n\tü\n😀", "a\né", "😀"];
+    let keys = [
+        Key::Enter,
+        Key::Tab,
+        Key::ShiftTab,
+        Key::Backspace,
+        Key::Escape,
+        Key::ToggleComment,
+        Key::MoveLineUp,
+        Key::MoveLineDown,
+        Key::CopyLineUp,
+        Key::CopyLineDown,
+        Key::DeleteLine,
+        Key::IndentMore,
+        Key::IndentLess,
+        Key::SelectLine,
+        Key::MatchingBracket,
+        Key::Home { extend: true },
+        Key::StartCompletion,
+        Key::Undo,
+        Key::Redo,
+    ];
+    for doc in docs {
+        for (at, _) in doc.char_indices().chain([(doc.len(), ' ')]) {
+            for k in keys {
+                let mut src = doc.to_string();
+                let mut m = Model::default();
+                m.select(Sel::cursor(at));
+                m.key(&mut src, k, 1.);
+                m.text(&mut src, "é", 1.01);
+                m.poll(&src, 2.);
+                assert!(
+                    src.is_char_boundary(m.sel.anchor) && src.is_char_boundary(m.sel.head),
+                    "{doc:?} at {at} {k:?}"
+                );
+            }
+        }
     }
 }

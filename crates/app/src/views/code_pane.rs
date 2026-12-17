@@ -223,8 +223,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 let display = galley.text();
                 let found = edit::find_all(display, &editor.find.query);
                 matches = found.len();
-                for (k, &(a, b)) in found.iter().enumerate() {
-                    let (ca, cb) = (display[..a].chars().count(), display[..b].chars().count());
+                // Byte ranges to char indices in one pass (matches are in
+                // order and never overlap).
+                let (mut byte, mut chars) = (0, 0);
+                let mut to_char = |at: usize| {
+                    chars += display[byte..at].chars().count();
+                    byte = at;
+                    chars
+                };
+                let spans: Vec<(usize, usize)> = found
+                    .iter()
+                    .map(|&(a, b)| (to_char(a), to_char(b)))
+                    .collect();
+                for (k, &(ca, cb)) in spans.iter().enumerate() {
                     let r0 = glyph(&galley, galley_at, ca, px);
                     let r1 = glyph(&galley, galley_at, cb - 1, px);
                     let r = Rect::from_min_max(r0.min, pos2(r1.right(), r0.bottom()));

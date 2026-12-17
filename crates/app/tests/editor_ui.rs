@@ -308,3 +308,17 @@ fn trace_mode_locks_the_editor_and_drops_the_cursor_line() {
     h.frame(vec![Event::Text("x".into())]);
     assert_eq!(h.s.source, format!("{}x{}", &before[..3], &before[3..]));
 }
+
+#[test]
+fn cmd_enter_in_the_focused_editor_visualizes() {
+    // The site's CodeMirror would take Mod-Enter (`insertBlankLine`) and
+    // the window would never see it, against its own help table; the
+    // desktop visualizes, as that table promises.
+    let mut h = Harness::new("int main() {\n  return 0;\n}\n");
+    h.cursor(13);
+    assert!(h.focused());
+    let before = h.s.source.clone();
+    h.frame(vec![key(Key::Enter, CMD)]);
+    assert!(h.s.run.busy(), "{}", h.s.run.stage());
+    assert_eq!(h.s.source, before);
+}

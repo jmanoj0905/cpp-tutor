@@ -1155,7 +1155,11 @@
 },
 "x"
 ],
-"want": "ax|b\n"
+"want": "ax|b\n",
+"wait": 200,
+"opts": [
+"max*"
+]
 },
 {
 "name": "enter-after-close-brace-line",
