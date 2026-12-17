@@ -81,6 +81,7 @@ pub fn paint(
     changes: &ChangedSet,
     selected: Option<&str>,
     steps: &str,
+    step: usize,
     rec: &mut SceneRecorder,
 ) -> (Option<ShapeAction>, Vec2) {
     let mut action = None;
@@ -152,19 +153,10 @@ pub fn paint(
     // The canvas, clipped to `.shape-scroll`.
     // `.shape-scroll { overflow: auto }`: the canvas scrolls inside it.
     let scroll = at(l.scroll);
-    let offset = super::panels::scroll_offset(
-        ui,
-        scroll,
-        vec2(l.content.0, l.content.1),
-        ("shape-scroll", &shape.type_name),
-    );
-    let canvas = painter.with_clip_rect(scroll.intersect(painter.clip_rect()));
-    let node_rect: HashMap<&str, ERect> = shape
-        .nodes
-        .iter()
-        .zip(&l.nodes)
-        .map(|(n, (_, r))| (n.id.as_str(), at(*r).translate(-offset)))
-        .collect();
+    let content = vec2(l.content.0, l.content.1);
+    // Keep the action visible: on a new step (or a change of the shape or
+    // of what changed) scroll the just-changed node, else the first, into
+    // view at the nearest edge (`scrollIntoView({block, inline: "nearest"})`).
     let index: HashMap<&str, u32> = (0..mem.cells.len() as u32)
         .map(|i| (mem.cells.get(mem.cells.cell(i).id), i))
         .collect();
@@ -173,6 +165,64 @@ pub fn paint(
             .get(id)
             .is_some_and(|i| changes.cells.contains(i) || changes.headers.contains(i))
     };
+    let target = shape
+        .nodes
+        .iter()
+        .position(|n| n.payload_ids.iter().any(|id| changed(id)))
+        .or((!shape.nodes.is_empty()).then_some(0));
+    let trigger = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        step.hash(&mut h);
+        target.hash(&mut h);
+        for n in &shape.nodes {
+            n.id.hash(&mut h);
+        }
+        h.finish()
+    };
+    let memo = Id::new(("shape-follow", &shape.type_name));
+    let (last, prev) = ui
+        .data(|d| d.get_temp::<(u64, Vec2)>(memo))
+        .unwrap_or((0, Vec2::ZERO));
+    let to = (last != trigger)
+        .then(|| {
+            let i = target?;
+            let (_, nr) = l.nodes.get(i)?;
+            let n = at(*nr);
+            let view = scroll.size();
+            let (lo, hi) = (n.min - scroll.min, n.max - scroll.min);
+            let near = |off: f32, lo: f32, hi: f32, view: f32, max: f32| {
+                let off = if lo < off {
+                    lo
+                } else if hi > off + view {
+                    hi - view
+                } else {
+                    off
+                };
+                off.clamp(0., max.max(0.))
+            };
+            let to = vec2(
+                near(prev.x, lo.x, hi.x, view.x, content.x - view.x),
+                near(prev.y, lo.y, hi.y, view.y, content.y - view.y),
+            );
+            (to != prev).then_some(to)
+        })
+        .flatten();
+    let offset = super::panels::scroll_offset_to(
+        ui,
+        scroll,
+        content,
+        ("shape-scroll", &shape.type_name),
+        to,
+    );
+    ui.data_mut(|d| d.insert_temp(memo, (trigger, offset)));
+    let canvas = painter.with_clip_rect(scroll.intersect(painter.clip_rect()));
+    let node_rect: HashMap<&str, ERect> = shape
+        .nodes
+        .iter()
+        .zip(&l.nodes)
+        .map(|(n, (_, r))| (n.id.as_str(), at(*r).translate(-offset)))
+        .collect();
     for (i, e) in shape.edges.iter().enumerate() {
         let (Some(a), Some(b)) = (
             node_rect.get(e.from_id.as_str()),

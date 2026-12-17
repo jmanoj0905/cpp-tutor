@@ -86,6 +86,8 @@ pub struct ViewState {
     pub shapes: bool,
     /// Types whose shape view was turned off with its `raw` chip.
     pub shapes_off: HashSet<String>,
+    /// "▸ DP view off for … — restore" (empty: no row).
+    pub dp_off: String,
     /// The selected shape node's cell id (`ShapePanel`'s `selected`).
     pub shape_selected: Option<String>,
     /// Each promoted table's chips and detail.
@@ -243,6 +245,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             shapes: &specs,
             consumed: &consumed,
             shapes_off: &off,
+            dp_off: &view.dp_off,
             dp_table: &dp_table,
             window_h: key.height,
         },
@@ -315,6 +318,13 @@ impl Frames {
     pub fn set_dp(&mut self, dp: HashMap<String, DpChip>) {
         if self.view.dp != dp {
             self.view.dp = dp;
+            self.revision += 1
+        }
+    }
+    /// The DP restore row's text (empty: none).
+    pub fn set_dp_off(&mut self, text: String) {
+        if self.view.dp_off != text {
+            self.view.dp_off = text;
             self.revision += 1
         }
     }

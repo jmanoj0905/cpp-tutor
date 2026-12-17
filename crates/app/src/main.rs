@@ -64,6 +64,8 @@ fn main() -> eframe::Result<()> {
     };
     options.wgpu_options.present_mode = wgpu::PresentMode::AutoNoVsync;
     let failed = automation.failed.clone();
+    let done = automation.done.clone();
+    let dumping = automation.dumping();
     eframe::run_native(
         "CPP-TUTOR",
         options,
@@ -109,7 +111,16 @@ fn main() -> eframe::Result<()> {
             }))
         }),
     )?;
-    if failed.load(std::sync::atomic::Ordering::Relaxed) {
+    let failed = failed.load(std::sync::atomic::Ordering::Relaxed);
+    if shot::interrupted(
+        test,
+        failed,
+        done.load(std::sync::atomic::Ordering::Relaxed),
+    ) {
+        eprintln!("ERROR {} interrupted", if dumping { "dump" } else { "run" });
+        std::process::exit(1)
+    }
+    if failed {
         std::process::exit(1)
     }
     Ok(())

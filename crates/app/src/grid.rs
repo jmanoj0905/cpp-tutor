@@ -80,6 +80,10 @@ pub struct Grid {
     mixed: bool,
 }
 impl Grid {
+    /// The mixed pass has reported its RESULT.
+    pub fn finished(&self) -> bool {
+        self.done
+    }
     pub fn draw(&mut self, ctx: &Context) {
         if self.done {
             return;

@@ -1237,20 +1237,38 @@ mod traced {
             .unwrap()
             .id
             .clone();
-        let ids: Vec<String> = nodes
-            .iter()
-            .filter(|n| {
-                n.id.starts_with(&format!("{panel_id}.node[")) && !n.id.ends_with(".outline")
-            })
-            .map(|n| n.id.clone())
-            .collect();
-        let seen = |nodes: &[Node], id: &str| inside(node(nodes, id), node(nodes, &panel_id));
-        let hidden: Vec<_> = ids.iter().filter(|id| !seen(&nodes, id)).cloned().collect();
-        assert!(!hidden.is_empty(), "the list overflows its panel at 1440");
-        let a = app.wheel(&panel_id, vec2(-4000., -4000.));
-        let b = app.wheel(&panel_id, vec2(4000., 4000.));
-        for id in &ids {
-            assert!(seen(&a, id) || seen(&b, id), "{id} is never reachable");
+        // Nodes outside the panel are culled from the scene, so walk the
+        // canvas from one end to the other and collect what comes into view.
+        let title = node(&nodes, &format!("{panel_id}.title"))
+            .text
+            .clone()
+            .unwrap();
+        let total: usize = title.rsplit('×').next().unwrap().parse().unwrap();
+        let seen_in = |nodes: &[Node], into: &mut std::collections::HashSet<String>| {
+            let panel = node(nodes, &panel_id).clone();
+            for n in nodes {
+                if n.id.starts_with(&format!("{panel_id}.node["))
+                    && !n.id.ends_with(".outline")
+                    && inside(n, &panel)
+                {
+                    into.insert(n.id.clone());
+                }
+            }
+        };
+        let mut seen = std::collections::HashSet::new();
+        seen_in(&nodes, &mut seen);
+        assert!(seen.len() < total, "the list overflows its panel at 1440");
+        let mut frame = app.wheel(&panel_id, vec2(4000., 4000.));
+        seen_in(&frame, &mut seen);
+        for _ in 0..40 {
+            frame = app.wheel(&panel_id, vec2(-120., -120.));
+            seen_in(&frame, &mut seen);
+        }
+        for i in 0..total {
+            assert!(
+                seen.contains(&format!("{panel_id}.node[{i}]")),
+                "node {i} is never reachable: {seen:?}"
+            );
         }
     }
 
@@ -1538,6 +1556,15 @@ mod traced {
         );
         let nodes = app.click("detail.row[cursor].key");
         assert!(h(&nodes, "cursor") > cursor0, "the argument expands");
+        let shown = node(&nodes, "detail.row[cursor].expanded")
+            .text
+            .clone()
+            .unwrap();
+        assert!(shown.contains("dereferenced"), "{shown}");
+        assert!(
+            shown.split_whitespace().any(|w| w == "7"),
+            "the pointed-to value: {shown}"
+        );
         let nodes = app.click("detail.row[depth].key");
         assert!(
             h(&nodes, "depth") > depth0 && h(&nodes, "cursor") > cursor0,
@@ -1567,18 +1594,34 @@ mod traced {
         let mut app = App::open("recursion/fib");
         app.s.act(Action::ToggleTree);
         let nodes = app.settle();
-        let w0 = node(&nodes, "tree.node[0]").rect[2];
-        let nodes = app.click("tree.zoom.in");
-        assert!((node(&nodes, "tree.node[0]").rect[2] - w0 * 1.25).abs() < 0.05);
-        let nodes = app.click("tree.zoom.out");
-        assert!((node(&nodes, "tree.node[0]").rect[2] - w0).abs() < 0.05);
-        let nodes = app.wheel("tree.node[0]", vec2(0., 40.));
-        assert!(
-            node(&nodes, "tree.node[0]").rect[2] > w0,
-            "the wheel zooms in"
+        // A node near the middle stays on screen through the zooms.
+        let canvas = node(&nodes, "tree.canvas").clone();
+        let mid = (
+            canvas.rect[0] + canvas.rect[2] / 2.,
+            canvas.rect[1] + canvas.rect[3] / 2.,
         );
+        let pick = nodes
+            .iter()
+            .filter(|n| n.id.starts_with("tree.node[") && !n.id.ends_with(".label"))
+            .min_by(|a, b| {
+                let d = |n: &Node| {
+                    (n.rect[0] + n.rect[2] / 2. - mid.0).abs()
+                        + (n.rect[1] + n.rect[3] / 2. - mid.1).abs()
+                };
+                d(a).total_cmp(&d(b))
+            })
+            .unwrap()
+            .id
+            .clone();
+        let w0 = node(&nodes, &pick).rect[2];
+        let nodes = app.click("tree.zoom.in");
+        assert!((node(&nodes, &pick).rect[2] - w0 * 1.25).abs() < 0.05);
         let nodes = app.click("tree.zoom.out");
-        let before = node(&nodes, "tree.node[0]").rect;
+        assert!((node(&nodes, &pick).rect[2] - w0).abs() < 0.05);
+        let nodes = app.wheel(&pick.clone(), vec2(0., 40.));
+        assert!(node(&nodes, &pick).rect[2] > w0, "the wheel zooms in");
+        let nodes = app.click("tree.zoom.out");
+        let before = node(&nodes, &pick).rect;
         let at = free_point(
             &nodes,
             node(&nodes, "tree.canvas"),
@@ -1593,7 +1636,7 @@ mod traced {
         }
         press(&mut app, at + vec2(30., 18.), false);
         let nodes = app.settle();
-        let after = node(&nodes, "tree.node[0]").rect;
+        let after = node(&nodes, &pick).rect;
         assert!(
             after[0] > before[0] + 10. && after[1] > before[1] + 5.,
             "{before:?} → {after:?}"
@@ -1961,11 +2004,45 @@ mod traced {
         assert!(p.dense && p.cells.iter().all(|x| x.text.is_empty()));
     }
 
-    /// `MemoryCell` dp-promote-toggle: the ⇄ dp chip on an undetected
-    /// written array promotes it to a table, which survives stepping.
+    /// `MemoryCell` dp-promote-toggle: the ⇄ dp chip on a written array
+    /// the detector passed over (`input-fill`'s `a`, a plain fill) promotes
+    /// it to a table, which survives stepping.
     #[test]
     #[ignore = "requires a recording"]
     fn dp_chip_promotes_an_undetected_array_across_steps() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("dp/input-fill");
+        let s = app.session();
+        assert!(s.dp().dp_candidates().is_empty(), "nothing is detected");
+        let at = s.find_point(7, engine::steps::Event::StepLine, 1).unwrap();
+        app.s.player.goto(at);
+        let nodes = app.settle();
+        assert!(find(&nodes, "frame[0:main]/a/mode").is_none());
+        assert_eq!(
+            node(&nodes, "frame[0:main]/a/chip").text.as_deref(),
+            Some("⇄ dp")
+        );
+        let nodes = app.click("frame[0:main]/a/chip");
+        assert_eq!(
+            node(&nodes, "frame[0:main]/a/mode").text.as_deref(),
+            Some("bottom-up")
+        );
+        app.s.player.goto(at - 1);
+        let nodes = app.settle();
+        assert!(
+            find(&nodes, "frame[0:main]/a/mode").is_some(),
+            "survives stepping"
+        );
+    }
+
+    /// `MemoryView`: a table demoted with `raw` is listed in "▸ DP view off
+    /// for … — restore" under the frames; clicking it brings the table back.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn dp_restore_row_brings_demoted_tables_back() {
+        use cpp_tutor_app::{scene::css, theme::Theme};
         if !docker() {
             return;
         }
@@ -1975,17 +2052,135 @@ mod traced {
             .find_point(11, engine::steps::Event::StepLine, 16)
             .unwrap();
         app.s.player.goto(at);
-        app.click("frame[0:main]/dp/chip.raw");
         let nodes = app.settle();
-        assert!(find(&nodes, "frame[0:main]/dp/mode").is_none(), "demoted");
-        let nodes = app.click("frame[0:main]/dp/chip");
-        assert!(find(&nodes, "frame[0:main]/dp/mode").is_some(), "promoted");
-        app.s.player.goto(at + 1);
+        assert!(find(&nodes, "stack.dp-off").is_none());
+        let nodes = app.click("frame[0:main]/dp/chip.raw");
+        assert!(find(&nodes, "frame[0:main]/dp/mode").is_none());
+        let row = node(&nodes, "stack.dp-off");
+        assert_eq!(row.text.as_deref(), Some("▸ DP view off for dp — restore"));
+        assert_eq!(row.color, Some(css(Theme::INK_SOFT)));
+        let frame = node(&nodes, "frame[0:main]");
+        assert!(
+            row.rect[1] >= frame.rect[1] + frame.rect[3] + 10. - 0.5,
+            "after the frames"
+        );
+        let nodes = app.click("stack.dp-off");
+        assert!(find(&nodes, "frame[0:main]/dp/mode").is_some(), "restored");
+        assert!(find(&nodes, "stack.dp-off").is_none());
+    }
+
+    /// `CallTreePanel`'s follow runs on a step change only: a manual pan
+    /// that hides the current call is left alone until the next step, which
+    /// brings the call back into view.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn call_tree_follows_on_step_change_only() {
+        use engine::analysis::calls::{node_state, NodeState};
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("recursion/fib");
+        app.s.act(Action::ToggleTree);
+        let s = app.session();
+        let tree = s.call_tree();
+        let current = |i: usize| {
+            tree.nodes
+                .iter()
+                .find(|n| node_state(n, i) == NodeState::Current)
+                .map(|n| n.id)
+        };
+        let step = (0..s.rows())
+            .find(|&i| current(i).is_some() && current(i + 1).is_some())
+            .unwrap();
+        app.s.player.goto(step);
+        let nodes = app.settle();
+        let canvas = node(&nodes, "tree.canvas").clone();
+        let visible = |nodes: &[Node], id: usize| {
+            find(nodes, &format!("tree.node[{id}]")).is_some_and(|n| inside(n, &canvas))
+        };
+        assert!(visible(&nodes, current(step).unwrap()));
+        app.s.panels.calls.camera = app.s.panels.calls.camera.pan(-3000., 0.);
         let nodes = app.settle();
         assert!(
-            find(&nodes, "frame[0:main]/dp/mode").is_some(),
-            "survives stepping"
+            !visible(&nodes, current(step).unwrap()),
+            "a manual pan is never undone within a step"
         );
+        app.s.player.goto(step + 1);
+        let nodes = app.settle();
+        assert!(
+            visible(&nodes, current(step + 1).unwrap()),
+            "a step follows"
+        );
+    }
+
+    /// `ShapePanel`: on each step the just-changed node (else the first) is
+    /// scrolled into view at the nearest edge.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn shape_scrolls_the_changed_node_into_view() {
+        use cpp_tutor_app::{scene::css, theme::Theme};
+        if !docker() {
+            return;
+        }
+        let mut app = App::open_path(&data("list-12.cpp"));
+        let s = app.session();
+        let yellow = Some(css(Theme::YELLOW));
+        let panel_of = |nodes: &[Node]| {
+            nodes
+                .iter()
+                .find(|n| n.id.starts_with("shapes[") && !n.id.contains('.'))
+                .cloned()
+        };
+        let is_node = |n: &Node| {
+            n.id.starts_with("shapes[") && n.id.contains(".node[") && !n.id.ends_with(".outline")
+        };
+        let (mut checked, mut hidden_before) = (0, false);
+        let mut first_back = false;
+        for step in 1..s.rows() {
+            app.s.player.goto(step);
+            let nodes = app.settle();
+            let Some(panel) = panel_of(&nodes) else {
+                continue;
+            };
+            if let Some(hot) = nodes.iter().find(|n| is_node(n) && n.fill == yellow) {
+                assert!(
+                    inside(hot, &panel),
+                    "step {step}: {} {:?} outside {:?}",
+                    hot.id,
+                    hot.rect,
+                    panel.rect
+                );
+                checked += 1;
+                // Would it have been hidden at the first scroll position?
+                let first = nodes
+                    .iter()
+                    .find(|n| is_node(n) && n.id.ends_with(".node[0]"));
+                if first.is_some_and(|f| !inside(f, &panel)) {
+                    hidden_before = true;
+                }
+            } else if checked > 0 && !first_back {
+                // Nothing changed: the first node is brought back.
+                let id = format!("{}.node[0]", panel.id);
+                app.wheel(&panel.id, vec2(4000., 4000.));
+                app.s.player.goto(step - 1);
+                app.settle();
+                app.s.player.goto(step);
+                let nodes = app.settle();
+                let panel = panel_of(&nodes).unwrap();
+                if nodes.iter().all(|n| !(is_node(n) && n.fill == yellow)) {
+                    assert!(
+                        inside(node(&nodes, &id), &panel),
+                        "step {step}: the first node"
+                    );
+                    first_back = true;
+                }
+            }
+        }
+        assert!(
+            checked > 0 && hidden_before,
+            "a change past the panel's edge was followed"
+        );
+        assert!(first_back);
     }
 
     /// `GraphPanel`: the auto / graph / grid strip is always shown, an empty
@@ -2095,21 +2290,34 @@ mod traced {
         let s = app.session();
         app.s.player.goto(s.rows() - 1);
         let nodes = app.settle();
-        let labels: String = nodes
+        // "apple": one edge per letter, each labelled by its own id.
+        let mut labels: Vec<(String, String)> = nodes
             .iter()
-            .filter(|n| n.id.starts_with("shapes[") && n.id.ends_with(".label"))
-            .filter_map(|n| n.text.clone())
+            .filter(|n| n.id.starts_with("shapes[TrieNode].edge[") && n.id.ends_with("].label"))
+            .map(|n| (n.id.clone(), n.text.clone().unwrap_or_default()))
             .collect();
-        for ch in ["a", "p", "l", "e"] {
-            assert!(labels.contains(ch), "edge char {ch} in {labels:?}");
-        }
-        assert!(
-            nodes.iter().any(|n| {
-                n.id.starts_with("shapes[")
-                    && n.id.contains(".node[")
+        labels.sort();
+        let want: Vec<(String, String)> = ["a", "p", "p", "l", "e"]
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (format!("shapes[TrieNode].edge[{i}].label"), c.to_string()))
+            .collect();
+        let mut sorted_want = want.clone();
+        sorted_want.sort();
+        assert_eq!(labels, sorted_want);
+        let marked: Vec<&str> = nodes
+            .iter()
+            .filter(|n| {
+                n.id.starts_with("shapes[TrieNode].node[")
+                    && !n.id.ends_with(".outline")
                     && n.border.as_ref().is_some_and(|b| b.color == blue)
-            }),
-            "the end-of-word node is marked"
+            })
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(
+            marked.len(),
+            1,
+            "only the end of \"apple\" is marked: {marked:?}"
         );
     }
 }

@@ -83,6 +83,29 @@ impl ChipStore {
         };
         Some(if enabled { "raw" } else { "dp" })
     }
+    /// The tables this program's user demoted with `raw` (the site's
+    /// `disabledDp`), by name, for the "DP view off — restore" row.
+    pub fn demoted(&self, s: &Session) -> Vec<(String, String)> {
+        let mut v: Vec<_> = s
+            .dp()
+            .tables
+            .iter()
+            .filter(|(id, _)| self.get(s.source(), id) == Some(Chip::Demoted))
+            .map(|(id, t)| (id.clone(), t.name.clone()))
+            .collect();
+        v.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        v
+    }
+    /// "restore": every demoted table shows as a DP table again.
+    pub fn restore(&mut self, s: &Session, automated: bool) -> io::Result<()> {
+        for (id, _) in self.demoted(s) {
+            self.set(s.source(), &id, Chip::Promoted);
+        }
+        if let Some(path) = Settings::path().filter(|_| !automated) {
+            self.save(&path.with_file_name("dp-chips.json"))?;
+        }
+        Ok(())
+    }
     pub fn toggle(&mut self, s: &Session, id: &str, automated: bool) -> io::Result<bool> {
         let enable = self.label(s, id) == Some("dp");
         self.set(

@@ -247,6 +247,14 @@ pub fn show(
             );
             p.rect_filled(ir, 0., T::PANEL);
             dotted_in(&p, ir, T::INK);
+            rec.node(
+                || format!("detail.row[{key}].expanded"),
+                ir,
+                NodeStyle::new()
+                    .fill(T::PANEL)
+                    .border(Line::dotted(T::INK))
+                    .text(&lines.join(" "), plain, T::INK),
+            );
             for (i, l) in lines.iter().enumerate() {
                 let color = if i == 0 { T::INK_SOFT } else { T::INK };
                 text(

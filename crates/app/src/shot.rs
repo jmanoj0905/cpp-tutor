@@ -75,6 +75,8 @@ pub struct Automation {
     settle: u8,
     samples: Samples,
     pub failed: Arc<AtomicBool>,
+    /// Set when the run reached `Finished` (its work all done).
+    pub done: Arc<AtomicBool>,
     submitted: bool,
     target: Option<Instant>,
     /// `--bench --record-ahead`: type each fixture, idle 1 s, then Visualize.
@@ -185,6 +187,7 @@ impl Automation {
             settle: 0,
             samples: Default::default(),
             failed: Default::default(),
+            done: Default::default(),
             submitted: false,
             target: None,
             ahead: has("--record-ahead"),
@@ -216,6 +219,10 @@ impl Automation {
             [1280., 800.]
         }
     }
+    /// Whether this is a `--dump-scene` run.
+    pub fn dumping(&self) -> bool {
+        matches!(self.mode, Mode::Dump { .. })
+    }
     pub fn active(&self) -> bool {
         !matches!(self.mode, Mode::Normal)
     }
@@ -243,12 +250,16 @@ impl Automation {
         }
         if let Mode::Grid(grid) = &mut self.mode {
             grid.draw(ctx);
+            if grid.finished() {
+                self.done.store(true, Ordering::Relaxed);
+            }
             return true;
         }
         if matches!(self.mode, Mode::Launch) {
             if let Some((ms, _, _)) = self.samples.lock().unwrap().first() {
                 eprintln!("LAUNCH_MS {ms:.2}");
                 self.mode = Mode::Finished;
+                self.done.store(true, Ordering::Relaxed);
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 return true;
             }
@@ -374,6 +385,7 @@ impl Automation {
                         img.size
                     );
                     self.mode = Mode::Finished;
+                    self.done.store(true, Ordering::Relaxed);
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                     return true;
                 }
@@ -464,6 +476,7 @@ impl Automation {
                         img.size
                     );
                     self.mode = Mode::Finished;
+                    self.done.store(true, Ordering::Relaxed);
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                     return true;
                 }
@@ -502,6 +515,7 @@ impl Automation {
                         self.submitted = false;
                         if *i == self.fixtures.len() {
                             self.mode = Mode::Finished;
+                            self.done.store(true, Ordering::Relaxed);
                             ctx.send_viewport_cmd(ViewportCommand::Close)
                         }
                         return true;
@@ -843,9 +857,23 @@ fn is_user_input(e: &Event) -> bool {
     )
 }
 
+/// After the event loop returns: an automated run (dump, shot, bench,
+/// probe) that neither finished nor reported its own failure was cut short,
+/// its window closed or the app quit (say, over a sleep), and must not exit 0.
+pub fn interrupted(active: bool, failed: bool, done: bool) -> bool {
+    active && !failed && !done
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_unfinished_automated_run_is_interrupted() {
+        assert!(interrupted(true, false, false));
+        assert!(!interrupted(true, false, true), "finished");
+        assert!(!interrupted(true, true, false), "already failed loudly");
+        assert!(!interrupted(false, false, false), "a normal session");
+    }
     /// A parity dump shows exactly the text the web capture loads: the
     /// fixture JSON's `code` (ub/invalid-read's lacks the `.cpp`'s final
     /// newline), else the `.cpp` (dp/compile-error has no `code`).

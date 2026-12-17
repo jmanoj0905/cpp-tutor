@@ -22,6 +22,9 @@ pub struct State {
     pub expanded: HashSet<String>,
     /// The step the log last scrolled its current row into view for.
     pub(crate) followed: Option<usize>,
+    /// The step the canvas last followed the current call for: the site
+    /// follows on a step change only, never fighting a manual pan.
+    pub(crate) tree_followed: Option<usize>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -36,6 +39,7 @@ impl Default for State {
             collapsed: HashMap::new(),
             expanded: HashSet::new(),
             followed: None,
+            tree_followed: None,
         }
     }
 }
@@ -164,12 +168,15 @@ fn canvas(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut Sc
                     .zoom_at(if scroll > 0. { 1.15 } else { 1. / 1.15 }, at.x, at.y);
         }
     }
-    // Keep the current invocation in view while stepping.
-    if let Some(n) = tree
+    // Keep the current invocation in view while stepping (on a step change
+    // only, as the site's effect on `[step, tree, pos]`).
+    let follow = state.tree_followed != Some(step);
+    state.tree_followed = Some(step);
+    let current = tree
         .nodes
         .iter()
-        .find(|n| node_state(n, step) == NodeState::Current)
-    {
+        .find(|n| node_state(n, step) == NodeState::Current);
+    if let Some(n) = current.filter(|_| follow) {
         if let Some(p) = pos.get(&n.id) {
             state.camera = state.camera.follow_if_offscreen(
                 layout::tree::Rect {

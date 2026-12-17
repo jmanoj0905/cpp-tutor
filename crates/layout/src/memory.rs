@@ -141,6 +141,8 @@ pub struct MemoryOptions<'a> {
     pub consumed: &'a dyn Fn(u32) -> bool,
     /// "▸ shape view off for T, U — restore" (empty: no row).
     pub shapes_off: &'a str,
+    /// "▸ DP view off for x, y — restore" under the frames (empty: no row).
+    pub dp_off: &'a str,
     /// A promoted DP table drawn in place of the cell (`DpTablePanel`).
     pub dp_table: &'a dyn Fn(u32) -> Option<DpSpec>,
     /// The window's height, for `.dp-headed { max-height: 60vh }`.
@@ -326,6 +328,7 @@ impl Default for MemoryOptions<'_> {
             shapes: &[],
             consumed: &|_| false,
             shapes_off: "",
+            dp_off: "",
             dp_table: &|_| None,
             window_h: f32::INFINITY,
         }
@@ -473,6 +476,8 @@ pub struct MemoryLayout {
     pub dp: Vec<DpLayout>,
     /// The "shape view off — restore" row (`.internals-toggle`, 11 px).
     pub shapes_off: Option<Rect>,
+    /// The "DP view off — restore" row after the frames (same style).
+    pub dp_off: Option<Rect>,
     /// Top-level heap cells left out because a shape drew them.
     pub heap_hidden: HashSet<u32>,
 }
@@ -2020,7 +2025,22 @@ pub fn layout_memory(
         });
         y = rect.bottom;
     }
-    let stack_bottom = if e.out.frames.is_empty() {
+    if !opts.dp_off.is_empty() {
+        // `.internals-toggle` after the frames: 11 px text, `padding: 2px 0`;
+        // the last frame is no longer `:last-child`, so its 10px margin stays.
+        if !e.out.frames.is_empty() {
+            y += px(10.);
+        }
+        let h = normal_line(TITLE_PX * k) + px(4.);
+        e.out.dp_off = Some(Rect {
+            left: fx,
+            top: y,
+            right: fx + advance(opts.dp_off) * TITLE_PX * k,
+            bottom: y + h,
+        });
+        y += h;
+    }
+    let stack_bottom = if e.out.frames.is_empty() && e.out.dp_off.is_none() {
         content_top + px(10.)
     } else {
         y + px(10.)

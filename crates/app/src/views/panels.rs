@@ -307,6 +307,17 @@ fn memory(
         Default::default()
     };
     s.frames.set_dp(dp);
+    let dp_off = if panels.ready {
+        let names: Vec<String> = s.chips.demoted(session).into_iter().map(|d| d.1).collect();
+        if names.is_empty() {
+            String::new()
+        } else {
+            format!("▸ DP view off for {} — restore", names.join(", "))
+        }
+    } else {
+        String::new()
+    };
+    s.frames.set_dp_off(dp_off.clone());
     s.frames.set_shapes(panels.ready);
     // A shape node is a heap cell at this step: stepping drops the
     // selection (the site drops it when the line changes).
@@ -360,6 +371,7 @@ fn memory(
             selected: selected.as_deref(),
             steps,
             off: off_text,
+            dp_off,
             dp: &frame.dp,
         },
     );
@@ -402,6 +414,11 @@ fn memory(
                 s.frames.select_shape(None);
             }
             MemoryAction::Shape(ShapeAction::Restore) => s.frames.restore_shapes(),
+            MemoryAction::DpRestore => {
+                if let Err(e) = s.chips.restore(session, s.automated) {
+                    s.error = Some(format!("Saving table preference failed · {e}"))
+                }
+            }
             MemoryAction::Dp(a) => match a {
                 DpAction::Heat(id) => s.frames.dp_ui(|u| {
                     if !u.reads.remove(&id) {
@@ -439,25 +456,39 @@ fn memory(
 /// draws its bars). The wheel and the bars scroll it; a drag does not, so
 /// clicks on what is drawn underneath still land. Zero when it all fits.
 pub fn scroll_offset(ui: &mut Ui, rect: Rect, content: Vec2, salt: impl std::hash::Hash) -> Vec2 {
+    scroll_offset_to(ui, rect, content, salt, None)
+}
+/// [`scroll_offset`], moved to `to` this frame when given (a programmatic
+/// `scrollIntoView`).
+pub fn scroll_offset_to(
+    ui: &mut Ui,
+    rect: Rect,
+    content: Vec2,
+    salt: impl std::hash::Hash,
+    to: Option<Vec2>,
+) -> Vec2 {
     if content.x <= rect.width() + 0.5 && content.y <= rect.height() + 0.5 {
         return Vec2::ZERO;
     }
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    ScrollArea::new([
+    let mut area = ScrollArea::new([
         content.x > rect.width() + 0.5,
         content.y > rect.height() + 0.5,
-    ])
-    .id_salt(salt)
-    .auto_shrink([false, false])
-    .scroll_source(scroll_area::ScrollSource {
-        scroll_bar: true,
-        drag: false,
-        mouse_wheel: true,
-    })
-    .show_viewport(&mut child, |ui, _| {
-        ui.allocate_exact_size(content, Sense::hover());
-    })
-    .state
-    .offset
+    ]);
+    if let Some(to) = to {
+        area = area.scroll_offset(to);
+    }
+    area.id_salt(salt)
+        .auto_shrink([false, false])
+        .scroll_source(scroll_area::ScrollSource {
+            scroll_bar: true,
+            drag: false,
+            mouse_wheel: true,
+        })
+        .show_viewport(&mut child, |ui, _| {
+            ui.allocate_exact_size(content, Sense::hover());
+        })
+        .state
+        .offset
 }

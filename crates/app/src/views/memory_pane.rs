@@ -27,6 +27,8 @@ pub enum MemoryAction {
     Shape(super::shape_panel::ShapeAction),
     /// A click in a DP panel.
     Dp(super::dp_panel::DpAction),
+    /// "▸ DP view off for … — restore".
+    DpRestore,
 }
 
 /// What the heap pane's shape panels draw beyond the layout.
@@ -40,6 +42,8 @@ pub struct ShapeView<'a> {
     pub steps: String,
     /// The restore row's text.
     pub off: String,
+    /// The DP restore row's text.
+    pub dp_off: String,
     /// The promoted tables' paint.
     pub dp: &'a [super::dp_panel::DpPaint],
 }
@@ -317,6 +321,7 @@ pub fn paint_with(
                     sv.changes.unwrap_or(&changes),
                     sv.selected,
                     &sv.steps,
+                    step,
                     rec,
                 );
                 if let Some(a) = a {
@@ -369,6 +374,37 @@ pub fn paint_with(
                     action = Some(MemoryAction::Shape(
                         super::shape_panel::ShapeAction::Restore,
                     ));
+                }
+            }
+            if let Some(row) = layout.dp_off {
+                let rr = at(row);
+                let font = FontSpec::mono(TITLE_PX * k);
+                let hit = ui
+                    .interact(rr, Id::new("dp-restore"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                let color = if hit.hovered() {
+                    Theme::INK
+                } else {
+                    Theme::INK_SOFT
+                };
+                let text = &sv.dp_off;
+                css_text(
+                    &painter,
+                    rr.min + Vec2::new(0., 2. * k),
+                    text,
+                    font,
+                    0.,
+                    rr.height() - 4. * k,
+                    color,
+                    None,
+                );
+                rec.node(
+                    || "stack.dp-off".into(),
+                    rr,
+                    NodeStyle::new().text(text, font, Theme::INK_SOFT),
+                );
+                if hit.clicked() {
+                    action = Some(MemoryAction::DpRestore);
                 }
             }
 
