@@ -1317,4 +1317,799 @@ mod traced {
             "row heads stick"
         );
     }
+
+    // ── Behaviour rows (tests/ui-parity/behaviour.md) closed in Task 12 ──
+
+    fn data(name: &str) -> String {
+        format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+    fn press(app: &mut App, at: eframe::egui::Pos2, pressed: bool) {
+        app.frame(vec![Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    /// Clicks a point (not a node).
+    fn click_at(app: &mut App, at: eframe::egui::Pos2) -> Vec<Node> {
+        app.frame(vec![Event::PointerMoved(at)]);
+        press(app, at, true);
+        press(app, at, false);
+        app.settle()
+    }
+    /// A point in `area` that no node of `ids` covers.
+    fn free_point(nodes: &[Node], area: &Node, prefix: &[&str]) -> eframe::egui::Pos2 {
+        let [x, y, w, h] = area.rect;
+        let mut gy = y + 40.;
+        while gy < y + h - 4. {
+            let mut gx = x + 4.;
+            while gx < x + w - 76. {
+                let hit = nodes.iter().any(|n| {
+                    prefix.iter().any(|p| n.id.starts_with(p))
+                        && gx >= n.rect[0] - 2.
+                        && gx <= n.rect[0] + n.rect[2] + 2.
+                        && gy >= n.rect[1] - 2.
+                        && gy <= n.rect[1] + n.rect[3] + 2.
+                });
+                if !hit {
+                    return pos2(gx, gy);
+                }
+                gx += 9.;
+            }
+            gy += 9.;
+        }
+        panic!("no free point in {}", area.id)
+    }
+
+    /// `CallTreePanel`: the whole run is drawn; future calls and the edges
+    /// into them are 0.25 ghosts, the current call blue-pale with a 2px
+    /// blue border; a returned call reads "label → value"; each box fits
+    /// its final label. Selecting a future call preview-lights every call
+    /// entered up to it; the selection survives stepping; Esc, × and a
+    /// background click each deselect, and none moves the step.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn call_tree_states_ghosts_labels_and_selection() {
+        use cpp_tutor_app::{scene::css, theme::Theme};
+        use engine::analysis::calls::{final_label, node_state, NodeState};
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("recursion/fib");
+        app.s.act(Action::ToggleTree);
+        let s = app.session();
+        let tree = s.call_tree();
+        let step = (0..s.rows())
+            .find(|&i| {
+                let st: Vec<_> = tree.nodes.iter().map(|n| node_state(n, i)).collect();
+                [NodeState::Returned, NodeState::Future, NodeState::Current]
+                    .iter()
+                    .all(|x| st.contains(x))
+            })
+            .unwrap();
+        app.s.player.goto(step);
+        let nodes = app.settle();
+        for n in &tree.nodes {
+            let st = node_state(n, step);
+            let b = node(&nodes, &format!("tree.node[{}]", n.id));
+            let ghost = if st == NodeState::Future { 0.25 } else { 1. };
+            assert_eq!(b.opacity, ghost, "node {} {st:?}", n.id);
+            if st == NodeState::Current {
+                assert_eq!(b.fill, Some(css(Theme::BLUE_PALE)));
+                let border = b.border.as_ref().unwrap();
+                assert_eq!((border.width, border.color.clone()), (2., css(Theme::BLUE)));
+            }
+            let label = node(&nodes, &format!("tree.node[{}].label", n.id));
+            let want = if st == NodeState::Returned {
+                final_label(n)
+            } else {
+                n.label.clone()
+            };
+            assert_eq!(label.text.as_deref(), Some(want.as_str()));
+            if st == NodeState::Returned {
+                assert!(want.contains(" → "), "{want}");
+            }
+            let fit = layout::tree::node_width(&final_label(n));
+            assert!(
+                (b.rect[2] - fit).abs() < 0.01,
+                "box {} fits its final label",
+                n.id
+            );
+            if let Some(e) = find(&nodes, &format!("tree.edge[{}]", n.id)) {
+                assert_eq!(e.opacity, ghost, "edge into {}", n.id);
+            }
+        }
+        // Preview: the last-entered future call.
+        let sel = tree
+            .nodes
+            .iter()
+            .filter(|n| node_state(n, step) == NodeState::Future)
+            .max_by_key(|n| n.enter_step)
+            .unwrap()
+            .clone();
+        let nodes = app.click(&format!("tree.node[{}]", sel.id));
+        assert_eq!(app.s.player.index, step, "a click never moves the step");
+        for n in &tree.nodes {
+            if node_state(n, step) == NodeState::Future {
+                let o = node(&nodes, &format!("tree.node[{}]", n.id)).opacity;
+                assert_eq!(
+                    o, 1.,
+                    "future call {} entered before the selection is lit",
+                    n.id
+                );
+            }
+        }
+        let other = tree
+            .nodes
+            .iter()
+            .filter(|n| node_state(n, step) == NodeState::Future)
+            .min_by_key(|n| n.enter_step)
+            .unwrap()
+            .clone();
+        app.click(&format!("tree.node[{}]", other.id));
+        let nodes = app.settle();
+        for n in &tree.nodes {
+            if node_state(n, step) == NodeState::Future && n.enter_step > other.enter_step {
+                let o = node(&nodes, &format!("tree.node[{}]", n.id)).opacity;
+                assert_eq!(
+                    o, 0.25,
+                    "{} entered after the selection stays a ghost",
+                    n.id
+                );
+            }
+        }
+        // The selection survives stepping.
+        app.s.player.goto(step + 1);
+        assert!(find(&app.settle(), "detail").is_some());
+        // Esc, the × and a background click each deselect.
+        app.key(Key::Escape);
+        assert!(find(&app.settle(), "detail").is_none());
+        assert!(app.s.trace());
+        app.click(&format!("tree.node[{}]", other.id));
+        let nodes = app.click("detail.close");
+        assert!(find(&nodes, "detail").is_none());
+        let nodes = app.click(&format!("tree.node[{}]", other.id));
+        let at = free_point(
+            &nodes,
+            node(&nodes, "tree.canvas"),
+            &["tree.node[", "tree.zoom", "detail"],
+        );
+        let nodes = click_at(&mut app, at);
+        assert!(
+            find(&nodes, "detail").is_none(),
+            "a background click deselects"
+        );
+        assert_eq!(app.s.player.index, step + 1);
+    }
+
+    /// `trimLabel`: a label over 32 characters is cut to 31 and "…";
+    /// `NodeDetail`: a call that never returns says "not returned yet" with
+    /// no "returned at step"; argument rows expand (pinned, independently),
+    /// the returns/frame rows do not, and selecting another call starts it
+    /// collapsed; a pointer argument is inspected dereferenced.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn call_labels_trim_and_detail_rows_expand() {
+        use engine::analysis::calls::{inspect_variable, settled_entry_step};
+        if !docker() {
+            return;
+        }
+        let mut app = App::open_path(&data("calls-args.cpp"));
+        app.s.act(Action::ToggleTree);
+        let s = app.session();
+        let tree = s.call_tree();
+        let walk = tree
+            .nodes
+            .iter()
+            .find(|n| n.func_name == "walk")
+            .unwrap()
+            .clone();
+        assert!(walk.label.chars().count() > 32, "{}", walk.label);
+        app.s.player.goto(s.rows() - 1);
+        let nodes = app.settle();
+        let text = node(&nodes, &format!("tree.node[{}].label", walk.id))
+            .text
+            .clone()
+            .unwrap();
+        assert_eq!(text.chars().count(), 32);
+        assert!(text.ends_with('…'));
+        // A call that never returns (std::exit inside it).
+        let halt = tree
+            .nodes
+            .iter()
+            .find(|n| n.func_name == "halt" && n.exit_step.is_none())
+            .unwrap()
+            .clone();
+        let nodes = app.click(&format!("tree.node[{}]", halt.id));
+        assert_eq!(
+            node(&nodes, "detail.row[returns].value").text.as_deref(),
+            Some("not returned yet")
+        );
+        let steps = node(&nodes, "detail.steps").text.clone().unwrap();
+        assert!(!steps.contains("returned at step"), "{steps}");
+        // Expansions.
+        let nodes = app.click(&format!("tree.node[{}]", walk.id));
+        let h = |nodes: &[Node], k: &str| node(nodes, &format!("detail.row[{k}]")).rect[3];
+        let (cursor0, depth0, ret0) = (
+            h(&nodes, "cursor"),
+            h(&nodes, "depth"),
+            h(&nodes, "returns"),
+        );
+        let nodes = app.click("detail.row[cursor].key");
+        assert!(h(&nodes, "cursor") > cursor0, "the argument expands");
+        let nodes = app.click("detail.row[depth].key");
+        assert!(
+            h(&nodes, "depth") > depth0 && h(&nodes, "cursor") > cursor0,
+            "both stay pinned"
+        );
+        let nodes = app.click("detail.row[cursor].key");
+        assert_eq!(h(&nodes, "cursor"), cursor0, "collapses on its own");
+        assert!(h(&nodes, "depth") > depth0);
+        let nodes = app.click("detail.row[returns].key");
+        assert_eq!(h(&nodes, "returns"), ret0, "returns does not expand");
+        let inner = walk.children[0].clone();
+        let nodes = app.click(&format!("tree.node[{}]", inner.id));
+        assert_eq!(h(&nodes, "depth"), depth0, "another call starts collapsed");
+        // The pointer argument auto-derefs.
+        let v = inspect_variable(&s, &walk, "cursor", settled_entry_step(&s, &walk)).unwrap();
+        assert!(v.deref, "cursor is shown dereferenced");
+    }
+
+    /// `treeCamera` in the panel: + / − zoom about the centre, the wheel
+    /// zooms, dragging the background pans.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn call_tree_zooms_and_pans() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("recursion/fib");
+        app.s.act(Action::ToggleTree);
+        let nodes = app.settle();
+        let w0 = node(&nodes, "tree.node[0]").rect[2];
+        let nodes = app.click("tree.zoom.in");
+        assert!((node(&nodes, "tree.node[0]").rect[2] - w0 * 1.25).abs() < 0.05);
+        let nodes = app.click("tree.zoom.out");
+        assert!((node(&nodes, "tree.node[0]").rect[2] - w0).abs() < 0.05);
+        let nodes = app.wheel("tree.node[0]", vec2(0., 40.));
+        assert!(
+            node(&nodes, "tree.node[0]").rect[2] > w0,
+            "the wheel zooms in"
+        );
+        let nodes = app.click("tree.zoom.out");
+        let before = node(&nodes, "tree.node[0]").rect;
+        let at = free_point(
+            &nodes,
+            node(&nodes, "tree.canvas"),
+            &["tree.node[", "tree.zoom"],
+        );
+        app.frame(vec![Event::PointerMoved(at)]);
+        press(&mut app, at, true);
+        for k in 1..=6 {
+            app.frame(vec![Event::PointerMoved(
+                at + vec2(5. * k as f32, 3. * k as f32),
+            )]);
+        }
+        press(&mut app, at + vec2(30., 18.), false);
+        let nodes = app.settle();
+        let after = node(&nodes, "tree.node[0]").rect;
+        assert!(
+            after[0] > before[0] + 10. && after[1] > before[1] + 5.,
+            "{before:?} → {after:?}"
+        );
+        assert!(
+            app.s.panels.calls.selected.is_none(),
+            "a pan is not a click"
+        );
+    }
+
+    /// `CallLogPanel`: tree / log switch; every call indented by depth,
+    /// future rows at 0.35, the current row yellow, a returned row shows its
+    /// value; a subtree returned before the step folds itself with
+    /// "(N calls)", ▶/▼ toggles it; a row click opens the detail without
+    /// moving the step and Esc closes it; the current row scrolls into view.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn call_log_rows_fold_select_and_follow() {
+        use cpp_tutor_app::{scene::css, state::TreeMode, theme::Theme};
+        use engine::analysis::calls::{count_descendants, final_label, node_state, NodeState};
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("recursion/fib");
+        app.s.act(Action::ToggleTree);
+        let nodes = app.click("tabs.log");
+        assert_eq!(app.s.panels.tree_mode, TreeMode::Log);
+        assert!(find(&nodes, "log").is_some() && find(&nodes, "tree.canvas").is_none());
+        let s = app.session();
+        let tree = s.call_tree();
+        // A step where a call with children has already returned.
+        let step = (0..s.rows())
+            .find(|&i| {
+                tree.nodes
+                    .iter()
+                    .any(|n| !n.children.is_empty() && n.exit_step.is_some_and(|e| e < i))
+                    && tree
+                        .nodes
+                        .iter()
+                        .any(|n| node_state(n, i) == NodeState::Future)
+            })
+            .unwrap();
+        app.s.player.goto(step);
+        let nodes = app.settle();
+        let folded = tree
+            .nodes
+            .iter()
+            .find(|n| !n.children.is_empty() && n.exit_step.is_some_and(|e| e < step))
+            .unwrap()
+            .clone();
+        assert_eq!(
+            node(&nodes, &format!("log.node[{}].count", folded.id)).text,
+            Some(format!("({} calls)", count_descendants(&folded)))
+        );
+        assert!(find(&nodes, &format!("log.node[{}]", folded.children[0].id)).is_none());
+        let mut depth_x = std::collections::HashMap::new();
+        for n in &tree.nodes {
+            let Some(row) = find(&nodes, &format!("log.node[{}]", n.id)) else {
+                continue;
+            };
+            let st = node_state(n, step);
+            assert_eq!(row.opacity, if st == NodeState::Future { 0.35 } else { 1. });
+            assert_eq!(row.fill.is_some(), st == NodeState::Current);
+            if st == NodeState::Current {
+                assert_eq!(row.fill, Some(css(Theme::YELLOW)));
+            }
+            let label = node(&nodes, &format!("log.node[{}].label", n.id));
+            if st == NodeState::Returned {
+                assert_eq!(label.text, Some(final_label(n)));
+            }
+            let left = find(&nodes, &format!("log.node[{}].fold", n.id))
+                .unwrap_or(label)
+                .rect[0];
+            let x = *depth_x.entry(n.depth).or_insert(left);
+            assert_eq!(x, left, "same depth, same indent");
+        }
+        let mut ds: Vec<_> = depth_x.into_iter().collect();
+        ds.sort_by_key(|d| d.0);
+        for w in ds.windows(2) {
+            assert!((w[1].1 - w[0].1 - 16. * (w[1].0 - w[0].0) as f32).abs() < 0.01);
+        }
+        // ▶ unfolds, ▼ folds again.
+        let nodes = app.click(&format!("log.node[{}].fold", folded.id));
+        assert!(find(&nodes, &format!("log.node[{}]", folded.children[0].id)).is_some());
+        let nodes = app.click(&format!("log.node[{}].fold", folded.id));
+        assert!(find(&nodes, &format!("log.node[{}]", folded.children[0].id)).is_none());
+        // A row click selects without moving the step; Esc deselects.
+        let nodes = app.click(&format!("log.node[{}]", folded.id));
+        assert_eq!(app.s.player.index, step);
+        assert!(find(&nodes, "detail").is_some());
+        assert!(find(&nodes, &format!("log.node[{}].outline", folded.id)).is_some());
+        let nodes = app.key(Key::Escape);
+        assert!(find(&nodes, "detail").is_none() && app.s.trace());
+        // Follow: in a short window the last call's row is scrolled to.
+        app.size = vec2(1440., 360.);
+        let last = (0..s.rows())
+            .rev()
+            .find(|&i| {
+                tree.nodes
+                    .iter()
+                    .filter(|n| node_state(n, i) == NodeState::Current)
+                    .any(|n| n.depth > 0)
+            })
+            .unwrap();
+        app.s.player.goto(last);
+        let nodes = app.settle();
+        let cur = tree
+            .nodes
+            .iter()
+            .find(|n| node_state(n, last) == NodeState::Current)
+            .unwrap();
+        let row = node(&nodes, &format!("log.node[{}]", cur.id));
+        let log = node(&nodes, "log");
+        assert!(
+            row.rect[1] >= log.rect[1] - 0.5
+                && row.rect[1] + row.rect[3] <= log.rect[1] + log.rect[3] + 0.5,
+            "current row {:?} in view {:?}",
+            row.rect,
+            log.rect
+        );
+    }
+
+    /// `App.tsx`: Stop (the topbar button) returns to the editor with the
+    /// same code and closes the heap popup; the button reads STOP while
+    /// tracing. The popup also closes on × and when its queue leaves memory.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn stop_and_heap_popup_closing() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("stl/adaptor");
+        let source = app.s.source.clone();
+        let s = app.session();
+        let step = (0..s.rows()).rev().find(|&i| s.row(i).line == 7).unwrap();
+        app.s.player.goto(step);
+        let nodes = app.click("frame[0:main]/pq/chip");
+        assert!(app.s.panels.heap.is_some());
+        assert_eq!(node(&nodes, "topbar.run").text.as_deref(), Some("STOP"));
+        app.click("heaptree.close");
+        assert!(app.s.panels.heap.is_none(), "× closes");
+        app.click("frame[0:main]/pq/chip");
+        assert!(app.s.panels.heap.is_some());
+        // A queue no longer in memory: the popup closes itself.
+        app.s.panels.heap = Some("no-such-queue".into());
+        let nodes = app.settle();
+        assert!(app.s.panels.heap.is_none());
+        assert!(find(&nodes, "heaptree").is_none());
+        app.click("frame[0:main]/pq/chip");
+        assert!(app.s.panels.heap.is_some());
+        let nodes = app.click("topbar.run");
+        assert!(app.s.editable(), "Stop returns to the editor");
+        assert_eq!(app.s.source, source);
+        assert!(app.s.panels.heap.is_none());
+        assert!(find(&nodes, "heaptree").is_none());
+        assert_eq!(
+            node(&nodes, "topbar.run").text.as_deref(),
+            Some("VISUALIZE EXECUTION")
+        );
+    }
+
+    /// `.stdout-bar`: the program's output up to the current step.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn stdout_shows_output_up_to_the_step() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("dp/coin-change");
+        let s = app.session();
+        let last = s.rows() - 1;
+        let first_out = (0..s.rows()).find(|&i| !s.stdout_at(i).is_empty()).unwrap();
+        let collapse = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        for step in [first_out.saturating_sub(1), first_out, last] {
+            app.s.player.goto(step);
+            let nodes = app.settle();
+            let shown = find(&nodes, "stdout.text")
+                .and_then(|n| n.text.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                collapse(&shown),
+                collapse(&s.stdout_at(step)),
+                "step {step}"
+            );
+        }
+    }
+
+    /// `DpTablePanel` over real traces (`prepare` is what `paint` draws):
+    /// unwritten cells ghosted, the current write outlined yellow and bold,
+    /// hit reads ringed blue with one arrow each, a missed read dashed red
+    /// with no arrow; the written row/column headers only; `heat: reads`
+    /// counts reads up to the step; `show: order` numbers the fill order
+    /// with ghosts blank; 2-D tables get headers, 1-D an index strip, keyed
+    /// memos key labels; a never-written cell asks for no explanation; read
+    /// steps cap at 8; a large table drops its digits.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn dp_table_marks_chips_headers_and_detail() {
+        use cpp_tutor_app::{
+            theme::Theme,
+            views::dp_panel::{prepare, DpUi},
+        };
+        use engine::analysis::dp::{fill_order, read_counts};
+        if !docker() {
+            return;
+        }
+        let key = |c: &[i64]| c.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let none = |_: &str| false;
+        // Top-down memo: hits and misses.
+        let app = App::open("dp/memo-fib-vector");
+        let s = app.session();
+        let c = s.dp().dp_candidates()[0].clone();
+        let mut saw_hit = false;
+        let mut saw_miss = false;
+        for step in 0..s.rows() {
+            let view = s.dp().dp_view(&s, &c, step);
+            let (_, p) = prepare(&s, &c, 0, step, &DpUi::default(), &none);
+            for (cell, v) in p.cells.iter().zip(&view.cells) {
+                assert_eq!(cell.opacity, if v.write_step.is_none() { 0.3 } else { 1. });
+            }
+            let hits: Vec<_> = view.reads.iter().filter(|r| r.hit).collect();
+            let misses: Vec<_> = view.reads.iter().filter(|r| !r.hit).collect();
+            if let Some(w) = &view.current_write {
+                let cell = p.cells.iter().find(|x| &x.coord == w).unwrap();
+                assert!(cell.bold);
+                if !misses.iter().any(|m| &m.coord == w) {
+                    assert_eq!(cell.outline, Some((Theme::YELLOW, false)));
+                }
+                assert_eq!(p.arrows.len(), hits.len(), "one arrow per hit read");
+                assert_eq!(p.active, (Some(0), Some(w[0] as usize)));
+            } else {
+                assert!(p.arrows.is_empty());
+                assert_eq!(p.active, (None, None));
+            }
+            for r in &misses {
+                let cell = p.cells.iter().find(|x| x.coord == r.coord).unwrap();
+                assert_eq!(cell.outline, Some((Theme::RED, true)));
+                assert!(
+                    p.arrows.iter().all(|a| a.0 != r.coord),
+                    "a miss draws no arrow"
+                );
+                saw_miss = true;
+            }
+            for r in &hits {
+                let cell = p.cells.iter().find(|x| x.coord == r.coord).unwrap();
+                assert_eq!(cell.inset, Some(Theme::BLUE));
+                saw_hit = true;
+            }
+        }
+        assert!(saw_hit && saw_miss);
+        // Bottom-up: heat reads, fill order, detail.
+        let app = App::open("dp/coin-change");
+        let s = app.session();
+        let c = s.dp().dp_candidates()[0].clone();
+        let log = s.dp().read_steps(&s, &c);
+        let step = s.rows() / 2;
+        let mut ui = DpUi::default();
+        ui.reads.insert(c.cell_id.clone());
+        let (spec, p) = prepare(&s, &c, 0, step, &ui, &none);
+        assert_eq!(spec.heat, "heat: reads");
+        let counts = read_counts(&log, step);
+        for cell in &p.cells {
+            let n = counts.get(&key(&cell.coord)).copied().unwrap_or(0);
+            assert_eq!(
+                cell.opacity,
+                if n == 0 { 0.3 } else { 1. },
+                "{:?}",
+                cell.coord
+            );
+        }
+        let mut ui = DpUi::default();
+        ui.order.insert(c.cell_id.clone());
+        let (spec, p) = prepare(&s, &c, 0, step, &ui, &none);
+        assert_eq!(spec.show, "show: order");
+        let view = s.dp().dp_view(&s, &c, step);
+        let order = fill_order(&view.cells);
+        for (cell, v) in p.cells.iter().zip(&view.cells) {
+            let want = order
+                .get(&key(&v.coord))
+                .map(usize::to_string)
+                .unwrap_or_default();
+            assert_eq!(cell.text, want);
+            if v.write_step.is_none() {
+                assert!(cell.text.is_empty(), "ghosts stay blank");
+            }
+        }
+        let (spec, p) = prepare(&s, &c, 0, step, &DpUi::default(), &none);
+        assert!(!spec.headers && !p.dense);
+        assert_eq!(
+            p.indices,
+            (0..p.cells.len())
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+        );
+        let late = s.rows() - 1;
+        let lview = s.dp().dp_view(&s, &c, late);
+        let many = lview
+            .cells
+            .iter()
+            .find(|v| log.get(&key(&v.coord)).is_some_and(|r| r.len() > 8));
+        {
+            let v = many.expect("a cell read more than 8 times");
+            let mut ui = DpUi::default();
+            ui.detail.insert(c.cell_id.clone(), v.coord.clone());
+            let (spec, _) = prepare(&s, &c, 0, late, &ui, &none);
+            let reads = spec.detail.unwrap().last().unwrap().0.clone();
+            assert!(
+                reads.starts_with("read at steps ") && reads.ends_with(", …"),
+                "{reads}"
+            );
+            assert_eq!(reads.matches(',').count(), 8, "{reads}");
+        }
+        let ghost = view.cells.iter().find(|v| v.write_step.is_none());
+        {
+            let v = ghost.expect("an unwritten cell mid-run");
+            let mut ui = DpUi::default();
+            ui.detail.insert(c.cell_id.clone(), v.coord.clone());
+            let (spec, _) = prepare(&s, &c, 0, step, &ui, &none);
+            let d = spec.detail.unwrap();
+            assert_eq!(d[1].0, "not yet written");
+            assert!(
+                d.iter().all(|x| !x.1),
+                "no statement for a never-written cell"
+            );
+        }
+        // The detail: a base case is tagged (winners: the engine's
+        // `analysis_dp_view.rs › assignments_and_winners`).
+        let explain = |coord: &[i64]| {
+            let mut ui = DpUi::default();
+            ui.detail.insert(c.cell_id.clone(), coord.to_vec());
+            prepare(&s, &c, 0, late, &ui, &none).0.detail.unwrap()
+        };
+        let base = explain(&[0]);
+        assert!(base[2].1 && base[2].0.ends_with(" base case"), "{base:?}");
+        // 2-D: numeric headers, no strip; the active row and column.
+        let app = App::open("dp/lcs-2d");
+        let s = app.session();
+        let c = s.dp().dp_candidates()[0].clone();
+        let step = (0..s.rows())
+            .find(|&i| s.dp().dp_view(&s, &c, i).current_write.is_some())
+            .unwrap();
+        let (spec, p) = prepare(&s, &c, 0, step, &DpUi::default(), &none);
+        assert!(spec.headers && p.indices.is_empty());
+        let w = s.dp().dp_view(&s, &c, step).current_write.unwrap();
+        assert_eq!(p.active, (Some(w[0] as usize), Some(w[1] as usize)));
+        // Keyed memo: key labels, no numeric headers.
+        let app = App::open("dp/map-memo");
+        let s = app.session();
+        let c = s.dp().dp_candidates()[0].clone();
+        let (spec, p) = prepare(&s, &c, 0, s.rows() - 1, &DpUi::default(), &none);
+        let view = s.dp().dp_view(&s, &c, s.rows() - 1);
+        assert!(p.keyed && !spec.headers);
+        assert_eq!(
+            p.indices,
+            view.cells
+                .iter()
+                .map(|v| v.label.clone().unwrap_or_default())
+                .collect::<Vec<_>>()
+        );
+        // Large: below the digit threshold the cells are heat-only.
+        let app = App::open_path(&data("lcs-wide.cpp"));
+        let s = app.session();
+        let c = s.dp().dp_candidates()[0].clone();
+        let (_, p) = prepare(&s, &c, 0, s.rows() - 1, &DpUi::default(), &none);
+        assert!(p.dense && p.cells.iter().all(|x| x.text.is_empty()));
+    }
+
+    /// `MemoryCell` dp-promote-toggle: the ⇄ dp chip on an undetected
+    /// written array promotes it to a table, which survives stepping.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn dp_chip_promotes_an_undetected_array_across_steps() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("dp/coin-change");
+        let s = app.session();
+        let at = s
+            .find_point(11, engine::steps::Event::StepLine, 16)
+            .unwrap();
+        app.s.player.goto(at);
+        app.click("frame[0:main]/dp/chip.raw");
+        let nodes = app.settle();
+        assert!(find(&nodes, "frame[0:main]/dp/mode").is_none(), "demoted");
+        let nodes = app.click("frame[0:main]/dp/chip");
+        assert!(find(&nodes, "frame[0:main]/dp/mode").is_some(), "promoted");
+        app.s.player.goto(at + 1);
+        let nodes = app.settle();
+        assert!(
+            find(&nodes, "frame[0:main]/dp/mode").is_some(),
+            "survives stepping"
+        );
+    }
+
+    /// `GraphPanel`: the auto / graph / grid strip is always shown, an empty
+    /// view says so; weighted graphs label their edges.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn graph_view_toggle_empty_view_and_weights() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("graph/shortestPathDAG");
+        let s = app.session();
+        let at = s.find_point(94, engine::steps::Event::StepLine, 2).unwrap();
+        app.s.player.goto(at);
+        app.click("tabs.graph");
+        let mut empty_seen = false;
+        for id in ["graph.view.graph", "graph.view.auto"] {
+            let nodes = app.click(id);
+            for strip in ["graph.view.auto", "graph.view.graph", "graph.view.grid"] {
+                assert!(find(&nodes, strip).is_some(), "{strip} shown in {id}");
+            }
+            if let Some(e) = find(&nodes, "graph.empty") {
+                assert_eq!(e.text.as_deref(), Some("nothing to show for this view"));
+                empty_seen = true;
+            }
+        }
+        let nodes = app.click("graph.view.graph");
+        let ids: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.id.starts_with("graph"))
+            .map(|n| n.id.as_str())
+            .collect();
+        assert!(
+            ids.iter()
+                .any(|id| id.starts_with("graph.edge[") && id.ends_with(".weight")),
+            "weighted edges carry their weight: {ids:?}"
+        );
+        assert!(!empty_seen);
+        // A tree has no grid: the view says so and the strip stays.
+        let mut app = App::open("graph/tree-traversal");
+        let s = app.session();
+        app.s.player.goto(s.rows() / 2);
+        app.click("tabs.graph");
+        let nodes = app.click("graph.view.grid");
+        assert_eq!(
+            node(&nodes, "graph.empty").text.as_deref(),
+            Some("nothing to show for this view")
+        );
+        for strip in ["graph.view.auto", "graph.view.graph", "graph.view.grid"] {
+            assert!(find(&nodes, strip).is_some(), "{strip} not stranded");
+        }
+    }
+
+    /// `ShapePanel`: a payload change tints the node yellow; a pointer-only
+    /// change (invert's reassignments) tints the edge 2px blue and leaves the
+    /// nodes plain. A cycle's back-edge is an arc under the row; a trie's
+    /// edges carry their character and the end-of-word node is marked.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn shape_tints_cycle_arcs_and_trie_labels() {
+        use cpp_tutor_app::{scene::css, theme::Theme};
+        if !docker() {
+            return;
+        }
+        let yellow = Some(css(Theme::YELLOW));
+        let blue = css(Theme::BLUE);
+        let mut app = App::open("shapes/tree-insert");
+        let s = app.session();
+        let (mut payload, mut pointer_only) = (false, false);
+        for step in 0..s.rows() {
+            app.s.player.goto(step);
+            let nodes = app.settle();
+            let shape: Vec<&Node> = nodes
+                .iter()
+                .filter(|n| n.id.starts_with("shapes[TreeNode]"))
+                .collect();
+            let hot_node = shape
+                .iter()
+                .any(|n| n.id.contains(".node[") && n.fill == yellow);
+            let hot_edge = shape.iter().any(|n| {
+                n.id.contains(".edge[")
+                    && n.border
+                        .as_ref()
+                        .is_some_and(|b| b.width == 2. && b.color == blue)
+            });
+            payload |= hot_node;
+            pointer_only |= hot_edge && !hot_node;
+        }
+        assert!(payload, "a payload change tints its node");
+        assert!(pointer_only, "a pointer change tints only the edge");
+        let mut app = App::open("shapes/list-cycle");
+        let s = app.session();
+        app.s.player.goto(s.rows() - 1);
+        let nodes = app.settle();
+        let row_bottom = nodes
+            .iter()
+            .filter(|n| n.id.starts_with("shapes[ListNode].node[") && !n.id.ends_with(".outline"))
+            .map(|n| n.rect[1] + n.rect[3])
+            .fold(f32::MIN, f32::max);
+        let arc = nodes.iter().find(|n| {
+            n.id.starts_with("shapes[ListNode].edge[")
+                && (n.rect[1] - row_bottom).abs() < 0.5
+                && (n.rect[3] - 0.75 * layout::shape::CYCLE_ARC_H).abs() < 0.5
+        });
+        assert!(arc.is_some(), "the back-edge arcs under the row");
+        let mut app = App::open("trie");
+        let s = app.session();
+        app.s.player.goto(s.rows() - 1);
+        let nodes = app.settle();
+        let labels: String = nodes
+            .iter()
+            .filter(|n| n.id.starts_with("shapes[") && n.id.ends_with(".label"))
+            .filter_map(|n| n.text.clone())
+            .collect();
+        for ch in ["a", "p", "l", "e"] {
+            assert!(labels.contains(ch), "edge char {ch} in {labels:?}");
+        }
+        assert!(
+            nodes.iter().any(|n| {
+                n.id.starts_with("shapes[")
+                    && n.id.contains(".node[")
+                    && n.border.as_ref().is_some_and(|b| b.color == blue)
+            }),
+            "the end-of-word node is marked"
+        );
+    }
 }

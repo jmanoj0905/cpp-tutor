@@ -120,6 +120,73 @@ of `tests/ui-parity/cases.json` (run from the repository root) and writes
 `~/.cache/cpp-tutor/ui-parity/desktop/` and compares them with the web
 reference (`cpp-tutor ui-diff`, review page `report.html`).
 
+#### UI parity check
+
+`scripts/ui-parity.sh` checks that the desktop draws what the site draws.
+It captures the web reference into `~/.cache/cpp-tutor/ui-parity/web/` if
+it is missing (`scripts/ui-reference.sh`, which needs Chrome), rebuilds the
+bundle, renders every case in `tests/ui-parity/cases.json` with
+`--dump-scene`, and runs `cpp-tutor ui-diff`. Each case is a fixture at one
+execution point, at 1440×900 and 1280×800 points, optionally after clicks,
+keys or a drag. Both sides export a scene: every visible box with a logical
+id (`topbar.run`, `frame[0:main]/dp/[3]`, `tree.node[3]`), its rectangle,
+fill, border, text, font, opacity and stacking. `ui-diff` compares them
+within ±1 pt (2 pt of width for text) and exact colours and fonts.
+
+Output, all under `~/.cache/cpp-tutor/ui-parity/`:
+
+- `web/<case>.{json,png}`: the site's scenes and screenshots.
+- `desktop/<case>.{json,png}`: the desktop's, rewritten on every run.
+- `report.html` and `heat/`: the review page, each case side by side with
+  an overlay, a difference heat map and the classified differences.
+
+It exits 0 when every difference is classified, 1 when any is
+unclassified, an allowlist entry is stale or too broad, or a dump cannot
+reach its case's state, and 2 when a dump fails in any other way.
+`--only code.,vcr.` limits the comparison to nodes whose id starts with
+one of the comma-separated prefixes, in every case, so one area (the code
+pane, the VCR, `frame[`, `tree.`) can be checked on its own. Allowlist
+entries whose id cannot fall under those prefixes are then skipped rather
+than reported stale or miscounted. All cases are still dumped.
+
+`tests/ui-parity/allowed.json` lists the differences that are meant.
+Each entry has a `case` (or `*`), a `kind` (`Geometry`, `Paint`, `Text`,
+`Type`, `Missing`, `Extra`, `Stacking`), an `id`, a plain `reason` and the
+`test` that pins the desktop's behaviour. The `id` is exact, `prefix/**`
+for a node and its subtree, or `name[*]` for every index of one family
+(`vcr.mark[*]`). An entry that matches nothing is stale, and one that
+covers more than 20 nodes in a case is too broad; both fail the run. An
+entry may instead carry `count: N`, the exact number of nodes it must match
+in its case (fewer, more or none fail). `ui-diff` accepts `count` only on a
+single case and a `name[*]` family, and only for nodes whose number follows
+from something pinned elsewhere, such as one VCR mark per step with step
+counts pinned by `crates/cli/tests/data/gate-counts.txt`. See
+`tests/ui-parity/README.md` for the case format and `behaviour.md` for the
+interaction inventory, one row per site behaviour with its desktop test.
+
+#### Regenerating goldens
+
+The analysis gate reads golden models of the old site from
+`~/.cache/cpp-tutor/goldens` (or `CPP_TUTOR_GATE_DIR`).
+`scripts/compare-web.sh` regenerates them in a new
+`~/.cache/cpp-tutor/comparison.XXXXXXXX/` directory from the site at
+`eb2aa6b`; point `~/.cache/cpp-tutor/goldens` at its `goldens/` or set
+`CPP_TUTOR_GATE_DIR` to the printed directory. It needs the
+`cpp-tutor-recorder:dev` and `cpp-tutor-tracer:dev` Docker images. If the
+legacy tracer cannot be built, wrap the published image (1.79 GB) so it
+runs as the original did and stack addresses match:
+
+```sh
+docker pull ghcr.io/jmanoj0905/cpp-tutor:latest
+printf '%s\n' 'FROM ghcr.io/jmanoj0905/cpp-tutor:latest' 'USER root' \
+  'WORKDIR /opt/tracer' \
+  'ENTRYPOINT ["env","-u","CPP_TUTOR_TRACER","-u","CPP_TUTOR_STATIC"]' |
+  docker build -t cpp-tutor-tracer:dev -
+```
+
+Remove both images afterwards (`docker rmi cpp-tutor-tracer:dev
+ghcr.io/jmanoj0905/cpp-tutor:latest`) if disk is short.
+
 During playback, press T to switch between Memory and Call Tree (whose
 tree / log strip switches to the call log); a Graph tab appears for
 graph-shaped programs. Shapes draw at the top of the heap pane, DP tables

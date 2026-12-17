@@ -24,7 +24,17 @@ The corpora differ. The visual comparison includes a compile-error response with
 | 3 call histories | Library frames around `qsort` can be unnamed. The old stack walk split `main` in the statics and STL tree examples. Rust shows one invocation, with the previously missing return value 12 in the tree example. |
 | 1 capped Fibonacci run | Both stop at 2,000 displayed steps. Rust omits repeated line stops and reaches 448 calls and 437 returns. The web app reaches 274 calls and 259 returns. A separate recursive implementation verifies both prefixes in order, including depth and return values. This does not establish equality of the 792 unmatched timeline rows. |
 
-The presentation uses native egui widgets and a Tree-sitter editor. CodeMirror extensions, browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap. Streaming and raised trace limits are future work.
+The desktop app now looks and behaves like the web site: the same colours, the same font (JetBrains Mono), the same boxes, arrows and spacing, and the same clicks and keys. This was checked case by case against the site at 1440×900 and 1280×800 (`scripts/ui-parity.sh`), and every site behaviour has a desktop test or a stated reason in `tests/ui-parity/behaviour.md`. A few differences are deliberate:
+
+- The command palette (Cmd+K) is kept. The site has one in its code but never shows it.
+- Language, files and commands are also in the macOS menu bar.
+- Cmd +, Cmd − and Cmd 0 make the text bigger, smaller and normal. The site stores a text-size setting but never uses it.
+- A pointer that points nowhere valid gets a short dashed red arrow, so it is easy to spot. The site draws no arrow there.
+- Cmd+F opens a find bar in the editor, in place of the browser's own find.
+- Cmd+Enter inside the editor runs the program, as the site's help promises. On the site the editor swallows that key and adds a blank line instead; that bug was not copied.
+- Step counts can differ from the site's by a few steps, because the new recorder skips repeated stops on the same line and stops on a function's closing brace. Step numbers, the step counter and the marks under the slider follow the desktop's own steps.
+
+Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap. Streaming and raised trace limits are future work.
 
 ## Reproduce the checks
 
