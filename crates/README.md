@@ -127,9 +127,10 @@ It captures the web reference into `~/.cache/cpp-tutor/ui-parity/web/` if
 it is missing (`scripts/ui-reference.sh`, which needs Chrome), rebuilds the
 bundle, renders every case in `tests/ui-parity/cases.json` with
 `--dump-scene`, and runs `cpp-tutor ui-diff`. Each case is a fixture at one
-execution point, at 1440×900 and 1280×800 points, optionally after clicks,
-keys or a drag. Both sides export a scene: every visible box with a logical
-id (`topbar.run`, `frame[0:main]/dp/[3]`, `tree.node[3]`), its rectangle,
+execution point, optionally after clicks, keys or a drag. Each case id runs
+at one window size: 28 cases at 1440×900 points and the same 28 again, ids
+ending `@1280`, at 1280×800. Both sides export a scene: every visible box
+with a logical id (`topbar.run`, `frame[0:main]/dp/[3]`, `tree.node[3]`), its rectangle,
 fill, border, text, font, opacity and stacking. `ui-diff` compares them
 within ±1 pt (2 pt of width for text) and exact colours and fonts.
 
@@ -142,7 +143,10 @@ Output, all under `~/.cache/cpp-tutor/ui-parity/`:
 
 It exits 0 when every difference is classified, 1 when any is
 unclassified, an allowlist entry is stale or too broad, or a dump cannot
-reach its case's state, and 2 when a dump fails in any other way.
+reach its case's state, and 2 when a dump fails in any other way. A dump,
+shot or benchmark whose window closes before it finishes (the app quit, or
+the Mac slept) prints `ERROR dump interrupted` (`ERROR run interrupted`)
+and exits 1, so it can never pass as an empty success.
 `--only code.,vcr.` limits the comparison to nodes whose id starts with
 one of the comma-separated prefixes, in every case, so one area (the code
 pane, the VCR, `frame[`, `tree.`) can be checked on its own. Allowlist
