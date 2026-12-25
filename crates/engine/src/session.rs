@@ -8,7 +8,7 @@ use crate::program::{LoadError, Program};
 use crate::steps::{self, Event, FrameKey, Label, StepRow};
 use crate::store::{IndexError, Trace};
 use runner::Recording;
-use smallvec::SmallVec;
+
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,44 +21,112 @@ type OwnedTrace = Yoke<Trace<'static>, Arc<[u8]>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionFrameKey {
     pub func: Option<crate::dwarf::FuncId>,
-    pub name: String,
+    pub name: Arc<str>,
     pub frame_id: FrameId,
     pub line: i32,
 }
 
-/// One visible execution row, with the DWARF frame names owned by the session.
+/// The outer frames are commonly identical for an entire invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameStack {
+    pub(crate) callers: Arc<[SessionFrameKey]>,
+    pub(crate) top: SessionFrameKey,
+}
+
+impl FrameStack {
+    pub fn len(&self) -> usize {
+        self.callers.len() + 1
+    }
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+    pub fn last(&self) -> Option<&SessionFrameKey> {
+        Some(&self.top)
+    }
+    pub fn get(&self, i: usize) -> Option<&SessionFrameKey> {
+        if i == self.callers.len() {
+            Some(&self.top)
+        } else {
+            self.callers.get(i)
+        }
+    }
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &SessionFrameKey> {
+        self.callers.iter().chain(std::iter::once(&self.top))
+    }
+}
+impl std::ops::Index<usize> for FrameStack {
+    type Output = SessionFrameKey;
+    fn index(&self, i: usize) -> &Self::Output {
+        self.get(i).unwrap()
+    }
+}
+
+/// Only a call's top frame can have a different source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameSources {
+    pub(crate) raw: u32,
+    pub(crate) top: u32,
+    pub(crate) depth: usize,
+}
+impl FrameSources {
+    pub fn get(&self, i: usize) -> Option<&u32> {
+        (i < self.depth).then(|| {
+            if i + 1 == self.depth {
+                &self.top
+            } else {
+                &self.raw
+            }
+        })
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &u32> {
+        (0..self.depth).map(|i| &self[i])
+    }
+}
+impl std::ops::Index<usize> for FrameSources {
+    type Output = u32;
+    fn index(&self, i: usize) -> &u32 {
+        self.get(i).unwrap()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRow {
     pub raw: u32,
     pub line: i32,
     pub event: Event,
-    pub frames: SmallVec<[SessionFrameKey; 16]>,
-    pub frame_source: SmallVec<[u32; 16]>,
+    pub frames: FrameStack,
+    pub frame_source: FrameSources,
     pub ret_value: Option<i32>,
     pub error: Option<String>,
     pub stdout_len: u32,
 }
 
-impl From<&StepRow<'_>> for SessionRow {
-    fn from(row: &StepRow<'_>) -> Self {
-        SessionRow {
-            raw: row.raw,
-            line: row.line,
-            event: row.event,
-            frames: row
+impl SessionRow {
+    pub fn borrowed(&self) -> StepRow<'_> {
+        self.with_names(|name| name)
+    }
+    pub(crate) fn with_names<'a, 'b>(
+        &'a self,
+        mut name: impl FnMut(&'a str) -> &'b str,
+    ) -> StepRow<'b> {
+        StepRow {
+            raw: self.raw,
+            line: self.line,
+            event: self.event,
+            frames: self
                 .frames
                 .iter()
-                .map(|f| SessionFrameKey {
+                .map(|f| FrameKey {
                     func: f.func,
-                    name: f.name.to_owned(),
+                    name: name(&f.name),
                     frame_id: f.frame_id,
                     line: f.line,
                 })
                 .collect(),
-            frame_source: row.frame_source.clone(),
-            ret_value: row.ret_value,
-            error: row.error.clone(),
-            stdout_len: row.stdout_len,
+            frame_source: self.frame_source.iter().copied().collect(),
+            ret_value: self.ret_value,
+            error: self.error.clone(),
+            stdout_len: self.stdout_len,
         }
     }
 }
@@ -111,7 +179,7 @@ pub struct Session {
     stdout_ends: Vec<usize>,
     program: Program,
     sites: CallSites,
-    rows: Vec<SessionRow>,
+    rows: crate::blocks::Blocks<SessionRow>,
     label: Option<String>,
     source: String,
     decoder: Mutex<StepDecoder>,
@@ -140,7 +208,7 @@ impl Session {
             Trace::index_with_seed(log, &seed_segments).map_err(SessionError::Index)
         })?;
         let sites = CallSites::build(trace.get(), &program.syms);
-        let steps = steps::build_model_steps(
+        let (rows, label) = steps::stream::collect(
             Inputs {
                 trace: trace.get(),
                 model: &program.model,
@@ -149,9 +217,9 @@ impl Session {
             },
             &source,
             rec.end_error.as_deref(),
-            rec.limits.display_cap as usize,
+            rec.limits,
+            rec.stopped,
         );
-        let rows: Vec<_> = steps.rows.iter().map(SessionRow::from).collect();
         // Decode each distinct stdout range once. Rows may revisit an earlier
         // prefix, so index in byte order and store only valid string offsets.
         let mut stdout = String::new();
@@ -167,8 +235,7 @@ impl Session {
             }
             stdout_ends[i] = stdout.len();
         }
-        let label = steps.label.map(Label::message);
-        drop(steps);
+        let label = label.map(Label::message);
         Ok(Session {
             trace,
             stdout,
@@ -297,27 +364,7 @@ impl Session {
 
     /// Decode one row into the caller's reusable arena.
     pub fn model_at(&self, i: usize, arena: &mut CellArena) -> VisualMemory {
-        let owned = &self.rows[i];
-        let frames = owned
-            .frames
-            .iter()
-            .map(|f| FrameKey {
-                func: f.func,
-                name: &f.name,
-                frame_id: f.frame_id,
-                line: f.line,
-            })
-            .collect();
-        let row = StepRow {
-            raw: owned.raw,
-            line: owned.line,
-            event: owned.event,
-            frames,
-            frame_source: owned.frame_source.clone(),
-            ret_value: owned.ret_value,
-            error: owned.error.clone(),
-            stdout_len: owned.stdout_len,
-        };
+        let row = self.rows[i].borrowed();
         self.decoder
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -347,7 +394,7 @@ impl Session {
         let model = &self.program.model;
         a.frames
             .iter()
-            .zip(&b.frames)
+            .zip(b.frames.iter())
             .enumerate()
             .all(|(depth, (x, y))| {
                 if x.frame_id != y.frame_id || x.func != y.func {

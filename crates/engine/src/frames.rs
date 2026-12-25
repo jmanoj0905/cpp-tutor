@@ -205,6 +205,10 @@ pub struct Symbols {
 }
 
 impl Symbols {
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.syms.iter().map(|s| &*s.name)
+    }
+
     /// Read `elf`'s symbols, line table and `.eh_frame`, moved by `bias`
     /// (the run's load bias, as for [`DwarfModel::set_load_bias`]).
     pub fn load(elf: &[u8], bias: u64) -> Result<Symbols, DwarfError> {

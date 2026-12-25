@@ -770,7 +770,7 @@ fn red_zone(arch: Arch) -> u64 {
 /// popped bytes' data and validity are still those from before the pop:
 /// the recorder saves the validity of stack that dies and logs it for
 /// lines re-emitted after the pop (recorder patch, "Dying stack").
-fn stack_floor(trace: &Trace, i: usize) -> u64 {
+pub(crate) fn stack_floor(trace: &Trace, i: usize) -> u64 {
     let s = trace.step(i);
     let mut sp = s.sp;
     if s.flags & FLAG_RET != 0 && i > 0 {

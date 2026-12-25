@@ -108,9 +108,9 @@ pub fn collect_writes(
             let prev = s.row(write_idx);
             t.write_depths.insert(prev.frames.len());
             if let Some(frame) = prev.frames.last() {
-                t.write_funcs.insert(frame.name.clone());
+                t.write_funcs.insert(frame.name.to_string());
                 if self_ref {
-                    t.self_ref_funcs.insert(frame.name.clone());
+                    t.self_ref_funcs.insert(frame.name.to_string());
                 }
             }
         }
