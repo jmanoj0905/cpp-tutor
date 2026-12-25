@@ -160,11 +160,17 @@ Each entry has a `case` (or `*`), a `kind` (`Geometry`, `Paint`, `Text`,
 for a node and its subtree, or `name[*]` for every index of one family
 (`vcr.mark[*]`). An entry that matches nothing is stale, and one that
 covers more than 20 nodes in a case is too broad; both fail the run. An
-entry may instead carry `count: N`, the exact number of nodes it must match
-in its case (fewer, more or none fail). `ui-diff` accepts `count` only on a
-single case and a `name[*]` family, and only for nodes whose number follows
-from something pinned elsewhere, such as one VCR mark per step with step
-counts pinned by `crates/cli/tests/data/gate-counts.txt`. See
+entry may instead carry `count: N`, the exact number of diffs it must
+classify in its case (fewer, more or none fail), so a Geometry and a
+Missing entry over one family pin the desktop's own number of marks.
+`ui-diff` accepts `count` only on a single case and a `name[*]` family, and
+only for nodes whose number follows from something pinned elsewhere, such
+as one VCR mark per step with step counts pinned by
+`crates/cli/tests/data/gate-counts.txt`. A `Text` entry may carry
+`digits: true`: it then takes a diff only when both texts are equal once
+every run of digits reads `#`, so the wording stays pinned while step
+numbers differ. Every entry's `test` (`file › fn`, `;`-separated) must name
+a function that exists in that file; a unit test checks it. See
 `tests/ui-parity/README.md` for the case format and `behaviour.md` for the
 interaction inventory, one row per site behaviour with its desktop test.
 

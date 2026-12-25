@@ -254,6 +254,7 @@ fn allow(case: &str, id: &str, kind: DiffKind) -> Allowed {
         reason: "r".into(),
         test: "t".into(),
         count: None,
+        digits: false,
     }
 }
 
@@ -333,8 +334,9 @@ fn unused_allowlist_entry_is_stale() {
     assert!(r.unclassified.is_empty());
 }
 
-/// R26: `count: N` replaces the 20-node cap with an exact count in every
-/// case the entry applies to.
+/// R26: `count: N` replaces the 20-node cap with the exact number of diffs
+/// the entry classifies in its case, so a pair of entries over one family
+/// (Geometry + Missing) pins the desktop's own mark count, not the union.
 #[test]
 fn allowlist_entry_with_count_matches_exactly() {
     let marks = |case: &str, n: usize| Scene {
@@ -345,20 +347,124 @@ fn allowlist_entry_with_count_matches_exactly() {
                 .collect(),
         )
     };
-    let entry = |n| Allowed {
+    let entry = |n, kind| Allowed {
         count: Some(n),
-        ..allow("c", "vcr.mark[*]", DiffKind::Extra)
+        ..allow("c", "vcr.mark[*]", kind)
     };
-    let d = vec![diff("c", "vcr.mark[0]", DiffKind::Extra)];
-    let r = classify(d.clone(), &[entry(45)], &[marks("c", 45)]);
+    let diffs = |kind, n: usize| -> Vec<Diff> {
+        (0..n)
+            .map(|i| diff("c", &format!("vcr.mark[{i}]"), kind))
+            .collect()
+    };
+    let r = classify(
+        diffs(DiffKind::Extra, 45),
+        &[entry(45, DiffKind::Extra)],
+        &[marks("c", 45)],
+    );
     assert!(r.too_broad.is_empty() && r.unclassified.is_empty());
-    for (want, have) in [(45, 44), (45, 46), (45, 0)] {
-        let r = classify(d.clone(), &[entry(want)], &[marks("c", have)]);
-        assert_eq!(r.too_broad, vec![0], "count {want}, nodes {have}");
+    for have in [44, 46] {
+        let r = classify(
+            diffs(DiffKind::Extra, have),
+            &[entry(45, DiffKind::Extra)],
+            &[marks("c", 45)],
+        );
+        assert_eq!(r.too_broad, vec![0], "count 45, diffs {have}");
     }
-    // Another case is not counted against it.
-    let r = classify(d, &[entry(45)], &[marks("c", 45), marks("other", 3)]);
+    // Web 8 marks, desktop 7: 7 Geometry + 1 Missing. If the desktop drops
+    // one more mark the node union stays 8, but the pair no longer matches.
+    let pair = [entry(7, DiffKind::Geometry), entry(1, DiffKind::Missing)];
+    let run = |geo: usize, missing: usize| {
+        let mut d = diffs(DiffKind::Geometry, geo);
+        d.extend(
+            (geo..geo + missing).map(|i| diff("c", &format!("vcr.mark[{i}]"), DiffKind::Missing)),
+        );
+        classify(d, &pair, &[marks("c", 8)])
+    };
+    assert!(run(7, 1).too_broad.is_empty());
+    assert_eq!(run(6, 2).too_broad, vec![0, 1]);
+    // Another case does not count against it.
+    let r = classify(
+        diffs(DiffKind::Extra, 45),
+        &[entry(45, DiffKind::Extra)],
+        &[marks("c", 45), marks("other", 3)],
+    );
     assert!(r.too_broad.is_empty());
+}
+
+/// `digits: true` takes a Text diff only when the texts match once each
+/// digit run reads `#`: numbers may differ, wording may not.
+#[test]
+fn digits_entry_allows_numbers_but_not_wording() {
+    let entry = Allowed {
+        digits: true,
+        ..allow("*", "vcr.counter", DiffKind::Text)
+    };
+    let text = |web: &str, desktop: &str| Diff {
+        web: web.into(),
+        desktop: desktop.into(),
+        ..diff("c", "vcr.counter", DiffKind::Text)
+    };
+    let r = classify(
+        vec![text("Step 12 of 70", "Step 9 of 45")],
+        std::slice::from_ref(&entry),
+        &[],
+    );
+    assert_eq!(r.classified.len(), 1);
+    assert!(r.unclassified.is_empty());
+    for (w, d) in [
+        ("Step 12 of 70", "Steps 9 of 45"),
+        ("Step 12 of 70", "Step 9 / 45"),
+        ("Step 12 of 70", "Step 9"),
+    ] {
+        let r = classify(vec![text(w, d)], std::slice::from_ref(&entry), &[]);
+        assert_eq!(r.unclassified.len(), 1, "{w:?} vs {d:?}");
+        assert_eq!(r.stale, vec![0]);
+    }
+    // Without the flag any text is taken.
+    let plain = allow("*", "vcr.counter", DiffKind::Text);
+    let r = classify(vec![text("Step 1 of 2", "anything")], &[plain], &[]);
+    assert_eq!(r.classified.len(), 1);
+}
+
+/// `digits` is meaningful only for Text entries.
+#[test]
+fn digits_needs_a_text_entry() {
+    use cpp_tutor_cli::uidiff::check_allowed;
+    let with = |kind| Allowed {
+        digits: true,
+        ..allow("*", "vcr.counter", kind)
+    };
+    assert!(check_allowed(&[with(DiffKind::Text)]).is_ok());
+    assert!(check_allowed(&[with(DiffKind::Geometry)]).is_err());
+}
+
+/// Two nodes with one id in a scene are an error naming the case and id.
+#[test]
+fn duplicate_node_ids_are_rejected() {
+    use cpp_tutor_cli::uidiff::{check_unique_ids, run, Options};
+    let mut s = scene(vec![node("stack", [0.0; 4]), node("stack", [1.0; 4])]);
+    s.case = "dup".into();
+    let err = check_unique_ids(&s).unwrap_err();
+    assert!(err.contains("dup") && err.contains("stack"), "{err}");
+    let root = std::env::temp_dir().join(format!("ui-diff-dup-{}", std::process::id()));
+    let (web, desk) = (root.join("web"), root.join("desktop"));
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::create_dir_all(&desk).unwrap();
+    std::fs::write(web.join("dup.json"), serde_json::to_string(&s).unwrap()).unwrap();
+    s.nodes.pop();
+    std::fs::write(desk.join("dup.json"), serde_json::to_string(&s).unwrap()).unwrap();
+    let err = run(&Options {
+        web_dir: &web,
+        desktop_dir: &desk,
+        allowed: None,
+        only: vec![],
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("dup.json") && err.contains("duplicate node id stack"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -728,13 +834,14 @@ fn only_scopes_counted_entries() {
         })
         .unwrap()
     };
+    // The two desktop marks are two Extra diffs.
     for only in [&[][..], &["vcr"], &["stack"]] {
         let (report, ok) = check(2, only);
         assert!(ok, "{only:?}: {report}");
     }
     let (report, ok) = check(3, &["vcr"]);
     assert!(
-        !ok && report.contains("does not match exactly 3"),
+        !ok && report.contains("does not classify exactly 3 diffs"),
         "{report}"
     );
     let (report, ok) = check(3, &["stack"]);
@@ -756,4 +863,58 @@ fn count_entries_need_a_case_and_a_family() {
     assert!(check_allowed(&[counted("k", "stack/**")]).is_err());
     assert!(check_allowed(&[counted("k", "vcr.mark[3]")]).is_err());
     assert!(check_allowed(&[allow("*", "stack/**", DiffKind::Paint)]).is_ok());
+}
+
+/// Every `test` an allowlist entry cites (`file › [mod::]fn`, separated by
+/// `; `) names a function that exists in that file, and an entry pinned
+/// only by `#[ignore]`d tests says in its reason that its pin is gated.
+#[test]
+fn allowlist_tests_exist() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("tests/ui-parity/allowed.json")).unwrap();
+    let allowed: Vec<Allowed> = serde_json::from_str(&text).unwrap();
+    assert!(!allowed.is_empty());
+    let mut files: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for (i, a) in allowed.iter().enumerate() {
+        let mut all_gated = true;
+        for pin in a.test.split("; ") {
+            let (file, path) = pin
+                .split_once(" › ")
+                .unwrap_or_else(|| panic!("entry {i}: test {pin:?} is not `file › fn`"));
+            let lines = files.entry(file.to_string()).or_insert_with(|| {
+                std::fs::read_to_string(root.join(file))
+                    .unwrap_or_else(|e| panic!("entry {i}: {file}: {e}"))
+                    .lines()
+                    .map(str::to_string)
+                    .collect()
+            });
+            let mut segs: Vec<&str> = path.split("::").collect();
+            let name = segs.pop().unwrap();
+            for m in segs {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|l| l.trim_start().starts_with(&format!("mod {m} "))),
+                    "entry {i}: no `mod {m}` in {file}"
+                );
+            }
+            let decl = format!("fn {name}(");
+            let at = lines
+                .iter()
+                .position(|l| l.contains(&decl))
+                .unwrap_or_else(|| panic!("entry {i}: no `fn {name}` in {file}"));
+            let gated = lines[at.saturating_sub(4)..at]
+                .iter()
+                .any(|l| l.contains("#[ignore"));
+            all_gated &= gated;
+        }
+        if all_gated {
+            assert!(
+                a.reason.contains("Gated pin"),
+                "entry {i} ({} {}) is pinned only by #[ignore]d tests; say so in its reason",
+                a.case,
+                a.id
+            );
+        }
+    }
 }

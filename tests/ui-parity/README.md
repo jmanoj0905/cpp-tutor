@@ -33,11 +33,28 @@ click on an id it does not draw) fails loudly; `ui-parity.sh` lists it and
 `prefix/**` for a node and its subtree, or `name[*]` for every index of one
 family (`vcr.mark[*]`). An entry that matches nothing is stale, and one
 that covers more than 20 nodes of a case is too broad; both fail the run.
-An entry may instead declare `count: N` (R26): the exact number of nodes it
-must match in every case it applies to, checked in place of the 20-node cap,
-so it fails on fewer, more or none. Use it only for nodes whose number is
-derived from something pinned elsewhere, such as `vcr.mark[*]` (one mark per
-step up to 60, with step counts pinned by `crates/cli/tests/data/gate-counts.txt`),
-and give such entries a single case each: ui-diff rejects a `count` entry
-whose case is `*` or whose id is not a `name[*]` family. Under `--only`, a
-counted entry outside the prefixes is skipped, like the stale check.
+An entry may instead declare `count: N` (R26): the exact number of diffs it
+must classify in its case, checked in place of the 20-node cap, so it fails
+on fewer, more or none. A paired Geometry and Missing entry over one family
+therefore pins the desktop's own count (web 8 marks, desktop 7: Geometry 6
+for the marks that moved, Missing 1), not the union of the two sides. Use
+it only for nodes whose number is derived from something pinned elsewhere,
+such as `vcr.mark[*]` (one mark per step up to 60, with step counts pinned
+by `crates/cli/tests/data/gate-counts.txt`), and give such entries a single
+case each: ui-diff rejects a `count` entry whose case is `*` or whose id is
+not a `name[*]` family. Under `--only`, a counted entry outside the
+prefixes is skipped, like the stale check.
+
+A `Text` entry may declare `digits: true`: it then takes a diff only when
+the two texts are equal after each run of digits is replaced by `#`
+("Step 8 of 9" against "Step 9 of 10" passes, "Step 8 / 9" does not). Use
+it for step numbers that differ only because the traces differ in length;
+ui-diff rejects it on any other kind.
+
+Every entry's `test` names one or more `file › fn` pins separated by `; `.
+`crates/cli/tests/ui_diff.rs › allowlist_tests_exist` fails if a file or
+function is missing. A pin that runs only with `--include-ignored` (Docker
+or the gate) is called gated in the entry's reason.
+
+A scene with two nodes of one id is an error naming the case and id: the
+diff pairs nodes by id.

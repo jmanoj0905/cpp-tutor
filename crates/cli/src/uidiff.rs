@@ -45,11 +45,42 @@ pub struct Allowed {
     pub kind: DiffKind,
     pub reason: String,
     pub test: String,
-    /// R26: the exact number of nodes the entry matches in every case it
-    /// applies to, for a derived count pinned elsewhere (`vcr.mark[*]`:
-    /// one mark per step up to 60). It replaces the 20-node cap.
+    /// R26: the exact number of diffs the entry classifies in its case,
+    /// for a derived count pinned elsewhere (`vcr.mark[*]`: one mark per
+    /// step up to 60). It replaces the 20-node cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<usize>,
+    /// For a `Text` entry: take a diff only when the two texts are equal
+    /// once every run of digits is read as `#`, so the wording stays pinned
+    /// while the numbers (step counts) may differ.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub digits: bool,
+}
+
+/// `s` with every run of ASCII digits replaced by one `#`.
+fn mask_digits(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_run = false;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            if !in_run {
+                out.push('#');
+            }
+            in_run = true;
+        } else {
+            out.push(c);
+            in_run = false;
+        }
+    }
+    out
+}
+
+/// Whether allowlist entry `a` takes diff `d`.
+fn entry_takes(a: &Allowed, d: &Diff) -> bool {
+    a.kind == d.kind
+        && case_matches(&a.case, &d.case)
+        && id_matches(&a.id, &d.id)
+        && (!a.digits || mask_digits(&d.web) == mask_digits(&d.desktop))
 }
 
 #[derive(Debug, Default)]
@@ -369,9 +400,7 @@ pub fn classify(diffs: Vec<Diff>, allowed: &[Allowed], scenes: &[Scene]) -> Clas
     let mut r = Classified::default();
     let mut used = vec![false; allowed.len()];
     for d in diffs {
-        let hit = allowed.iter().position(|a| {
-            a.kind == d.kind && case_matches(&a.case, &d.case) && id_matches(&a.id, &d.id)
-        });
+        let hit = allowed.iter().position(|a| entry_takes(a, &d));
         match hit {
             Some(i) => {
                 used[i] = true;
@@ -381,6 +410,12 @@ pub fn classify(diffs: Vec<Diff>, allowed: &[Allowed], scenes: &[Scene]) -> Clas
         }
     }
     r.stale = (0..allowed.len()).filter(|&i| !used[i]).collect();
+    // A counted entry names one case (`check_allowed`), so its count is the
+    // number of diffs it took there.
+    let mut took = vec![0usize; allowed.len()];
+    for (_, i) in &r.classified {
+        took[*i] += 1;
+    }
     let mut ids: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for s in scenes {
         ids.entry(&s.case)
@@ -389,26 +424,32 @@ pub fn classify(diffs: Vec<Diff>, allowed: &[Allowed], scenes: &[Scene]) -> Clas
     }
     r.too_broad = (0..allowed.len())
         .filter(|&i| {
+            if let Some(want) = allowed[i].count {
+                return took[i] != want;
+            }
             ids.iter().any(|(case, set)| {
                 let n = set
                     .iter()
                     .filter(|id| id_matches(&allowed[i].id, id))
                     .count();
-                case_matches(&allowed[i].case, case)
-                    && match allowed[i].count {
-                        Some(want) => n != want,
-                        None => n > MAX_ENTRY_NODES,
-                    }
+                case_matches(&allowed[i].case, case) && n > MAX_ENTRY_NODES
             })
         })
         .collect();
     r
 }
 
-/// Rejects a `count` entry unless it names one case and a `name[*]` family:
-/// an exact count is only meaningful per case, over a numbered family.
+/// Rejects a `count` entry unless it names one case and a `name[*]` family
+/// (an exact count is only meaningful per case, over a numbered family), and
+/// a `digits` entry whose kind is not `Text`.
 pub fn check_allowed(allowed: &[Allowed]) -> Result<(), String> {
     for (i, a) in allowed.iter().enumerate() {
+        if a.digits && a.kind != DiffKind::Text {
+            return Err(format!(
+                "allowlist entry {i} ({} {}): digits is only for Text entries",
+                a.case, a.id
+            ));
+        }
         if a.count.is_some() && (a.case == "*" || !a.id.contains("[*]")) {
             return Err(format!(
                 "allowlist entry {i} ({} {}): count needs a single case and a name[*] id",
@@ -437,6 +478,18 @@ pub fn filter_only(scene: &mut Scene, prefixes: &[String]) {
     }
 }
 
+/// A scene must not name two nodes with one id: the diff pairs nodes by id,
+/// so a duplicate would hide one of them.
+pub fn check_unique_ids(scene: &Scene) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for n in &scene.nodes {
+        if !seen.insert(n.id.as_str()) {
+            return Err(format!("case {}: duplicate node id {}", scene.case, n.id));
+        }
+    }
+    Ok(())
+}
+
 fn load_dir(dir: &Path) -> Result<BTreeMap<String, Scene>, String> {
     let mut out = BTreeMap::new();
     let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -454,6 +507,7 @@ fn load_dir(dir: &Path) -> Result<BTreeMap<String, Scene>, String> {
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let scene: Scene =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        check_unique_ids(&scene).map_err(|e| format!("{}: {e}", path.display()))?;
         out.insert(case, scene);
     }
     Ok(out)
@@ -575,7 +629,7 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
     for &i in &r.too_broad {
         lines.push(match allowed[i].count {
             Some(n) => format!(
-                "allowlist entry {i} does not match exactly {n} nodes in every case: {}",
+                "allowlist entry {i} does not classify exactly {n} diffs in its case: {}",
                 entry(i)
             ),
             None => format!(
