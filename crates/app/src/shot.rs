@@ -272,8 +272,8 @@ impl Automation {
         }
         match &s.env {
             Some(EnvStatus::Ready) => {}
-            None => return false,
-            Some(st) => return self.fail(ctx, st.message()),
+            None | Some(EnvStatus::Downloading { .. }) => return false,
+            Some(st) => return self.fail(ctx, &st.message()),
         }
         if let Mode::Dump { scale, .. } = self.mode {
             let d = self.dump.as_mut().unwrap();

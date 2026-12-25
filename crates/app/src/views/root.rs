@@ -149,8 +149,15 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
             let mut area = Rect::from_min_max(r.min + vec2(0., shell::TOPBAR_H), r.max);
             if let Some(status) = s.env.as_ref().filter(|st| **st != EnvStatus::Ready) {
                 let msg = format!("{}  {}", status.message(), status.action().unwrap_or(""));
+                // A download is progress, not an error: there is nothing to retry.
+                let waiting = matches!(status, EnvStatus::Downloading { .. });
+                let (fill, ink) = if waiting {
+                    (T::NOTICE, T::INK)
+                } else {
+                    (T::ERROR_BG, T::RED)
+                };
                 let bar = Rect::from_min_size(area.min, vec2(area.width(), 45.));
-                ui.painter().rect_filled(bar, 0., T::ERROR_BG);
+                ui.painter().rect_filled(bar, 0., fill);
                 let mut banner = pane(
                     ui,
                     Rect::from_min_max(bar.min + vec2(14., 5.), bar.max - vec2(100., 2.)),
@@ -158,22 +165,24 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 );
                 let font = FontSpec::ui_mono(&banner);
                 let (msg, kept) = s.scene.keep(msg);
-                let shown = banner.label(RichText::new(msg).monospace().color(T::RED));
+                let shown = banner.label(RichText::new(msg).monospace().color(ink));
                 s.scene
-                    .node(|| "env".into(), bar, NodeStyle::new().fill(T::ERROR_BG));
+                    .node(|| "env".into(), bar, NodeStyle::new().fill(fill));
                 s.scene.node(
                     || "env.text".into(),
                     shown.rect,
-                    NodeStyle::new().text(kept.as_deref().unwrap_or(""), font, T::RED),
+                    NodeStyle::new().text(kept.as_deref().unwrap_or(""), font, ink),
                 );
-                if scene::button(
-                    ui,
-                    &mut s.scene,
-                    || "env.retry".into(),
-                    Rect::from_min_size(bar.right_top() + vec2(-84., 7.), vec2(70., 30.)),
-                    "Retry",
-                    None,
-                ) {
+                if !waiting
+                    && scene::button(
+                        ui,
+                        &mut s.scene,
+                        || "env.retry".into(),
+                        Rect::from_min_size(bar.right_top() + vec2(-84., 7.), vec2(70., 30.)),
+                        "Retry",
+                        None,
+                    )
+                {
                     s.retry()
                 }
                 area.min.y += 45.;

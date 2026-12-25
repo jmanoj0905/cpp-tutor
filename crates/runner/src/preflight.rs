@@ -9,17 +9,35 @@ pub enum EnvStatus {
     Ready,
     DockerMissing,
     DaemonDown,
-    ImageMissing { tag: String },
+    ImageMissing {
+        tag: String,
+    },
+    /// The published image is being pulled: layers finished, layers known.
+    Downloading {
+        done: usize,
+        total: usize,
+    },
+    DownloadFailed(String),
 }
 
 impl EnvStatus {
-    pub fn message(&self) -> &'static str {
-        match self {
+    pub fn message(&self) -> String {
+        let text = match self {
             Self::Ready => "Docker is ready.",
             Self::DockerMissing => "Docker is not installed or is not on PATH.",
             Self::DaemonDown => "Docker is installed, but its daemon is not running.",
             Self::ImageMissing { .. } => "The cpp-tutor recorder image is not built.",
-        }
+            Self::Downloading { done, total } => {
+                return format!(
+                    "Downloading the C++ recorder, once ({done} of {} parts).",
+                    (*total).max(1)
+                )
+            }
+            Self::DownloadFailed(why) => {
+                return format!("The C++ recorder could not be downloaded: {why}")
+            }
+        };
+        text.into()
     }
     pub fn action(&self) -> Option<&'static str> {
         match self {
@@ -29,11 +47,13 @@ impl EnvStatus {
             Self::ImageMissing { .. } => {
                 Some("Run scripts/run-app.sh to build the recorder image.")
             }
+            Self::Downloading { .. } => Some("You can write code meanwhile."),
+            Self::DownloadFailed(_) => None,
         }
     }
 }
 
-fn docker() -> std::ffi::OsString {
+pub(crate) fn docker() -> std::ffi::OsString {
     std::env::var_os("RUNNER_DOCKER_BIN").unwrap_or_else(|| "docker".into())
 }
 /// Short Docker control commands only, with small, finite output. Long

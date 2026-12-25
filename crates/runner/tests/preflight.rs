@@ -1,4 +1,4 @@
-use runner::{preflight, EnvStatus};
+use runner::{can_pull, preflight, pull, CancelToken, EnvStatus};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Mutex};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -66,4 +66,52 @@ fn preflight_ready() {
     let fake = FakeDocker::new("case \"$*\" in 'info --format {{.ServerVersion}}') echo 25;; 'image inspect -f {{.Id}} cpp-tutor-recorder:dev') echo sha256:test;; esac");
     fake.set();
     assert_eq!(preflight(), EnvStatus::Ready);
+}
+
+const RELEASED: &str = "ghcr.io/someone/recorder@sha256:0123";
+
+/// What `docker pull` prints when its output is not a terminal.
+const PULL: &str = "echo 'Pulling from someone/recorder'
+for l in a b c; do echo \"$l: Pulling fs layer\"; done
+for l in a b c; do echo \"$l: Download complete\"; echo \"$l: Pull complete\"; done";
+
+#[test]
+fn pull_reports_the_layers_as_they_finish() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = FakeDocker::new(&format!("[ \"$*\" = 'pull {RELEASED}' ] || exit 9\n{PULL}"));
+    fake.set();
+    let seen = Mutex::new(Vec::new());
+    pull(RELEASED, &CancelToken::new(), &|done, total| {
+        seen.lock().unwrap().push((done, total))
+    })
+    .unwrap();
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(seen.last(), Some(&(3, 3)), "{seen:?}");
+    assert!(seen.windows(2).all(|w| w[0] != w[1] && w[0].0 <= w[1].0));
+}
+
+#[test]
+fn a_failed_pull_says_why() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = FakeDocker::new("echo 'dial tcp: no such host' >&2; exit 1");
+    fake.set();
+    let err = pull(RELEASED, &CancelToken::new(), &|_, _| {}).unwrap_err();
+    assert_eq!(err, "dial tcp: no such host");
+}
+
+#[test]
+fn quitting_stops_a_pull_at_once() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = FakeDocker::new("echo 'a: Pulling fs layer'; exec sleep 30");
+    fake.set();
+    let cancel = CancelToken::new();
+    let start = std::time::Instant::now();
+    pull(RELEASED, &cancel, &|_, _| cancel.cancel()).unwrap_err();
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn only_a_published_image_can_be_pulled() {
+    assert!(can_pull(RELEASED));
+    assert!(!can_pull("cpp-tutor-recorder:dev"));
 }

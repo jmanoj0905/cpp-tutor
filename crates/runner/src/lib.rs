@@ -19,10 +19,12 @@ use std::time::{Duration, Instant};
 mod cache;
 mod docker;
 mod preflight;
+mod pull;
 mod stream;
 pub use cache::{enforce_cap, DEFAULT_CACHE_CAP};
 pub use docker::WarmContainer;
 pub use preflight::{preflight, EnvStatus};
+pub use pull::{can_pull, pull};
 pub use stream::{Growth, LiveFiles, LIVE_AFTER};
 
 /// Per-call suffix for temp dirs and container names: the pid alone would
@@ -37,7 +39,12 @@ fn call_suffix() -> String {
     )
 }
 
-pub const IMAGE: &str = "cpp-tutor-recorder:dev";
+/// The recorder image. A release build is pinned to the published image it was
+/// tested with, since the two share a versionless protocol.
+pub const IMAGE: &str = match option_env!("CPP_TUTOR_RECORDER_IMAGE") {
+    Some(published) => published,
+    None => "cpp-tutor-recorder:dev",
+};
 /// Wall budget for compile + record, as the old tracer's VALGRIND_WALL_SECONDS.
 pub const WALL_TIMEOUT: Duration = Duration::from_secs(180);
 /// Log size past which the run is killed and the partial log kept, as the

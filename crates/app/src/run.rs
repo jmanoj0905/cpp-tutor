@@ -394,6 +394,8 @@ pub(crate) struct Worker {
     pub tx: mpsc::Sender<Job>,
     pub rx: mpsc::Receiver<Reply>,
     pub newest: Newest,
+    /// Ends a download, which can take minutes, when the app closes.
+    quit: CancelToken,
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Worker {
@@ -402,6 +404,8 @@ impl Worker {
         let (out, rx) = mpsc::channel();
         let newest = Newest::default();
         let slot = newest.clone();
+        let quit = CancelToken::new();
+        let quitting = quit.clone();
         let thread = thread::spawn(move || {
             let publish = |owner, session| {
                 *slot.lock().unwrap() = Some((owner, session));
@@ -412,11 +416,27 @@ impl Worker {
                     ctx.request_repaint()
                 }
             };
+            // A released app fetches its recorder image the first time.
+            let prepare = || {
+                let status = runner::preflight();
+                if !matches!(status, EnvStatus::ImageMissing { .. })
+                    || !runner::can_pull(runner::IMAGE)
+                {
+                    return status;
+                }
+                let show =
+                    |done, total| send(Reply::Environment(EnvStatus::Downloading { done, total }));
+                show(0, 0);
+                match runner::pull(runner::IMAGE, &quitting, &show) {
+                    Ok(()) => runner::preflight(),
+                    Err(why) => EnvStatus::DownloadFailed(why),
+                }
+            };
             let mut warm = None;
             for job in jobs {
                 match job {
                     Job::Check => {
-                        let status = runner::preflight();
+                        let status = prepare();
                         if status == EnvStatus::Ready && warm.is_none() {
                             warm = WarmContainer::start().ok()
                         }
@@ -431,6 +451,10 @@ impl Worker {
                         }
                         let progress =
                             |p| send(Reply::Event(id, RunEvent::Progress(p), Instant::now()));
+                        // Docker may have started since the last check.
+                        if warm.is_none() && runner::can_pull(runner::IMAGE) {
+                            send(Reply::Environment(prepare()))
+                        }
                         let result = (|| {
                             if warm.is_none() {
                                 let w = WarmContainer::start()?;
@@ -498,12 +522,14 @@ impl Worker {
             tx,
             rx,
             newest,
+            quit,
             thread: Some(thread),
         }
     }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.quit.cancel();
         self.tx = mpsc::channel().0;
         if let Some(t) = self.thread.take() {
             let _ = t.join();
