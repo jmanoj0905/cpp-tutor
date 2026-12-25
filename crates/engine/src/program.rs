@@ -64,9 +64,9 @@ pub struct Program {
 impl Program {
     /// Loads `exe` at the bias of the run that wrote `log`:
     /// [`DwarfModel::resolve_load_bias`] over the header's `load_base` and
-    /// the first STEP ips.
+    /// the first STEP ips, of which a complete `log` may have only a few.
     pub fn load(exe: &[u8], log: &[u8]) -> Result<Program, LoadError> {
-        Self::loader(exe)?.load(log, false)
+        Self::loader(exe)?.load(log, true)
     }
 
     pub fn loader(exe: &[u8]) -> Result<ProgramLoader<'_>, LoadError> {

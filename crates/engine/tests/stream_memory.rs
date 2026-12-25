@@ -155,10 +155,7 @@ fn missing_pie_base_waits_for_same_64_ips() {
     }
     let log = w.into_inner();
     let short = &log[..log.len() - 1];
-    assert!(matches!(
-        Program::load(&exe, short),
-        Err(LoadError::NeedMoreIps(1))
-    ));
+    assert_eq!(Program::load(&exe, short).unwrap().bias, t.load_base());
     let mut loader = Program::loader(&exe).unwrap();
     assert!(matches!(
         loader.load(short, false),
@@ -198,6 +195,8 @@ fn completed_cut_recording_uses_the_available_pie_sample() {
         compile_error: None,
         end_error: None,
         stages: None,
+        limits: runner::Limits::legacy(),
+        stopped: false,
     };
     std::fs::create_dir(&rec.dir).unwrap();
     std::fs::write(

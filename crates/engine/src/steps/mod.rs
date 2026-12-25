@@ -255,6 +255,7 @@ pub fn build_steps_with<'a>(
     fingerprint: impl FnMut(&StepRow) -> u64,
     source: &str,
     end_error: Option<&str>,
+    display_cap: usize,
 ) -> StepSequence<'a> {
     build_from_keys(
         trace,
@@ -262,6 +263,7 @@ pub fn build_steps_with<'a>(
         fingerprint,
         source,
         end_error,
+        display_cap,
     )
 }
 
@@ -401,5 +403,6 @@ pub fn build_steps_for_trace<'a>(
         fingerprint,
         source,
         None,
+        DISPLAY_CAP,
     )
 }
