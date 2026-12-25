@@ -105,7 +105,7 @@ pub struct Found {
 }
 /// `graphAvailable` from `App.tsx`, over the whole trace.
 pub fn graph_available(session: &engine::Session) -> bool {
-    use engine::analysis::{graph, shapes::ShapeKind};
+    use engine::analysis::shapes::ShapeKind;
     if session
         .shape_info()
         .confirmed
@@ -114,17 +114,7 @@ pub fn graph_available(session: &engine::Session) -> bool {
     {
         return true;
     }
-    let matrices = graph::detect::has_graph_code(session.source());
-    let mut arena = engine::model::CellArena::default();
-    for step in 0..session.rows() {
-        let m = session.model_at(step, &mut arena);
-        let hit = graph::has_graph_content(&m, matrices);
-        arena = m.into_arena();
-        if hit {
-            return true;
-        }
-    }
-    false
+    session.graph_history().content()
 }
 #[derive(Default)]
 pub struct Panels {

@@ -4,13 +4,10 @@ use engine::{
     stream::{Change, ModelStream, SLOTS},
     Session,
 };
-use runner::{record_compat, Lang, Limits, Recording};
-use std::{
-    collections::HashMap,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::collections::HashMap;
+
+#[path = "oracle/corpus.rs"]
+mod corpus;
 
 fn addr(m: &VisualMemory, a: Option<Addr>) -> Option<String> {
     a.map(|a| match a {
@@ -140,62 +137,14 @@ fn compare(s: &Session, name: &str) -> (usize, usize) {
     (followed, s.rows())
 }
 
-fn open(name: &str) -> Session {
-    let gz = |file: String| {
-        let mut out = Vec::new();
-        flate2::read::GzDecoder::new(fs::File::open(format!("tests/data/{file}.gz")).unwrap())
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    };
-    let dir = std::env::temp_dir().join(format!("cpp-models-{name}-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let r = Recording {
-        exe: dir.join("usercode.exe"),
-        log: dir.join("run.tlog"),
-        dir,
-        compile_error: None,
-        end_error: None,
-        stages: None,
-        limits: Limits::legacy(),
-        stopped: None,
-    };
-    let src = [
-        "tests/data",
-        "../../tests/equivalence",
-        "../../tests/fixtures/recursion",
-        "../../tests/fixtures/graph",
-    ]
-    .iter()
-    .map(|d| PathBuf::from(format!("{d}/{name}.cpp")))
-    .find(|p| p.is_file())
-    .unwrap();
-    fs::copy(src, r.dir.join("usercode.cpp")).unwrap();
-    fs::write(&r.exe, gz(format!("{name}.exe"))).unwrap();
-    fs::write(&r.log, gz(format!("{name}.tlog"))).unwrap();
-    let s = Session::open(&r).unwrap();
-    let _ = fs::remove_dir_all(&r.dir);
-    s
-}
-
 #[test]
 fn every_streamed_model_equals_its_full_decode() {
-    let mut names: Vec<String> = fs::read_dir("tests/data")
-        .unwrap()
-        .filter_map(|f| {
-            let f = f.unwrap().file_name().into_string().unwrap();
-            f.strip_suffix(".tlog.gz").map(str::to_owned)
-        })
-        .collect();
-    names.sort();
-    assert!(names.len() >= 13);
     let (mut followed, mut rows) = (0, 0);
-    for name in names {
-        let (f, n) = compare(&open(&name), &name);
-        eprintln!("{name}: {f} of {n} rows followed");
+    corpus::recordings(|name, s| {
+        let (f, n) = compare(s, name);
         followed += f;
         rows += n;
-    }
+    });
     // It has to be worth it: most steps only change numbers.
     assert!(followed * 2 > rows, "{followed} of {rows}");
 }
@@ -203,39 +152,7 @@ fn every_streamed_model_equals_its_full_decode() {
 #[test]
 #[ignore = "Docker corpus"]
 fn every_streamed_model_equals_its_full_decode_on_the_corpus() {
-    if std::env::var_os("CPP_TUTOR_DOCKER").is_none() {
-        return;
-    }
-    fn walk(dir: &Path, n: &mut usize) {
-        for e in fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                walk(&p, n);
-                continue;
-            }
-            let ext = p.extension().and_then(|e| e.to_str());
-            let text = || fs::read_to_string(&p).unwrap();
-            let source = match ext {
-                Some("cpp") => text(),
-                Some("json") if !p.with_extension("cpp").is_file() => {
-                    let j = jsonv::parse(&text()).unwrap();
-                    match j.get("code").and_then(jsonv::Json::as_str) {
-                        Some(code) => code.to_owned(),
-                        None => continue,
-                    }
-                }
-                _ => continue,
-            };
-            let rec = record_compat(&source, Lang::Cpp, "").unwrap();
-            if rec.compile_error.is_none() {
-                compare(&Session::open(&rec).unwrap(), p.to_str().unwrap());
-                *n += 1;
-            }
-        }
-    }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
-    let mut n = 0;
-    walk(&root.join("fixtures"), &mut n);
-    walk(&root.join("equivalence"), &mut n);
-    assert!(n >= 76, "only {n} runnable cases");
+    corpus::programs(|name, s| {
+        compare(s, name);
+    });
 }

@@ -1,6 +1,7 @@
 //! Linked-list, tree, and trie shape detection ported from `viz/shapes.ts`.
-use crate::model::{Addr, Cell, Kind, VisualMemory};
+use crate::model::{Addr, Cell, CellArena, Kind, VisualMemory};
 use crate::session::Session;
+use crate::stream::{Change, ModelStream};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -120,8 +121,8 @@ pub fn collect_groups(m: &VisualMemory) -> Vec<CandidateGroup> {
         .into_iter()
         .map(|g| CandidateGroup {
             kind: g.kind,
-            type_name: g.name,
-            ids: g.cells.iter().map(|c| c.id.clone()).collect(),
+            type_name: g.name.to_owned(),
+            ids: g.cells.iter().map(|c| c.id.to_owned()).collect(),
             self_names: g.self_names.into_iter().collect(),
             array_count: g.array_count,
         })
@@ -133,49 +134,70 @@ pub fn build_trie_edges(m: &VisualMemory, type_name: &str) -> Vec<ShapeEdge> {
     groups(m, None)
         .into_iter()
         .find(|g| g.name == type_name && g.kind == ShapeKind::Trie)
-        .map(|g| trie_edges(&g))
+        .map(|g| edges(&g, &links(&g)))
         .unwrap_or_default()
 }
 
-#[derive(Clone)]
-struct MCell {
-    id: String,
-    name: String,
-    kind: Kind,
-    addr: Option<String>,
-    ty: Option<String>,
-    value: String,
-    target: Option<String>,
-    children: Vec<MCell>,
+/// An address, comparable without formatting it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Place<'a> {
+    Num(u64),
+    Text(&'a str),
 }
-impl MCell {
-    fn from(a: &crate::model::CellArena, c: &Cell) -> Self {
-        Self {
-            id: a.get(c.id).to_owned(),
-            name: a.get(c.name).to_owned(),
-            kind: c.kind,
-            addr: c.address.map(|x| addr(a, x)),
-            ty: c.ty.map(|x| a.get(x).to_owned()),
-            value: a.get(c.display_value).to_owned(),
-            target: c.target_address.map(|x| addr(a, x)),
-            children: c
-                .children
-                .map(|r| a.cells(r).iter().map(|x| Self::from(a, x)).collect())
-                .unwrap_or_default(),
+impl std::fmt::Display for Place<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Place::Num(n) => write!(f, "0x{n:X}"),
+            Place::Text(s) => f.write_str(s),
         }
     }
 }
-fn addr(a: &crate::model::CellArena, x: Addr) -> String {
-    match x {
-        Addr::Num(n) => format!("0x{n:X}"),
-        Addr::Text(s) => a.get(s).to_owned(),
+/// A cell read in place. A block holding one struct is that struct under the
+/// block's id.
+#[derive(Clone, Copy)]
+struct MCell<'a> {
+    a: &'a CellArena,
+    c: &'a Cell,
+    id: &'a str,
+}
+impl<'a> MCell<'a> {
+    fn new(a: &'a CellArena, c: &'a Cell) -> Self {
+        MCell {
+            a,
+            c,
+            id: a.get(c.id),
+        }
+    }
+    fn place(self, x: Option<Addr>) -> Option<Place<'a>> {
+        x.map(|x| match x {
+            Addr::Num(n) => Place::Num(n),
+            Addr::Text(s) => Place::Text(self.a.get(s)),
+        })
+    }
+    fn name(self) -> &'a str {
+        self.a.get(self.c.name)
+    }
+    fn addr(self) -> Option<Place<'a>> {
+        self.place(self.c.address)
+    }
+    fn target(self) -> Option<Place<'a>> {
+        self.place(self.c.target_address)
+    }
+    fn ty(self) -> Option<&'a str> {
+        self.c.ty.map(|t| self.a.get(t))
+    }
+    fn value(self) -> &'a str {
+        self.a.get(self.c.display_value)
+    }
+    fn children(self) -> impl ExactSizeIterator<Item = MCell<'a>> {
+        let kids = self.c.children.map_or(&[][..], |r| self.a.cells(r));
+        kids.iter().map(move |c| MCell::new(self.a, c))
     }
 }
-#[derive(Clone)]
-struct Group {
+struct Group<'a> {
     kind: ShapeKind,
-    name: String,
-    cells: Vec<MCell>,
+    name: &'a str,
+    cells: Vec<MCell<'a>>,
     self_names: HashSet<String>,
     array_count: usize,
 }
@@ -195,87 +217,112 @@ fn typed_self(own: &str, t: &str) -> bool {
         .trim();
     t.strip_suffix('*').is_some_and(|x| x.trim() == own)
 }
-fn direct_cells(m: &VisualMemory) -> Vec<MCell> {
-    let a = &m.cells;
+fn direct_cells(m: &VisualMemory) -> Vec<MCell<'_>> {
     let mut out = Vec::new();
-    fn add(a: &crate::model::CellArena, c: &Cell, o: &mut Vec<MCell>) {
-        let n = MCell::from(a, c);
-        if n.kind == Kind::Struct && n.addr.is_some() {
-            o.push(n.clone())
+    for c in m.cells.cells(m.heap) {
+        let n = MCell::new(&m.cells, c);
+        let node = |c: MCell| c.c.kind == Kind::Struct && c.c.address.is_some();
+        if node(n) {
+            out.push(n)
         }
-        if n.kind == Kind::Array {
-            if n.children.len() == 1
-                && n.children[0].kind == Kind::Struct
-                && n.addr.is_some()
-                && n.children[0].addr == n.addr
-            {
-                let mut x = n.children[0].clone();
-                x.id = n.id.clone();
-                o.push(x)
-            } else {
-                for ch in &n.children {
-                    if ch.kind == Kind::Struct && ch.addr.is_some() {
-                        o.push(ch.clone())
+        if c.kind == Kind::Array {
+            let mut kids = n.children();
+            match kids.len() {
+                1 => {
+                    let only = kids.next().expect("one child");
+                    if node(only) {
+                        let same = only.addr() == n.addr();
+                        out.push(MCell {
+                            id: if same { n.id } else { only.id },
+                            ..only
+                        })
                     }
+                }
+                _ => out.extend(kids.filter(|c| node(*c))),
+            }
+        }
+    }
+    out
+}
+/// Members that point to their own type, going by all of `cells`.
+fn self_names(own: &str, cells: &[MCell]) -> HashSet<String> {
+    let mut seen = Evidence::default();
+    for c in cells {
+        seen.add(own, *c);
+    }
+    seen.names()
+}
+/// What says that a member of a type points to that type: its declared type,
+/// or a target that is, at some time, a value of the type.
+#[derive(Default)]
+struct Evidence {
+    places: HashSet<u64>,
+    typed: HashSet<String>,
+    targets: HashMap<String, HashSet<u64>>,
+}
+impl Evidence {
+    fn add(&mut self, own: &str, c: MCell) {
+        if let Some(Addr::Num(n)) = c.c.address {
+            self.places.insert(n);
+        }
+        for m in c.children() {
+            let Some(ty) = m.ty() else { continue };
+            if typed_self(own, ty) {
+                if !self.typed.contains(m.name()) {
+                    self.typed.insert(m.name().to_owned());
+                }
+            } else if let ("pointer", Some(Addr::Num(to))) = (ty, m.c.target_address) {
+                if let Some(t) = self.targets.get_mut(m.name()) {
+                    t.insert(to);
+                } else {
+                    self.targets
+                        .insert(m.name().to_owned(), HashSet::from([to]));
                 }
             }
         }
     }
-    for i in m.heap.indices() {
-        add(a, a.cell(i as u32), &mut out)
+    fn names(self) -> HashSet<String> {
+        let places = self.places;
+        let mut names = self.typed;
+        names.extend(
+            self.targets
+                .into_iter()
+                .filter(|(_, to)| !to.is_disjoint(&places))
+                .map(|(name, _)| name),
+        );
+        names
     }
-    out
 }
-fn self_names(cells: &[MCell]) -> HashSet<String> {
-    let addrs: HashSet<_> = cells.iter().filter_map(|c| c.addr.as_deref()).collect();
-    let own = cells
-        .first()
-        .and_then(|c| c.ty.as_deref())
-        .map(base)
-        .unwrap_or("");
-    let mut names = HashSet::new();
-    for c in cells {
-        for m in &c.children {
-            if m.ty.as_deref().is_some_and(|t| typed_self(own, t))
-                || (m.ty.as_deref() == Some("pointer")
-                    && m.target.as_deref().is_some_and(|x| addrs.contains(x)))
-            {
-                names.insert(m.name.clone());
-            }
-        }
-    }
-    names
-}
-fn groups(
-    m: &VisualMemory,
+fn groups<'a>(
+    m: &'a VisualMemory,
     override_names: Option<&HashMap<String, HashSet<String>>>,
-) -> Vec<Group> {
-    let mut by: HashMap<String, Vec<MCell>> = HashMap::new();
+) -> Vec<Group<'a>> {
+    let mut by: HashMap<&str, Vec<MCell>> = HashMap::new();
     for c in direct_cells(m) {
-        let n = c.ty.as_deref().map(base).unwrap_or("").to_owned();
+        let n = c.ty().map(base).unwrap_or("");
         if !n.is_empty() {
             by.entry(n).or_default().push(c)
         }
     }
     let mut out = Vec::new();
     for (name, cells) in by {
+        let mut places = None;
         let mut trie = None;
-        for c in &cells {
-            for a in &c.children {
-                if a.kind == Kind::Array
-                    && a.children.iter().any(|e| {
-                        e.ty.as_deref().is_some_and(|t| typed_self(&name, t))
-                            || (e.ty.as_deref() == Some("pointer")
-                                && e.target.as_deref().is_some_and(|x| {
-                                    cells.iter().any(|n| n.addr.as_deref() == Some(x))
-                                }))
-                    })
-                {
-                    trie = Some((a.name.clone(), a.children.len()));
-                    break;
-                }
-            }
-            if trie.is_some() {
+        for a in cells.iter().flat_map(|c| c.children()) {
+            if a.c.kind == Kind::Array
+                && a.children().any(|e| {
+                    e.ty().is_some_and(|t| typed_self(name, t))
+                        || (e.ty() == Some("pointer")
+                            && e.target().is_some_and(|x| {
+                                places
+                                    .get_or_insert_with(|| {
+                                        cells.iter().map(|c| c.addr()).collect::<HashSet<_>>()
+                                    })
+                                    .contains(&Some(x))
+                            }))
+                })
+            {
+                trie = Some((a.name().to_owned(), a.children().len()));
                 break;
             }
         }
@@ -290,9 +337,9 @@ fn groups(
             continue;
         }
         let names = override_names
-            .and_then(|m| m.get(&name))
+            .and_then(|m| m.get(name))
             .cloned()
-            .unwrap_or_else(|| self_names(&cells));
+            .unwrap_or_else(|| self_names(name, &cells));
         if names.len() == 1 || names.len() == 2 {
             out.push(Group {
                 kind: if names.len() == 1 {
@@ -309,75 +356,81 @@ fn groups(
     }
     out
 }
-fn members<'a>(c: &'a MCell, names: &HashSet<String>) -> Vec<&'a MCell> {
-    c.children
-        .iter()
-        .filter(|m| names.contains(&m.name))
-        .collect()
+/// An edge between two of a group's cells, by index, with the member cell
+/// that makes it.
+struct Link<'a> {
+    from: usize,
+    to: usize,
+    slot: usize,
+    member: MCell<'a>,
 }
-fn edges(g: &Group) -> Vec<ShapeEdge> {
+fn links<'a>(g: &Group<'a>) -> Vec<Link<'a>> {
     let by: HashMap<_, _> = g
         .cells
         .iter()
-        .filter_map(|c| c.addr.as_deref().map(|a| (a, c)))
+        .enumerate()
+        .filter_map(|(i, c)| c.addr().map(|a| (a, i)))
         .collect();
     let mut out = Vec::new();
-    for c in &g.cells {
-        for (slot, m) in members(c, &g.self_names).into_iter().enumerate() {
-            if let Some(t) = m.target.as_deref().and_then(|a| by.get(a)) {
-                out.push(ShapeEdge {
-                    from_id: c.id.clone(),
-                    to_id: t.id.clone(),
-                    member: m.name.clone(),
-                    member_cell_id: m.id.clone(),
+    for (from, c) in g.cells.iter().enumerate() {
+        let mut add = |slot: usize, member: MCell<'a>| {
+            if let Some(&to) = member.target().and_then(|a| by.get(&a)) {
+                out.push(Link {
+                    from,
+                    to,
                     slot,
-                    cycle_back: false,
-                    label: None,
+                    member,
                 })
             }
-        }
-    }
-    out
-}
-fn trie_edges(g: &Group) -> Vec<ShapeEdge> {
-    let by: HashMap<_, _> = g
-        .cells
-        .iter()
-        .filter_map(|c| c.addr.as_deref().map(|a| (a, c)))
-        .collect();
-    let arr = g.self_names.iter().next().cloned().unwrap_or_default();
-    let mut out = Vec::new();
-    for c in &g.cells {
-        if let Some(a) = c
-            .children
-            .iter()
-            .find(|x| x.name == arr && x.kind == Kind::Array)
-        {
-            for (i, e) in a.children.iter().enumerate() {
-                if let Some(t) = e.target.as_deref().and_then(|x| by.get(x)) {
-                    out.push(ShapeEdge {
-                        from_id: c.id.clone(),
-                        to_id: t.id.clone(),
-                        member: format!("{arr}[{i}]"),
-                        member_cell_id: e.id.clone(),
-                        slot: i,
-                        cycle_back: false,
-                        label: Some(if g.array_count == 26 {
-                            char::from(b'a' + i as u8).to_string()
-                        } else {
-                            i.to_string()
-                        }),
-                    })
-                }
+        };
+        if g.kind == ShapeKind::Trie {
+            let array = c
+                .children()
+                .find(|x| x.c.kind == Kind::Array && g.self_names.contains(x.name()));
+            for (i, e) in array.iter().flat_map(|a| a.children()).enumerate() {
+                add(i, e)
+            }
+        } else {
+            let members = c.children().filter(|m| g.self_names.contains(m.name()));
+            for (slot, m) in members.enumerate() {
+                add(slot, m)
             }
         }
     }
     out
 }
-fn degree(cells: &[MCell], es: &[ShapeEdge]) -> HashMap<String, usize> {
-    let mut d: HashMap<_, _> = cells.iter().map(|c| (c.id.clone(), 0)).collect();
-    for e in es {
-        *d.entry(e.to_id.clone()).or_default() += 1
+fn edges(g: &Group, links: &[Link]) -> Vec<ShapeEdge> {
+    let array = g.self_names.iter().next().map_or("", |s| s.as_str());
+    links
+        .iter()
+        .map(|l| {
+            let trie = g.kind == ShapeKind::Trie;
+            ShapeEdge {
+                from_id: g.cells[l.from].id.to_owned(),
+                to_id: g.cells[l.to].id.to_owned(),
+                member: if trie {
+                    format!("{array}[{}]", l.slot)
+                } else {
+                    l.member.name().to_owned()
+                },
+                member_cell_id: l.member.id.to_owned(),
+                slot: l.slot,
+                cycle_back: false,
+                label: trie.then(|| {
+                    if g.array_count == 26 {
+                        char::from(b'a' + l.slot as u8).to_string()
+                    } else {
+                        l.slot.to_string()
+                    }
+                }),
+            }
+        })
+        .collect()
+}
+fn degree(n: usize, links: &[Link]) -> Vec<usize> {
+    let mut d = vec![0; n];
+    for l in links {
+        d[l.to] += 1
     }
     d
 }
@@ -389,46 +442,42 @@ fn fingers(m: &VisualMemory, ids: &HashSet<String>) -> HashSet<String> {
         .filter(|id| ids.contains(id))
         .collect()
 }
-fn label_node(c: &MCell, g: &Group) -> ShapeNode {
+fn label_node(c: MCell, g: &Group) -> ShapeNode {
     let payload: Vec<_> = c
-        .children
-        .iter()
-        .filter(|m| !g.self_names.contains(&m.name))
+        .children()
+        .filter(|m| !g.self_names.contains(m.name()))
         .collect();
     let mut leaves = Vec::new();
-    fn flatten(c: &MCell, o: &mut Vec<String>) {
-        if c.children.is_empty() {
-            o.push(c.id.clone())
+    fn flatten(c: MCell, o: &mut Vec<String>) {
+        if c.children().len() == 0 {
+            o.push(c.id.to_owned())
         } else {
-            for x in &c.children {
+            for x in c.children() {
                 flatten(x, o)
             }
         }
     }
     for p in &payload {
-        flatten(p, &mut leaves)
+        flatten(*p, &mut leaves)
     }
-    let terminal = g.kind == ShapeKind::Trie
+    let trie = g.kind == ShapeKind::Trie;
+    let terminal = trie
         && payload
             .iter()
-            .any(|p| p.ty.as_deref() == Some("bool") && p.value == "true");
-    let parts: Vec<_> = if g.kind == ShapeKind::Trie {
-        payload
-            .iter()
-            .filter(|p| p.ty.as_deref() != Some("bool"))
-            .map(|p| p.value.as_str())
-            .collect()
-    } else {
-        payload.iter().map(|p| p.value.as_str()).collect()
-    };
+            .any(|p| p.ty() == Some("bool") && p.value() == "true");
+    let parts: Vec<_> = payload
+        .iter()
+        .filter(|p| !trie || p.ty() != Some("bool"))
+        .map(|p| p.value())
+        .collect();
     ShapeNode {
-        id: c.id.clone(),
-        address: c.addr.clone().unwrap_or_default(),
+        id: c.id.to_owned(),
+        address: c.addr().map(|a| a.to_string()).unwrap_or_default(),
         label: if parts.is_empty() {
-            if g.kind == ShapeKind::Trie {
+            if trie {
                 String::new()
             } else {
-                c.value.clone()
+                c.value().to_owned()
             }
         } else {
             parts.join(", ")
@@ -437,214 +486,196 @@ fn label_node(c: &MCell, g: &Group) -> ShapeNode {
         terminal,
     }
 }
-fn build_shape(g: &Group, m: &VisualMemory, mut es: Vec<ShapeEdge>) -> ShapeModel {
-    let indeg = degree(&g.cells, &es);
-    let ids: HashSet<_> = g.cells.iter().map(|c| c.id.clone()).collect();
+fn build_shape(g: &Group, m: &VisualMemory) -> ShapeModel {
+    let n = g.cells.len();
+    let links = links(g);
+    let mut es = edges(g, &links);
+    let indeg = degree(n, &links);
+    let ids: HashSet<_> = g.cells.iter().map(|c| c.id.to_owned()).collect();
     let f = fingers(m, &ids);
-    let mut groups = Vec::<Vec<String>>::new();
-    let mut seen = HashSet::new();
+    let fingered: Vec<bool> = g.cells.iter().map(|c| f.contains(c.id)).collect();
+    // Starts: roots something outside points to, the other roots, then
+    // whatever only a cycle reaches.
+    let roots: Vec<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+    let starts = roots
+        .iter()
+        .copied()
+        .filter(|&i| fingered[i])
+        .chain(roots.iter().copied())
+        .chain(0..n);
+    let mut groups = Vec::<Vec<usize>>::new();
+    let mut seen = vec![false; n];
     if g.kind == ShapeKind::List {
-        let next: HashMap<_, _> = es
-            .iter()
-            .map(|e| (e.from_id.clone(), e.to_id.clone()))
-            .collect();
-        let heads: Vec<_> = g
-            .cells
-            .iter()
-            .filter(|c| indeg.get(&c.id) == Some(&0))
-            .map(|c| c.id.clone())
-            .collect();
-        for h in heads
-            .iter()
-            .filter(|h| f.contains(*h))
-            .chain(heads.iter())
-            .chain(g.cells.iter().map(|c| &c.id))
-        {
-            if seen.contains(h) {
+        // The last member that points on wins.
+        let mut next = vec![None; n];
+        for l in &links {
+            next[l.from] = Some(l.to);
+        }
+        for h in starts {
+            if seen[h] {
                 continue;
             }
             let mut chain = Vec::new();
-            let mut cur = Some(h.clone());
-            while let Some(id) = cur {
-                if !seen.insert(id.clone()) {
-                    if let Some(e) = es
-                        .iter_mut()
-                        .find(|e| e.from_id == *chain.last().unwrap_or(&id) && e.to_id == id)
-                    {
-                        e.cycle_back = true
+            let mut cur = Some(h);
+            while let Some(i) = cur {
+                if std::mem::replace(&mut seen[i], true) {
+                    let from = *chain.last().unwrap_or(&i);
+                    if let Some(k) = links.iter().position(|l| l.from == from && l.to == i) {
+                        es[k].cycle_back = true
                     }
                     break;
                 }
-                chain.push(id.clone());
-                cur = next.get(&id).cloned()
+                chain.push(i);
+                cur = next[i]
             }
             groups.push(chain)
         }
     } else {
-        let mut kids: HashMap<String, Vec<String>> = HashMap::new();
-        for e in &es {
-            kids.entry(e.from_id.clone())
-                .or_default()
-                .push(e.to_id.clone())
+        // Children in the order of the slot of the first edge to them, the
+        // last on the stack's top.
+        let mut slot = vec![None; n];
+        let mut kids = vec![Vec::new(); n];
+        for l in &links {
+            slot[l.to].get_or_insert(l.slot);
+            kids[l.from].push(l.to);
         }
-        for v in kids.values_mut() {
-            v.sort_by_key(|id| {
-                es.iter()
-                    .find(|e| e.to_id == *id)
-                    .map(|e| std::cmp::Reverse(e.slot))
-                    .unwrap_or(std::cmp::Reverse(0))
-            })
+        for v in &mut kids {
+            v.sort_by_key(|&i| std::cmp::Reverse(slot[i]))
         }
-        let roots: Vec<_> = g
-            .cells
-            .iter()
-            .filter(|c| indeg.get(&c.id) == Some(&0))
-            .map(|c| c.id.clone())
-            .collect();
-        let todo = roots
-            .iter()
-            .filter(|r| f.contains(*r))
-            .chain(roots.iter())
-            .cloned()
-            .chain(g.cells.iter().map(|c| &c.id).cloned());
-        for root in todo {
-            if !seen.insert(root.clone()) {
+        for root in starts {
+            if std::mem::replace(&mut seen[root], true) {
                 continue;
             }
             let mut order = Vec::new();
             let mut stack = vec![root];
-            while let Some(id) = stack.pop() {
-                if !seen.insert(id.clone()) && !order.is_empty() {
+            while let Some(i) = stack.pop() {
+                if std::mem::replace(&mut seen[i], true) && !order.is_empty() {
                     continue;
                 }
-                order.push(id.clone());
-                if let Some(ks) = kids.get(&id) {
-                    for k in ks {
-                        if !seen.contains(k) {
-                            stack.push(k.clone())
-                        }
-                    }
-                }
+                order.push(i);
+                stack.extend(kids[i].iter().copied().filter(|&k| !seen[k]));
             }
             groups.push(order)
         }
     }
-    let detached = groups
-        .iter()
-        .filter(|gr| !gr.iter().any(|id| f.contains(id)))
-        .flatten()
-        .cloned()
-        .collect();
+    let names =
+        |gr: &[usize]| -> Vec<String> { gr.iter().map(|&i| g.cells[i].id.to_owned()).collect() };
     ShapeModel {
         kind: g.kind,
-        type_name: g.name.clone(),
-        nodes: g.cells.iter().map(|c| label_node(c, g)).collect(),
+        type_name: g.name.to_owned(),
+        nodes: g.cells.iter().map(|c| label_node(*c, g)).collect(),
         edges: es,
-        groups,
-        detached,
+        detached: groups
+            .iter()
+            .filter(|gr| !gr.iter().any(|&i| fingered[i]))
+            .flat_map(|gr| names(gr))
+            .collect(),
+        groups: groups.iter().map(|gr| names(gr)).collect(),
     }
 }
 
 fn confirm(g: &Group) -> bool {
-    let es = if g.kind == ShapeKind::Trie {
-        trie_edges(g)
-    } else {
-        edges(g)
-    };
-    let indeg = degree(&g.cells, &es);
+    let n = g.cells.len();
+    let links = links(g);
+    let indeg = degree(n, &links);
+    let roots = (0..n).filter(|&i| indeg[i] == 0);
     if g.kind != ShapeKind::List {
-        if indeg.values().any(|d| *d > 1) {
+        if indeg.iter().any(|d| *d > 1) {
             return false;
         }
-        let mut todo: Vec<_> = g
-            .cells
-            .iter()
-            .filter(|c| indeg.get(&c.id) == Some(&0))
-            .map(|c| c.id.clone())
-            .collect();
-        let mut seen = HashSet::new();
-        while let Some(id) = todo.pop() {
-            if !seen.insert(id.clone()) {
-                return false;
-            }
-            todo.extend(
-                es.iter()
-                    .filter(|e| e.from_id == id)
-                    .map(|e| e.to_id.clone()),
-            )
+        let mut kids = vec![Vec::new(); n];
+        for l in &links {
+            kids[l.from].push(l.to);
         }
-        return seen.len() == g.cells.len();
+        let mut todo: Vec<_> = roots.collect();
+        let mut seen = 0;
+        while let Some(i) = todo.pop() {
+            // No cell has two edges to it, so none is reached twice.
+            seen += 1;
+            todo.extend(&kids[i]);
+        }
+        return seen == n;
     }
-    let mut next: HashMap<String, String> = HashMap::new();
-    for e in es {
-        next.insert(e.from_id, e.to_id);
+    let mut next = vec![None; n];
+    for l in &links {
+        next[l.from] = Some(l.to);
     }
-    let mut owner = HashMap::<String, usize>::new();
-    let mut chain = 0;
-    let mut starts: Vec<_> = g
-        .cells
-        .iter()
-        .filter(|c| indeg.get(&c.id) == Some(&0))
-        .map(|c| c.id.clone())
-        .collect();
-    starts.extend(g.cells.iter().map(|c| c.id.clone()));
-    for start in starts {
-        if owner.contains_key(&start) {
+    let mut owner = vec![None; n];
+    for (chain, start) in roots.chain(0..n).enumerate() {
+        if owner[start].is_some() {
             continue;
         }
-        let mut id = Some(start);
-        while let Some(x) = id {
-            if let Some(old) = owner.get(&x) {
-                if *old != chain {
+        let mut cur = Some(start);
+        while let Some(i) = cur {
+            if let Some(old) = owner[i] {
+                if old != chain {
                     return false;
                 }
                 break;
             }
-            owner.insert(x.clone(), chain);
-            id = next.get(&x).cloned()
+            owner[i] = Some(chain);
+            cur = next[i]
         }
-        chain += 1
     }
     true
 }
 
-/// One whole-trace pass: first allocations, self-member evidence, and sticky confirmations.
+/// Whole-trace facts: first allocations, self-member evidence, and sticky
+/// confirmations. Only rows decoded in full can add to them: a followed row
+/// differs in numbers alone.
 pub fn confirm_shape_types(s: &Session) -> ShapeInfo {
     let mut info = ShapeInfo::default();
-    let mut all: HashMap<String, Vec<MCell>> = HashMap::new();
-    let mut arena = crate::model::CellArena::default();
+    let mut first_seen: HashMap<u64, usize> = HashMap::new();
+    let mut all: HashMap<String, Evidence> = HashMap::new();
+    let mut stream = ModelStream::new(s);
+    // The rows worth a second look.
+    let mut nodes = Vec::new();
     for step in 0..s.rows() {
-        let m = s.model_at(step, &mut arena);
-        for i in m.heap.indices() {
-            let c = m.cells.cell(i as u32);
-            if let Some(a) = c.address.map(|x| addr(&m.cells, x)) {
-                info.first_seen.entry(a).or_insert(step);
+        if stream.advance_to(step) != Change::Whole {
+            continue;
+        }
+        let m = stream.model();
+        for c in m.cells.cells(m.heap) {
+            match c.address {
+                Some(Addr::Num(n)) => {
+                    first_seen.entry(n).or_insert(step);
+                }
+                Some(Addr::Text(t)) => {
+                    let t = m.cells.get(t).to_owned();
+                    info.first_seen.entry(t).or_insert(step);
+                }
+                None => {}
             }
         }
-        for c in direct_cells(&m) {
-            let t = c.ty.as_deref().map(base).unwrap_or("").to_owned();
-            all.entry(t).or_default().push(c)
+        let cells = direct_cells(m);
+        for c in &cells {
+            let t = c.ty().map(base).unwrap_or("");
+            if !all.contains_key(t) {
+                all.insert(t.to_owned(), Evidence::default());
+            }
+            all.get_mut(t).expect("just put there").add(t, *c);
         }
-        arena = m.into_arena();
+        if !cells.is_empty() {
+            nodes.push(step);
+        }
     }
-    for (t, c) in &all {
-        let n = self_names(c);
+    let seen = first_seen.into_iter();
+    info.first_seen
+        .extend(seen.map(|(a, step)| (Place::Num(a).to_string(), step)));
+    for (t, e) in all {
+        let n = e.names();
         if n.len() == 1 || n.len() == 2 {
-            info.self_names.insert(t.clone(), n);
+            info.self_names.insert(t, n);
         }
     }
-    if all.is_empty() {
-        return info;
-    }
-    drop(all);
-    for step in 0..s.rows() {
-        let m = s.model_at(step, &mut arena);
-        for g in groups(&m, Some(&info.self_names)) {
-            if !info.confirmed.contains_key(&g.name) && confirm(&g) {
-                info.confirmed.insert(g.name.clone(), g.kind);
+    let mut stream = ModelStream::new(s);
+    for step in nodes {
+        stream.advance_to(step);
+        for g in groups(stream.model(), Some(&info.self_names)) {
+            if !info.confirmed.contains_key(g.name) && confirm(&g) {
+                info.confirmed.insert(g.name.to_owned(), g.kind);
             }
         }
-        arena = m.into_arena();
     }
     info
 }
@@ -659,14 +690,7 @@ pub fn shapes_at(s: &Session, step: usize) -> Vec<ShapeModel> {
 pub fn shapes_in(m: &VisualMemory, info: &ShapeInfo) -> Vec<ShapeModel> {
     groups(m, Some(&info.self_names))
         .into_iter()
-        .filter(|g| info.confirmed.get(&g.name) == Some(&g.kind))
-        .map(|g| {
-            let e = if g.kind == ShapeKind::Trie {
-                trie_edges(&g)
-            } else {
-                edges(&g)
-            };
-            build_shape(&g, m, e)
-        })
+        .filter(|g| info.confirmed.get(g.name) == Some(&g.kind))
+        .map(|g| build_shape(&g, m))
         .collect()
 }

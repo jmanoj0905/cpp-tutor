@@ -9,6 +9,8 @@ use containers::{all_cells, roots, GCell};
 pub use detect::*;
 pub use model::{GraphEdge, GraphKind, GraphNode, GraphOverlays, GraphScene};
 pub use overlays::History;
+#[doc(hidden)]
+pub use overlays::HistoryFacts;
 use std::collections::HashSet;
 
 fn node(id: impl Into<String>, label: impl Into<String>) -> GraphNode {

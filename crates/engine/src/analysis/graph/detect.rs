@@ -1,5 +1,5 @@
 use super::containers::GCell;
-use crate::model::Kind;
+use crate::model::{Cell, CellRange, Kind, VisualMemory};
 use std::collections::HashSet;
 
 const GRAPH: &[&str] = &[
@@ -252,13 +252,17 @@ pub fn read_edge_list(c: &GCell) -> Option<Vec<(i64, i64, Option<i64>)>> {
         }
         out.push((u, v, w));
     }
-    let name = c.name.to_lowercase();
-    let plain = c.children.iter().any(|r| {
-        !matches!(
-            r.container_kind.as_deref(),
-            Some("pair" | "tuple" | "array")
-        )
-    });
+    edge_list_name(
+        &c.name,
+        c.children.iter().map(|r| r.container_kind.as_deref()),
+    )
+    .then_some(out)
+}
+/// Whether a list of pairs or triples is meant as edges, by its name and its
+/// rows' kinds.
+fn edge_list_name<'a>(name: &str, mut rows: impl Iterator<Item = Option<&'a str>>) -> bool {
+    let name = name.to_lowercase();
+    let plain = rows.any(|r| !matches!(r, Some("pair" | "tuple" | "array")));
     let edge = name == "e"
         || ["edge", "times", "prerequisites"]
             .iter()
@@ -266,8 +270,40 @@ pub fn read_edge_list(c: &GCell) -> Option<Vec<(i64, i64, Option<i64>)>> {
     let movement = ["dir", "delta", "move", "offset", "step"]
         .iter()
         .any(|w| name.contains(w));
-    if (plain && !edge) || (!plain && movement) {
+    !(plain && !edge || !plain && movement)
+}
+/// The runs of numbers that make `c` an edge list ([`read_edge_list`]) once
+/// all of them are integers from 0 up. `None` when it cannot be one.
+pub(super) fn edge_rows(m: &VisualMemory, c: &Cell) -> Option<Vec<CellRange>> {
+    let a = &m.cells;
+    let kind = |c: &Cell| c.container_kind.map(|k| a.get(k));
+    let kids = |c: &Cell| c.children.unwrap_or_default();
+    let rows = a.cells(kids(c));
+    if !matches!(c.kind, Kind::Container | Kind::Array) || rows.is_empty() {
         return None;
     }
-    Some(out)
+    if !matches!(
+        kind(c).unwrap_or("").to_lowercase().as_str(),
+        "" | "vector" | "array"
+    ) || !edge_list_name(a.get(c.name), rows.iter().map(kind))
+    {
+        return None;
+    }
+    let numbers = |r: CellRange| a.cells(r).iter().all(|c| c.kind == Kind::Scalar);
+    let mut out = Vec::new();
+    for row in rows {
+        let r = kids(row);
+        match a.cells(r) {
+            [_, p] if kind(row) == Some("pair") && kind(p) == Some("pair") && kids(p).len == 2 => {
+                out.push(CellRange {
+                    start: r.start,
+                    len: 1,
+                });
+                out.push(kids(p));
+            }
+            [_, _] | [_, _, _] => out.push(r),
+            _ => return None,
+        }
+    }
+    out.iter().all(|r| numbers(*r)).then_some(out)
 }

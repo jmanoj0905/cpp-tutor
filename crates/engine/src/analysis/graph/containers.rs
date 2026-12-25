@@ -20,7 +20,7 @@ pub(super) fn addr(m: &VisualMemory, a: Addr) -> String {
         Addr::Text(s) => m.cells.get(s).to_owned(),
     }
 }
-fn convert(m: &VisualMemory, c: &Cell) -> GCell {
+pub(super) fn convert(m: &VisualMemory, c: &Cell) -> GCell {
     GCell {
         id: m.cells.get(c.id).into(),
         name: m.cells.get(c.name).into(),
