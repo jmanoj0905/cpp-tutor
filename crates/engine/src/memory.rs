@@ -120,6 +120,14 @@ impl<'b> Mem<'b> {
         }
     }
 
+    pub(crate) fn from_snapshot(over: PageVec, allocs: Arc<AllocMap>) -> Self {
+        Self {
+            base: &[],
+            over,
+            allocs,
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> (PageVec, Arc<AllocMap>) {
         debug_assert!(self.base.is_empty());
         (self.over.clone(), self.allocs.clone())

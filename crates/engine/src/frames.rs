@@ -65,7 +65,8 @@
 
 use crate::dwarf::{eval_location, DwarfError, DwarfModel, FuncId, Regs, Var};
 use crate::memory::{Access, MemoryView};
-use crate::store::Trace;
+use crate::steps::FrameKey;
+use crate::store::{Trace, BLOCK};
 use gimli::{
     BaseAddresses, CfaRule, CieOrFde, EhFrame, EndianSlice, LittleEndian, RegisterRule,
     UnwindContext, UnwindSection,
@@ -73,6 +74,7 @@ use gimli::{
 use object::{Architecture, Object, ObjectSection, ObjectSymbol, SymbolKind};
 use smallvec::SmallVec;
 use std::fmt;
+use std::sync::Arc;
 use tracelog::format::FLAG_RET;
 use tracelog::Arch;
 
@@ -425,41 +427,78 @@ fn read_u64(mem: &MemoryView, addr: u64) -> Option<u64> {
 /// one forward pass. It is only consulted while the return address is still
 /// register-only (arm64, before the prologue's `stp`, or a whole leaf), when
 /// every step back to the entry is in the function.
+#[derive(Default, Clone)]
 pub struct CallSites {
-    /// `NONE` = no entry step.
-    entry: Vec<u32>,
+    entry: Vec<Arc<Vec<u32>>>,
+    len: usize,
+    previous: Option<(u64, u64, u32)>,
 }
 
 impl CallSites {
     const NONE: u32 = u32::MAX;
 
-    /// One pass over `trace`'s steps.
-    pub fn build(trace: &Trace, syms: &Symbols) -> CallSites {
-        let mut entry = Vec::with_capacity(trace.len());
-        let mut prev: Option<(u64, u64, u32)> = None; // (lo, hi, entry) of step i - 1
+    pub fn build(trace: &Trace, syms: &Symbols) -> Self {
+        let mut sites = Self::default();
         for i in 0..trace.len() {
-            let ip = trace.step(i).ip;
-            let e = match syms.fde_at(ip) {
-                Some(f) if ip == f.lo => i as u32,
-                Some(f) => match prev {
-                    Some((lo, hi, e)) if lo == f.lo && hi == f.hi => e,
-                    _ => Self::NONE,
-                },
-                None => Self::NONE,
-            };
-            prev = syms.fde_at(ip).map(|f| (f.lo, f.hi, e));
-            entry.push(e);
+            sites.push(trace.step(i).ip, syms);
         }
-        CallSites { entry }
+        sites
+    }
+
+    pub fn push(&mut self, ip: u64, syms: &Symbols) {
+        let fde = syms.fde_at(ip);
+        let entry = match fde {
+            Some(f) if ip == f.lo => self.len as u32,
+            Some(f) => match self.previous {
+                Some((lo, hi, e)) if lo == f.lo && hi == f.hi => e,
+                _ => Self::NONE,
+            },
+            None => Self::NONE,
+        };
+        self.previous = fde.map(|f| (f.lo, f.hi, entry));
+        if self.len.is_multiple_of(BLOCK) {
+            self.entry.push(Arc::new(Vec::new()));
+        }
+        Arc::make_mut(self.entry.last_mut().unwrap()).push(entry);
+        self.len += 1;
+    }
+
+    pub fn storage_bytes(&self) -> usize {
+        self.entry
+            .iter()
+            .map(|v| {
+                v.capacity() * size_of::<u32>() + size_of::<Vec<u32>>() + 2 * size_of::<usize>()
+            })
+            .sum::<usize>()
+            + self.entry.capacity() * size_of::<Arc<Vec<u32>>>()
     }
 
     /// The entry step of the invocation running at `step` (see the type docs).
     pub fn entry(&self, step: usize) -> Option<usize> {
-        match *self.entry.get(step)? {
+        match *self.entry.get(step / BLOCK)?.get(step % BLOCK)? {
             Self::NONE => None,
             e => Some(e as usize),
         }
     }
+}
+
+/// Same outermost-first identities as frames_at, without evaluating locations.
+pub fn frame_keys_at<'a>(
+    trace: &Trace<'_>,
+    model: &'a DwarfModel,
+    syms: &'a Symbols,
+    sites: &CallSites,
+    raw: usize,
+    mem: &MemoryView<'_>,
+) -> SmallVec<[FrameKey<'a>; 16]> {
+    let mut out = unwind(trace, model, syms, sites, raw, mem, MAX_FRAMES, |key, _| {
+        key
+    });
+    out.reverse();
+    for (d, key) in out.iter_mut().enumerate() {
+        key.frame_id.depth = d as u16;
+    }
+    out
 }
 
 /// The frames at raw step `step` (`< trace.len()`), outermost (`main`) first.
@@ -473,7 +512,16 @@ pub fn frames_at<'a>(
     step: usize,
     mem: &MemoryView,
 ) -> SmallVec<[Frame<'a>; 16]> {
-    let mut out = unwind(trace, model, syms, sites, step, mem, MAX_FRAMES);
+    let mut out = unwind(
+        trace,
+        model,
+        syms,
+        sites,
+        step,
+        mem,
+        MAX_FRAMES,
+        |key, regs| resolve(key, regs, model, mem),
+    );
     out.reverse();
     for (d, f) in out.iter_mut().enumerate() {
         f.depth = d as u16;
@@ -494,14 +542,54 @@ pub(crate) fn innermost_at<'a>(
     mem: &MemoryView,
     depth: u16,
 ) -> Option<Frame<'a>> {
-    let mut frame = unwind(trace, model, syms, sites, step, mem, 1).pop()?;
+    let mut frame = unwind(trace, model, syms, sites, step, mem, 1, |key, regs| {
+        resolve(key, regs, model, mem)
+    })
+    .pop()?;
     frame.depth = depth;
     frame.frame_id.depth = depth;
     Some(frame)
 }
 
+fn resolve<'a>(
+    key: FrameKey<'a>,
+    regs: Regs,
+    model: &'a DwarfModel,
+    mem: &MemoryView,
+) -> Frame<'a> {
+    let mut vars = SmallVec::new();
+    if let Some(f) = key.func {
+        let frame_base = &model.func(f).frame_base;
+        // Valgrind listed the stack variables, then the statics.
+        for statics in [false, true] {
+            for scope in model.scopes_at(f, regs.pc).rev() {
+                for v in scope.iter().filter(|v| v.is_static == statics) {
+                    vars.push(FrameVar {
+                        name: model.name(v.name),
+                        var: v,
+                        addr: eval_location(&v.loc, &regs, frame_base, mem),
+                    });
+                }
+            }
+        }
+    }
+
+    Frame {
+        func: key.func,
+        name: key.name,
+        line: key.line,
+        pc: regs.pc,
+        fp: key.frame_id.fp,
+        sp: regs.sp,
+        cfa: regs.cfa,
+        depth: 0,
+        frame_id: key.frame_id,
+        vars,
+    }
+}
+
 /// Innermost first. The caller assigns depths once the stack size is known.
-fn unwind<'a>(
+fn unwind<'a, T>(
     trace: &Trace,
     model: &'a DwarfModel,
     syms: &'a Symbols,
@@ -509,11 +597,12 @@ fn unwind<'a>(
     step: usize,
     mem: &MemoryView,
     limit: usize,
-) -> SmallVec<[Frame<'a>; 16]> {
+    mut make: impl FnMut(FrameKey<'a>, Regs) -> T,
+) -> SmallVec<[T; 16]> {
     let s = trace.step(step);
     let rn = RegNums::of(trace.arch());
     let on_stack = |fp: u64| fp >= s.sp && fp - s.sp < MAX_STACK && fp.is_multiple_of(8);
-    let mut out: SmallVec<[Frame<'a>; 16]> = SmallVec::new();
+    let mut out: SmallVec<[T; 16]> = SmallVec::new();
     let mut cur = Cursor {
         pc: s.ip,
         sp: Some(s.sp),
@@ -567,44 +656,23 @@ fn unwind<'a>(
         };
 
         let func = if pc == 0 { None } else { model.function_at(pc) };
-        let mut vars = SmallVec::new();
-        if let Some(f) = func {
-            let regs = Regs {
-                arch: trace.arch(),
-                pc,
-                sp: sp.unwrap_or(0),
-                fp: cur.fp,
-                cfa,
-            };
-            let frame_base = &model.func(f).frame_base;
-            // Valgrind listed the stack variables, then the statics.
-            for statics in [false, true] {
-                for scope in model.scopes_at(f, pc).rev() {
-                    for v in scope.iter().filter(|v| v.is_static == statics) {
-                        vars.push(FrameVar {
-                            name: model.name(v.name),
-                            var: v,
-                            addr: eval_location(&v.loc, &regs, frame_base, mem),
-                        });
-                    }
-                }
-            }
-        }
-        out.push(Frame {
+        let key = FrameKey {
             func,
             name,
             line: cur.line.or_else(|| syms.line_at(pc)).unwrap_or(0),
-            pc,
-            fp: body_fp,
-            sp: sp.unwrap_or(0),
-            cfa,
-            depth: 0,
             frame_id: FrameId {
                 fp: body_fp,
                 depth: 0,
             },
-            vars,
-        });
+        };
+        let regs = Regs {
+            arch: trace.arch(),
+            pc,
+            sp: sp.unwrap_or(0),
+            fp: cur.fp,
+            cfa,
+        };
+        out.push(make(key, regs));
         if out.len() == limit || name == "main" {
             break;
         }

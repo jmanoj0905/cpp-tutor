@@ -42,7 +42,7 @@ pub use limits::{
 
 use crate::decode::{Inputs, StepDecoder};
 use crate::dwarf::{DwarfModel, FuncId};
-use crate::frames::{frames_at, CallSites, Frame, FrameId, Symbols};
+use crate::frames::{frame_keys_at, CallSites, Frame, FrameId, Symbols};
 use crate::model::{hash_memory, CellArena};
 use crate::store::{self, Trace};
 use filter::Work;
@@ -252,6 +252,22 @@ pub fn log_cut(trace: &Trace) -> bool {
 pub fn build_steps_with<'a>(
     trace: &Trace,
     mut frames: impl FnMut(usize) -> SmallVec<[Frame<'a>; 16]>,
+    fingerprint: impl FnMut(&StepRow) -> u64,
+    source: &str,
+    end_error: Option<&str>,
+) -> StepSequence<'a> {
+    build_from_keys(
+        trace,
+        |i| frames(i).iter().map(FrameKey::from).collect(),
+        fingerprint,
+        source,
+        end_error,
+    )
+}
+
+fn build_from_keys<'a>(
+    trace: &Trace,
+    mut frames: impl FnMut(usize) -> SmallVec<[FrameKey<'a>; 16]>,
     mut fingerprint: impl FnMut(&StepRow) -> u64,
     source: &str,
     end_error: Option<&str>,
@@ -284,11 +300,11 @@ pub fn build_steps_with<'a>(
             } else {
                 Event::StepLine
             },
-            frames: fs.iter().map(FrameKey::from).collect(),
             frame_source: fs.iter().map(|_| r as u32).collect(),
+            frames: fs,
             ret_value: None,
             error,
-            stdout_len: trace.stdout_at(r).len() as u32,
+            stdout_len: trace.stdout_len_at(r) as u32,
         });
         if exc {
             success = false;
@@ -348,9 +364,10 @@ pub fn build_model_steps<'a>(
         fingerprint(row, h)
     };
     let (trace, model, syms, sites) = (inp.trace, inp.model, inp.syms, inp.sites);
-    build_steps_with(
+    let mut replay = trace.forward();
+    build_from_keys(
         trace,
-        |i| frames_at(trace, model, syms, sites, i, &trace.seek(i)),
+        |i| frame_keys_at(trace, model, syms, sites, i, replay.advance(trace).unwrap()),
         fp,
         source,
         end_error,
@@ -359,7 +376,7 @@ pub fn build_model_steps<'a>(
 }
 
 /// [`build_steps`] over a recorded trace: one [`CallSites`] table, then
-/// [`frames_at`] once per raw step, in order.
+/// [`frame_keys_at`] once per raw step, in order.
 pub fn build_steps_for_trace<'a>(
     trace: &Trace,
     model: &'a DwarfModel,
@@ -368,10 +385,21 @@ pub fn build_steps_for_trace<'a>(
     fingerprint: impl FnMut(&StepRow) -> u64,
 ) -> StepSequence<'a> {
     let sites = CallSites::build(trace, syms);
-    build_steps(
+    let mut replay = trace.forward();
+    build_from_keys(
         trace,
-        |i| frames_at(trace, model, syms, &sites, i, &trace.seek(i)),
+        |i| {
+            frame_keys_at(
+                trace,
+                model,
+                syms,
+                &sites,
+                i,
+                replay.advance(trace).unwrap(),
+            )
+        },
         fingerprint,
         source,
+        None,
     )
 }

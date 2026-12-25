@@ -5,5 +5,7 @@ pub mod reader;
 pub mod writer;
 
 pub use format::{Arch, DirtyLine, Header, StepRec, LINE_SIZE};
-pub use reader::{LineIter, LogError, LogReader, Record, RecordIter};
+pub use reader::{
+    LineIter, LogError, LogReader, ParseError, Parsed, PrefixCursor, Record, RecordIter,
+};
 pub use writer::LogWriter;
