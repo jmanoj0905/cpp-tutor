@@ -37,6 +37,13 @@ warm container, after a discarded warm-up run. `--cold` starts a fresh
 container for every sample. `record.sh` writes the guest stages to the run
 dir's `timings` file.
 
+`bench --scale [--limits legacy|raised] [file...]` runs the long programs in
+`tests/scale` at the raised limits and prints the log size per step, how fast
+the engine keeps up with a growing log, opening, jumping between far apart
+steps, each whole-trace analysis, and memory. `app/tests/long_runs.rs` times
+the window on the same programs: the first step while recording, and frames
+in every view.
+
 The release CLI's `bench` command also measures calls, shapes and graph
 history, DP detection, reads and cones, per-step views, and total background
 work. Analysis timings are medians across five fresh sessions per recording.
@@ -47,6 +54,11 @@ above 100,000 nodes the exporter stores an empty `nodes` array and an
 `implicitNodeCount`. Each omitted node has the decimal index as both id
 and label. This preserves the transient 82,130,317-node scene at index 153
 of `graph__shortestPathDAG` without allocating every node.
+
+`gate`, `--shot` and `--dump-scene` always use the site's limits, 2,000 shown
+steps out of 30,000 recorded. `record`, `show` and the app use the raised
+ones, 200,000 out of 3,000,000; `--limits legacy|raised`, or `--max-steps n`
+and `--display-cap n`, choose others.
 
 The default steps and memory gate retains its pinned Phase 2 corpus.
 The analysis gate also includes `dp_realloc` and `fib18`. To inspect those
@@ -72,8 +84,8 @@ exit. Repeated runs can reuse the recording. Completed runs under
 indexes the recording and `layout` computes geometry without a window.
 
 Open a file or paste code and select C or C++. Standard input is empty.
-Cmd+Enter starts or restarts a recording. Esc closes the top popup, cancels
-recording or returns from playback to the editor. The code stays read-only
+Cmd+Enter starts or restarts a recording. Esc closes the top popup, stops a
+recording and keeps its steps, or returns from playback to the editor. The code stays read-only
 during playback. Select **Save** to export the editor contents.
 
 | Control | Action |
@@ -91,6 +103,12 @@ palette): after a pause in typing (`recordAheadDelayMs`, default 400) the app
 records the editor's contents in the background, so Visualize usually opens
 a cached run or adopts one still recording. Nothing changes on screen until
 Visualize. A background run stops after 15 s unless Visualize adopts it.
+
+**Steps while recording**: a run that takes longer than a moment shows its
+steps as they arrive. The controls work at once; analyses (shapes, graphs, DP
+tables, the call tree) appear when the recording ends. A run stops at 200,000
+steps, or at 2,500 calls open at once. `maxSteps` and `displayCap` in the
+settings file lower the limits.
 
 Settings and recent commands live in
 `~/Library/Application Support/cpp-tutor/settings.json`. The app records

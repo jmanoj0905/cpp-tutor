@@ -34,7 +34,11 @@ The desktop app now looks and behaves like the web site: the same colours, the s
 - Cmd+Enter inside the editor runs the program, as the site's help promises. On the site the editor swallows that key and adds a blank line instead; that bug was not copied.
 - Step counts differ from the site's, because the new recorder skips repeated stops on the same line, merges a crash's two stops and stops on a function's closing brace. Usually it is one step fewer. For recursion it can be much more: the Fibonacci example takes 45 steps on the desktop and 70 on the site. In the capped Fibonacci run, the desktop gets through 448 calls in the same 2,000 steps, where the site gets through 274. Step numbers, the step counter and the marks under the slider follow the desktop's own steps.
 
-Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap. Streaming and raised trace limits are future work.
+- The desktop shows up to 200,000 steps of a run and records up to 3,000,000 instructions; the site stops at 2,000 and 30,000. All comparisons run the desktop at the site's limits (`--limits legacy`).
+- Steps show while the program is still running. The site waits for the end. Stop, or Esc, keeps what has been recorded so far.
+- A trace ends when more than 2,500 calls are open at once, and says that a recursive call may never reach its base case.
+
+Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap.
 
 ## Reproduce the checks
 

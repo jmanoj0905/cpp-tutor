@@ -31,7 +31,9 @@ cargo test --release --locked --workspace
 cargo run --release --locked -p cpp-tutor-cli -- show tests/fixtures/recursion/fib.cpp --step 2
 ```
 
-The [Rust workspace](crates/README.md) contains the recorder client, binary trace format, replay engine, analysis and layout code, CLI and egui desktop. The [recorder](recorder/Dockerfile) uses GCC and patched Valgrind to produce the binary log. The desktop still has a 2,000-step display limit and finishes recording before playback.
+The [Rust workspace](crates/README.md) contains the recorder client, binary trace format, replay engine, analysis and layout code, CLI and egui desktop. The [recorder](recorder/Dockerfile) uses GCC and patched Valgrind to produce the binary log. Steps show while the program is still being recorded, up to 200,000 of them.
+
+After pulling a change under `recorder/`, rebuild the recorder image: `docker build -t cpp-tutor-recorder:dev recorder/`. An app and an image from different versions do not work together.
 
 ## Original web app
 
