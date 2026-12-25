@@ -62,10 +62,15 @@ impl LimitArgs {
 
     /// The limits asked for, or the defaults.
     pub fn finish(self) -> Result<Limits, String> {
+        self.finish_or(Limits::default())
+    }
+
+    /// The limits asked for, on top of `base`.
+    pub fn finish_or(self, base: Limits) -> Result<Limits, String> {
         if self.preset.is_some() && (self.max_steps.is_some() || self.display_cap.is_some()) {
             return Err("--limits cannot be combined with --max-steps or --display-cap".into());
         }
-        let base = self.preset.unwrap_or_default();
+        let base = self.preset.unwrap_or(base);
         Limits {
             max_steps: self.max_steps.unwrap_or(base.max_steps),
             display_cap: self.display_cap.unwrap_or(base.display_cap),

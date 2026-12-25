@@ -15,7 +15,7 @@
 //!                                           compare web and desktop UI scenes
 
 use cpp_tutor_cli::record::{record_with, Lang, LimitArgs};
-use cpp_tutor_cli::{bench, gate, show, uidiff};
+use cpp_tutor_cli::{bench, gate, scale, show, uidiff};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -24,6 +24,7 @@ const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>] [limits]\n    
                      cpp-tutor show <file> [--step n] [--stdin <s>] [limits]\n       \
                      cpp-tutor bench [--runs n] [file...]\n       \
                      cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]\n       \
+                     cpp-tutor bench --scale [limits] [file...]\n       \
                      cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>] [--report <out.html>]\n\
                      limits: --limits legacy|raised, or --max-steps <n> and/or --display-cap <n>";
 
@@ -256,10 +257,30 @@ fn cmd_show(args: &[String]) -> ExitCode {
 
 fn cmd_bench(args: &[String]) -> ExitCode {
     let (mut files, mut runs) = (Vec::new(), None::<usize>);
-    let (mut stages, mut cold) = (false, false);
+    let (mut stages, mut cold, mut scale) = (false, false, false);
+    let mut limits = LimitArgs::default();
     let mut i = 0;
     while i < args.len() {
+        match limits.take(&args[i], args.get(i + 1)) {
+            Ok(false) => {}
+            Ok(true) if scale => {
+                i += 2;
+                continue;
+            }
+            Ok(true) => {
+                eprintln!("limits need --scale first\n{USAGE}");
+                return ExitCode::from(64);
+            }
+            Err(e) => {
+                eprintln!("{e}\n{USAGE}");
+                return ExitCode::from(64);
+            }
+        }
         match args[i].as_str() {
+            "--scale" => {
+                scale = true;
+                i += 1;
+            }
             "--stages" => {
                 stages = true;
                 i += 1;
@@ -287,7 +308,11 @@ fn cmd_bench(args: &[String]) -> ExitCode {
         }
     }
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let result = if stages {
+    let result = if scale {
+        limits
+            .finish_or(runner::Limits::raised())
+            .and_then(|l| scale::run(&repo, &files, l))
+    } else if stages {
         bench::stages(&repo, &files, runs.unwrap_or(5), cold)
     } else {
         bench::run(&repo, &files, runs.unwrap_or(3))
