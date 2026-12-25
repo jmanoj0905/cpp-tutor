@@ -28,6 +28,16 @@ fn same(a: &StepRow, b: &StepRow) {
 }
 
 fn check(points: &[(i32, usize, u64)], end: u8, cap: u32, legacy: bool) {
+    check_with(points, end, cap, legacy, |_| 0);
+}
+
+fn check_with(
+    points: &[(i32, usize, u64)],
+    end: u8,
+    cap: u32,
+    legacy: bool,
+    returned: impl Fn(usize) -> u8,
+) {
     let mut w = LogWriter::new(Vec::new(), Arch::Arm64, 0, "x").unwrap();
     let mut keys = Vec::new();
     for (i, &(line, n, base)) in points.iter().enumerate() {
@@ -37,7 +47,7 @@ fn check(points: &[(i32, usize, u64)], end: u8, cap: u32, legacy: bool) {
             sp: 1,
             line,
             ret_reg: i as u64,
-            flags: 0,
+            flags: returned(i),
             lines: vec![],
         })
         .unwrap();
@@ -133,6 +143,13 @@ fn every_stable_prefix_and_terminal_result_matches_the_vector_passes() {
             ));
         }
         check(&points, case % 5, 2000, true);
+        check_with(&points, case % 5, 2000, true, |i| {
+            if i % 3 == 0 {
+                tracelog::format::FLAG_RET
+            } else {
+                0
+            }
+        });
     }
     let mut one_liner = vec![(2, 1, 1)];
     one_liner.extend(std::iter::repeat_n((1, 2, 1), 1000));
@@ -148,6 +165,64 @@ fn every_stable_prefix_and_terminal_result_matches_the_vector_passes() {
         2000,
         true,
     );
+}
+
+#[test]
+fn a_one_line_callback_keeps_a_step_for_each_call() {
+    // Two points a call, the second its return, and no caller between.
+    let mut w = LogWriter::new(Vec::new(), Arch::Arm64, 0, "x").unwrap();
+    let points: Vec<(i32, usize, u8)> = [(1, 1, 0), (2, 1, 0)]
+        .into_iter()
+        .chain((0..6).map(|i| {
+            (
+                3,
+                2,
+                if i % 2 == 1 {
+                    tracelog::format::FLAG_RET
+                } else {
+                    0
+                },
+            )
+        }))
+        .chain([(4, 1, 0)])
+        .collect();
+    let mut keys = Vec::new();
+    for &(line, n, flags) in &points {
+        w.step(&StepRec {
+            ip: 1,
+            fp: 1,
+            sp: 1,
+            line,
+            ret_reg: 0,
+            flags,
+            lines: vec![],
+        })
+        .unwrap();
+        keys.push(
+            (0..n)
+                .map(|d| FrameKey {
+                    func: None,
+                    name: ["main", "cmp"][d],
+                    line,
+                    frame_id: FrameId {
+                        depth: d as u16,
+                        fp: 1 + d as u64,
+                    },
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    w.end(0).unwrap();
+    let log = w.into_inner();
+    let t = Trace::index(&log).unwrap();
+    let mut b = StepBuilder::new("", Limits::legacy());
+    for (i, k) in keys.iter().enumerate() {
+        b.push(RawPoint::new(&t, i, (k, 0)));
+    }
+    let (rows, _) = b.finish_with(EndFacts::new(&t, None, false), |_| 0, |_, _| false);
+    let raws: Vec<_> = rows.iter().map(|r| r.raw).collect();
+    // The last call also shows its return to the recorded caller.
+    assert_eq!(raws, [0, 1, 2, 4, 6, 7, 8]);
 }
 
 #[test]

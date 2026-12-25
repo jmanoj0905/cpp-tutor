@@ -487,6 +487,33 @@ impl CallSites {
     }
 }
 
+/// Where the stack was when the function running at `step` was called: the
+/// same at every step of one invocation, lower for a call it makes.
+fn innermost_cfa(trace: &Trace, syms: &Symbols, step: usize) -> Option<u64> {
+    let s = trace.step(step);
+    let rn = RegNums::of(trace.arch());
+    let row = syms.row_at(syms.fde_at(s.ip)?, s.ip)?;
+    let base = match row.reg {
+        x if x == rn.sp => s.sp,
+        x if x == rn.fp => s.fp,
+        _ => return None,
+    };
+    Some(base.wrapping_add_signed(row.off))
+}
+
+/// Whether the invocation running at `step` began after step `since`: an
+/// earlier one, of the same function at the same place on the stack, returned
+/// in between. A call the function made to itself is lower on the stack.
+pub(crate) fn called_again(trace: &Trace, syms: &Symbols, since: usize, step: usize) -> bool {
+    let function = |i: usize| syms.fde_at(trace.step(i).ip).map(|f| f.lo);
+    (since..step).rev().any(|i| {
+        trace.step(i).flags & FLAG_RET != 0
+            && function(i).is_some_and(|f| function(step) == Some(f))
+            && innermost_cfa(trace, syms, i)
+                .is_some_and(|cfa| innermost_cfa(trace, syms, step) == Some(cfa))
+    })
+}
+
 /// What a walk up the stack reports, innermost frame first.
 trait Walk<'a> {
     fn frame(&mut self, key: FrameKey<'a>, regs: Regs);

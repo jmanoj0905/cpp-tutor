@@ -334,6 +334,7 @@ fn build_from_keys<'a>(
         .into_iter()
         .map(|row| Work {
             ret_reg: trace.step(row.raw as usize).ret_reg,
+            returned: trace.step(row.raw as usize).flags & tracelog::format::FLAG_RET != 0,
             row,
             to_delete: false,
         })

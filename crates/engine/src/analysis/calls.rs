@@ -103,7 +103,12 @@ pub fn build_call_tree(s: &Session) -> CallTree {
             Some(prev) if settled => frames.shared(&s.row(prev).frames),
             _ => 0,
         };
-        while common < frames.len() && common < live.len() {
+        // Library code can call a function again and again with no step of
+        // its own between: the same function, often at the same address.
+        let new_call = s.top_was_called_again(step);
+        let known = frames.len() - usize::from(new_call && !frames.is_empty());
+        common = common.min(known);
+        while common < known && common < live.len() {
             let draft = &drafts[live[common]];
             let frame = &frames[common];
             if draft.func_name != base_name(&frame.name) {
@@ -127,6 +132,7 @@ pub fn build_call_tree(s: &Session) -> CallTree {
         // A one-step post-return name glitch retains the caller's address.
         let mut glitch_absorbed = false;
         if row.event != Event::Call
+            && !new_call
             && prev_event == Some(Event::Return)
             && frames.len() + 1 == live.len()
             && common + 1 == frames.len()

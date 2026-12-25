@@ -12,6 +12,9 @@ pub(crate) struct Work<'a> {
     pub row: StepRow<'a>,
     /// The raw step's return register (`ret_reg`).
     pub ret_reg: u64,
+    /// The raw step returned. A point after it with the same frames is
+    /// another call, made by code that isn't recorded.
+    pub returned: bool,
     pub to_delete: bool,
 }
 
@@ -83,7 +86,10 @@ pub(crate) fn classify(w: &mut [Work]) {
                 w[cur].row.event = Event::Call;
             }
             for f in cur + 1..w.len() {
-                if ids_eq(&w[cur].row, &w[f].row) && w[cur].row.line == w[f].row.line {
+                if ids_eq(&w[cur].row, &w[f].row)
+                    && w[cur].row.line == w[f].row.line
+                    && !w[f - 1].returned
+                {
                     w[f].to_delete = true;
                 } else {
                     break;
@@ -154,7 +160,7 @@ pub(crate) fn spin_at_cap(
 
 /// Pass 6 (vg_to_opt_trace.py:594-620, `ONLY_ONE_REC_PER_LINE`): drop a
 /// `step_line` that repeats the previous point's line and frame ids when
-/// that one was a `step_line` too. "Previous" is the previous point in the
+/// that one was a `step_line` too and the call is still the same. "Previous" is the previous point in the
 /// list, kept or not.
 pub(crate) fn first_per_line(w: Vec<Work>) -> Vec<Work> {
     let mut skip = vec![false; w.len()];
@@ -164,6 +170,7 @@ pub(crate) fn first_per_line(w: Vec<Work>) -> Vec<Work> {
             && c.event == Event::StepLine
             && p.event == Event::StepLine
             && c.line == p.line
+            && !w[i - 1].returned
             && ids_eq(p, c);
     }
     w.into_iter()

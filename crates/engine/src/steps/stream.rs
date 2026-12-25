@@ -13,11 +13,13 @@ use crate::session::{FrameSources, FrameStack, SessionFrameKey, SessionRow};
 use crate::Trace;
 use runner::Limits;
 use std::{collections::VecDeque, sync::Arc};
+use tracelog::format::FLAG_RET;
 
 pub(crate) struct RawPoint<'a> {
     raw: u32,
     line: i32,
     reg: u64,
+    returned: bool,
     stdout_len: u32,
     error: Option<String>,
     frames: &'a [FrameKey<'a>],
@@ -32,6 +34,7 @@ impl<'a> RawPoint<'a> {
             raw: i as u32,
             line: step.line,
             reg: step.ret_reg,
+            returned: step.flags & FLAG_RET != 0,
             stdout_len: t.stdout_len_at(i) as u32,
             error: first_error(t.events(i + 1)),
             frames,
@@ -59,6 +62,9 @@ impl<'a> EndFacts<'a> {
 struct Pending {
     row: SessionRow,
     reg: u64,
+    /// A point after this one with the same frames is another call, made by
+    /// code that isn't recorded.
+    returned: bool,
     deleted: bool,
     same_line: bool,
     scalar: bool,
@@ -195,7 +201,7 @@ impl StepBuilder {
             let a = &last.row.frames;
             let b = &row.frames;
             let prefix = (same..a.len().min(b.len())).all(|i| a[i].frame_id == b[i].frame_id);
-            same_line = prefix && a.len() == b.len() && last.row.line == row.line;
+            same_line = prefix && a.len() == b.len() && last.row.line == row.line && !last.returned;
             if a.len() == b.len() && a.top.frame_id == b.top.frame_id {
                 scalar |= last.scalar;
             }
@@ -212,6 +218,7 @@ impl StepBuilder {
         self.pending = Some(Pending {
             row,
             reg: p.reg,
+            returned: p.returned,
             deleted,
             same_line,
             scalar,

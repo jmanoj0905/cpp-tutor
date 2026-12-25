@@ -185,8 +185,12 @@ fn library_frames_in_a_row_are_one_call() {
     let library = &main.children[0];
     assert!(library.is_library());
     assert_eq!(final_label(library), "library code");
-    assert!(library.children.len() > 1);
     assert!(library.children.iter().all(|c| c.func_name == "cmp"));
+    // The library calls `cmp` again and again with nothing recorded between.
+    let entered: Vec<_> = library.children.iter().map(|c| c.enter_step).collect();
+    assert_eq!(entered, [3, 9, 15, 21, 27, 33, 39, 45]);
+    let left: Vec<_> = library.children.iter().map(|c| c.exit_step).collect();
+    assert_eq!(left, [8, 14, 20, 26, 32, 38, 44, 50].map(Some));
     assert_eq!(tree.nodes.len(), 2 + library.children.len());
     assert!(tree.nodes.iter().enumerate().all(|(i, n)| n.id == i));
     assert!(!tree.has_recursion);
@@ -194,6 +198,51 @@ fn library_frames_in_a_row_are_one_call() {
     for n in &library.children {
         assert!(inspect_variable(&s, n, "x", settled_entry_step(&s, n)).is_some());
     }
+}
+
+/// The program counts its own calls; the tree must agree with its output.
+#[test]
+#[ignore = "needs Docker"]
+fn every_call_from_library_code_is_its_own_call() {
+    let programs = [
+        // One line: a call can be a single step.
+        "int cmp(const void *a, const void *b) { n++; return *(const int *)a - *(const int *)b; }\n",
+        // The last thing a call does is call something else.
+        "int sign(int d) { return d; }\nint cmp(const void *a, const void *b) {\n    n++;\n    return sign(*(const int *)a - *(const int *)b);\n}\n",
+        "int sign(int d) { return d; }\nint cmp(const void *a, const void *b) { n++; return sign(*(const int *)a - *(const int *)b); }\n",
+        // Recursion inside a callback is not another callback.
+        "int down(int d) { return d <= 0 ? 0 : down(d - 1); }\nint cmp(const void *a, const void *b) {\n    n++;\n    int d = *(const int *)a - *(const int *)b;\n    down(1);\n    down(2);\n    return d;\n}\n",
+    ];
+    for cmp in programs {
+        let source = format!(
+            "#include <cstdio>\n#include <cstdlib>\nint n = 0;\n{cmp}int main() {{\n    int a[6] = {{5, 2, 6, 1, 4, 3}};\n    qsort(a, 6, sizeof(int), cmp);\n    printf(\"%d\", n);\n    return 0;\n}}\n"
+        );
+        let s = recorded(&source, runner::Lang::Cpp);
+        let count = |name: &str| {
+            let nodes = &s.call_tree().nodes;
+            nodes.iter().filter(|n| n.func_name == name).count()
+        };
+        let ran: usize = s.stdout_at(s.rows() - 1).parse().unwrap();
+        assert!(ran > 5);
+        assert_eq!(count("cmp"), ran, "{cmp}");
+        if cmp.contains("sign") {
+            assert_eq!(count("sign"), ran, "{cmp}");
+        }
+        if cmp.contains("down") {
+            assert_eq!(count("down"), 5 * ran, "{cmp}");
+        }
+    }
+
+    let s = recorded(
+        "#include <algorithm>\n#include <cstdio>\nint n = 0;\nint main() {\n    int a[6] = {5, 2, 6, 1, 4, 3};\n    std::sort(a, a + 6, [](int x, int y) { n++; return x < y; });\n    printf(\"%d\", n);\n    return 0;\n}\n",
+        runner::Lang::Cpp,
+    );
+    let ran: usize = s.stdout_at(s.rows() - 1).parse().unwrap();
+    let nodes = &s.call_tree().nodes;
+    let lambdas = nodes
+        .iter()
+        .filter(|n| n.func_name.starts_with("main::{lambda"));
+    assert_eq!(lambdas.count(), ran);
 }
 
 #[test]

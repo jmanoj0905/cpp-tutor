@@ -36,7 +36,7 @@ fn compare_user_calls_and_output_to_web() {
         assert_eq!(desktop, web, "{key}: output history");
         let calls = read("goldens/analyses");
         let old = calls["callTree"]["nodes"].as_array().unwrap();
-        let new = &s.call_tree().nodes;
+        let mut new = s.call_tree().nodes.clone();
         // The original stack walk sometimes created a second main frame
         // (S1 and V2d). Verify those frames before comparing user invocations.
         let mut old = old.iter().collect::<Vec<_>>();
@@ -55,6 +55,12 @@ fn compare_user_calls_and_output_to_web() {
         if key == "extras__qsort_cb" {
             let mut first = true;
             old.retain(|n| !library(n) || std::mem::take(&mut first));
+            // `cmp` ran eight times. The web joined calls the library made
+            // at one stack address, and showed the last one's arguments.
+            let cmp: Vec<_> = new[2..].iter().map(|n| n.enter_step).collect();
+            assert_eq!(cmp, [3, 9, 15, 21, 27, 33, 39, 45]);
+            assert_eq!((old.len(), new.len()), (6, 10));
+            new = [0, 1, 2, 3, 5, 9].map(|i| new[i].clone()).to_vec();
         }
         if key == "extras__fib18" {
             check_fib_prefix(&s, steps);
@@ -62,7 +68,7 @@ fn compare_user_calls_and_output_to_web() {
         } else {
             assert_eq!(old.len(), new.len(), "{key}");
         }
-        for (a, b) in old.iter().zip(new) {
+        for (a, b) in old.iter().zip(&new) {
             assert_eq!(a["depth"], b.depth, "{key}");
             if key == "extras__qsort_cb" && library(a) {
                 // No debug names for the library frames in the new recorder.

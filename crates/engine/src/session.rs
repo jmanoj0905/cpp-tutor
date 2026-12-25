@@ -420,6 +420,20 @@ impl Session {
             .collect()
     }
 
+    /// Whether the call on top of the stack at `step` began after the
+    /// previous step although the same function was on top there too.
+    pub(crate) fn top_was_called_again(&self, step: usize) -> bool {
+        let Some(previous) = step.checked_sub(1) else {
+            return false;
+        };
+        crate::frames::called_again(
+            &self.trace,
+            &self.program.syms,
+            self.row(previous).frame_source.top as usize,
+            self.row(step).frame_source.top as usize,
+        )
+    }
+
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
     }
