@@ -455,6 +455,7 @@ impl AppState {
     }
     pub fn dispatch(&mut self, event: RunEvent) {
         let image = self.image.clone().unwrap_or_default();
+        let shown = self.run.session().cloned();
         let (s, spec, effects) = reduce_with_spec(&self.spec, &self.run, event, &image);
         self.run = s;
         self.spec = spec;
@@ -549,6 +550,16 @@ impl AppState {
                         self.retry()
                     }
                 }
+            }
+        }
+        // Freeing a long run takes longer than a frame may.
+        if let Some(old) = shown.filter(|s| s.rows() > 10_000) {
+            if !self
+                .run
+                .session()
+                .is_some_and(|s| std::sync::Arc::ptr_eq(s, &old))
+            {
+                std::thread::spawn(move || drop(old));
             }
         }
         // What the adopted run has recorded is on screen at once.
