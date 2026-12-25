@@ -92,15 +92,17 @@ pub fn show(
             arg: true,
         })
         .collect();
-    rows.push(Row {
-        key: "returns".into(),
-        value: if node.exit_step.is_none() {
-            "not returned yet".into()
-        } else {
-            node.return_value.clone().unwrap_or_else(|| "?".into())
-        },
-        arg: false,
-    });
+    if !node.is_library() {
+        rows.push(Row {
+            key: "returns".into(),
+            value: if node.exit_step.is_none() {
+                "not returned yet".into()
+            } else {
+                node.return_value.clone().unwrap_or_else(|| "?".into())
+            },
+            arg: false,
+        });
+    }
     rows.push(Row {
         key: "frame".into(),
         value: node.address.clone(),

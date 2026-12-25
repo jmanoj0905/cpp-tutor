@@ -352,6 +352,20 @@ impl Session {
             .collect()
     }
 
+    /// Whether the frame's first parameter is the `this` of C++.
+    pub(crate) fn has_implicit_object(&self, step: usize, depth: usize) -> bool {
+        let row = &self.rows[step];
+        let Some(func) = row.frames.get(depth).and_then(|f| f.func) else {
+            return false;
+        };
+        let raw = row.frame_source.get(depth).copied().unwrap_or(row.raw) as usize;
+        let mut vars = self
+            .program
+            .model
+            .vars_in_scope(func, self.trace.step(raw).ip);
+        vars.find(|v| v.is_param).is_some_and(|v| v.is_artificial)
+    }
+
     /// Fast path for fully defined int parameters. Other types, missing
     /// locations and partially initialized slots use the full visual decoder.
     pub(crate) fn integer_parameters(

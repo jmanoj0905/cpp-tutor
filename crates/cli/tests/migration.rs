@@ -45,6 +45,17 @@ fn compare_user_calls_and_output_to_web() {
             assert!(old[1]["returnValue"].is_null());
             old.remove(1);
         }
+        // The desktop shows the library's calls to itself as one.
+        let library = |n: &Value| {
+            matches!(
+                n["funcName"].as_str(),
+                Some("qsort_r" | "msort_with_tmp.part.0")
+            )
+        };
+        if key == "extras__qsort_cb" {
+            let mut first = true;
+            old.retain(|n| !library(n) || std::mem::take(&mut first));
+        }
         if key == "extras__fib18" {
             check_fib_prefix(&s, steps);
             assert_eq!((old.len(), new.len()), (275, 449));
@@ -53,14 +64,9 @@ fn compare_user_calls_and_output_to_web() {
         }
         for (a, b) in old.iter().zip(new) {
             assert_eq!(a["depth"], b.depth, "{key}");
-            if key == "extras__qsort_cb"
-                && matches!(
-                    a["funcName"].as_str(),
-                    Some("qsort_r" | "msort_with_tmp.part.0")
-                )
-            {
+            if key == "extras__qsort_cb" && library(a) {
                 // No debug names for the library frames in the new recorder.
-                assert_eq!(b.label, "???()");
+                assert_eq!(b.label, "library code");
                 assert!(b.return_value.is_none() && a["returnValue"].is_null());
                 continue;
             }
@@ -78,7 +84,18 @@ fn compare_user_calls_and_output_to_web() {
                 assert_eq!(a["label"], "fib()");
                 assert_eq!(b.label, "fib(1)");
             } else {
-                assert_eq!(a["label"], b.label, "{key}");
+                // The desktop's label leaves out the implicit object.
+                let mut label = a["label"].as_str().unwrap().to_owned();
+                if let Some(this) = b.args.first().filter(|x| x.name == "this") {
+                    let shown = if b.args.len() > 1 {
+                        format!("({}, ", this.value)
+                    } else {
+                        format!("({}", this.value)
+                    };
+                    assert_eq!(label.matches(&shown).count(), 1, "{key}: {label}");
+                    label = label.replacen(&shown, "(", 1);
+                }
+                assert_eq!(label, b.label, "{key}");
                 let args = a["args"].as_array().unwrap();
                 assert_eq!(args.len(), b.args.len(), "{key}");
                 for (arg, actual) in args.iter().zip(&b.args) {

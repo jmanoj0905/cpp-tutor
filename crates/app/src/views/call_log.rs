@@ -37,7 +37,7 @@ pub(super) fn show(
     let tree = s.call_tree();
     let mut rows = Vec::new();
     for root in &tree.roots {
-        collect(root, step, &state.collapsed, &mut rows);
+        collect(root, 0, step, &state.collapsed, &mut rows);
     }
     let current = rows
         .iter()
@@ -160,14 +160,15 @@ pub(super) fn show(
 
 fn collect<'a>(
     n: &'a CallTreeNode,
+    depth: usize,
     step: usize,
     collapsed: &std::collections::HashMap<usize, bool>,
     out: &mut Vec<(&'a CallTreeNode, usize)>,
 ) {
-    out.push((n, n.depth));
+    out.push((n, depth));
     if !is_collapsed(n, step, collapsed) {
         for child in &n.children {
-            collect(child, step, collapsed, out);
+            collect(child, depth + 1, step, collapsed, out);
         }
     }
 }

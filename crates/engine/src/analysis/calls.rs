@@ -1,6 +1,7 @@
 //! Whole-trace call tree and call-time frame inspection.
 
 use crate::{
+    frames::UNKNOWN,
     model::{Cell, CellArena, CellRange, VisualMemory},
     session::Session,
     steps::Event,
@@ -23,6 +24,8 @@ pub struct CallTreeNode {
     pub enter_step: usize,
     pub exit_step: Option<usize>,
     pub return_value: Option<String>,
+    /// The frame's place on the stack. Not the depth in the tree when
+    /// library frames were joined above it.
     pub depth: usize,
     pub children: Vec<Arc<CallTreeNode>>,
 }
@@ -74,6 +77,14 @@ struct Draft {
     args_step: usize,
     parent: Option<usize>,
     children: Vec<Arc<CallTreeNode>>,
+}
+
+impl CallTreeNode {
+    /// Code without debug information, such as `qsort`, that calls the
+    /// program back. Its own calls are not told apart.
+    pub fn is_library(&self) -> bool {
+        self.func_name == UNKNOWN
+    }
 }
 
 /// Build the invocation tree from the session's filtered rows.
@@ -131,7 +142,8 @@ pub fn build_call_tree(s: &Session) -> CallTree {
         }
         for (depth, frame) in frames.iter().enumerate().skip(common) {
             let name = base_name(&frame.name);
-            recursive = recursive || live.iter().any(|&id| drafts[id].func_name == name);
+            recursive =
+                recursive || name != UNKNOWN && live.iter().any(|&id| drafts[id].func_name == name);
             let id = drafts.len();
             drafts.push(Draft {
                 frame_id: frame.frame_id,
@@ -163,6 +175,8 @@ pub fn build_call_tree(s: &Session) -> CallTree {
         settled = !glitch_absorbed;
     }
 
+    let mut drafts = join_library_frames(drafts);
+
     // Drafts are in preorder. Popping them lets each completed child attach
     // to its parent without copying arguments or recursing down deep stacks.
     let mut roots = Vec::new();
@@ -170,9 +184,17 @@ pub fn build_call_tree(s: &Session) -> CallTree {
     while let Some(mut d) = drafts.pop() {
         d.children.reverse();
         let args = frame_args(s, d.args_step, d.depth, &mut arena);
+        let label = if d.func_name == UNKNOWN {
+            "library code".into()
+        } else {
+            // The object of a member function is not among what was written.
+            let implicit = s.has_implicit_object(d.args_step, d.depth)
+                && args.first().is_some_and(|a| a.name == "this");
+            make_label(&d.func_name, &args[usize::from(implicit)..])
+        };
         let node = Arc::new(CallTreeNode {
             id: d.id,
-            label: make_label(&d.func_name, &args),
+            label,
             func_name: d.func_name,
             args,
             address: d.address,
@@ -196,6 +218,25 @@ pub fn build_call_tree(s: &Session) -> CallTree {
         nodes,
         has_recursion: recursive,
     }
+}
+
+/// One call for library frames that call each other: they have no names to
+/// tell them apart.
+fn join_library_frames(drafts: Vec<Draft>) -> Vec<Draft> {
+    let mut out: Vec<Draft> = Vec::with_capacity(drafts.len());
+    let mut ids = Vec::with_capacity(drafts.len());
+    for mut d in drafts {
+        d.parent = d.parent.map(|p| ids[p]);
+        match d.parent {
+            Some(p) if d.func_name == UNKNOWN && out[p].func_name == UNKNOWN => ids.push(p),
+            _ => {
+                d.id = out.len();
+                ids.push(d.id);
+                out.push(d);
+            }
+        }
+    }
+    out
 }
 
 fn base_name(name: &str) -> &str {
@@ -279,7 +320,7 @@ pub fn node_state(n: &CallTreeNode, step: usize) -> NodeState {
 }
 
 pub fn final_label(n: &CallTreeNode) -> String {
-    if n.exit_step.is_some() {
+    if n.exit_step.is_some() && !n.is_library() {
         format!("{} → {}", n.label, n.return_value.as_deref().unwrap_or("?"))
     } else {
         n.label.clone()

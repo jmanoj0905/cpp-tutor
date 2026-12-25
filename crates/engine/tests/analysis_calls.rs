@@ -144,3 +144,54 @@ fn call_tree_fib18_under_budget() {
         start.elapsed()
     );
 }
+
+fn recorded(source: &str, lang: runner::Lang) -> Session {
+    let rec = runner::record_compat(source, lang, "").unwrap();
+    assert!(rec.compile_error.is_none(), "{:?}", rec.compile_error);
+    Session::open(&rec).unwrap()
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn a_member_function_is_labelled_with_what_was_written() {
+    let s = recorded(
+        include_str!("../../../tests/fixtures/shapes/list-reverse.cpp"),
+        runner::Lang::Cpp,
+    );
+    let node = &s.call_tree().nodes[1];
+    assert_eq!(node.label, "ListNode::ListNode(1)");
+    // Which object it is stays in the call's detail.
+    assert_eq!(node.args[0].name, "this");
+    assert!(node.args[0].value.starts_with("0x"));
+
+    // In C that is a name like any other.
+    let s = recorded(
+        "int twice(int this) {\n    return 2 * this;\n}\nint main(void) {\n    return twice(3);\n}\n",
+        runner::Lang::C,
+    );
+    assert_eq!(s.call_tree().nodes[1].label, "twice(3)");
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn library_frames_in_a_row_are_one_call() {
+    let s = recorded(
+        include_str!("../../../tests/equivalence/qsort_cb.cpp"),
+        runner::Lang::Cpp,
+    );
+    let tree = s.call_tree();
+    let main = &tree.roots[0];
+    assert_eq!(main.children.len(), 1);
+    let library = &main.children[0];
+    assert!(library.is_library());
+    assert_eq!(final_label(library), "library code");
+    assert!(library.children.len() > 1);
+    assert!(library.children.iter().all(|c| c.func_name == "cmp"));
+    assert_eq!(tree.nodes.len(), 2 + library.children.len());
+    assert!(tree.nodes.iter().enumerate().all(|(i, n)| n.id == i));
+    assert!(!tree.has_recursion);
+    // A call still finds its frame, however many library frames are between.
+    for n in &library.children {
+        assert!(inspect_variable(&s, n, "x", settled_entry_step(&s, n)).is_some());
+    }
+}
