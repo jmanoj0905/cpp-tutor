@@ -61,6 +61,23 @@ fn first_error(stderr: &str) -> CompileError {
 
 #[test]
 #[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn pch_used_for_bits_stdcpp_first() {
+    docker_gate();
+    let trace = record_compile(
+        "#include <bits/stdc++.h>\nint main() { std::cout << 1; }\n",
+        &["CPP_TUTOR_COMPILE_TRACE=1"],
+    );
+    assert!(
+        trace
+            .lines()
+            .any(|l| l.starts_with("! /opt/pch/") && l.ends_with("/bits/stdc++.h.gch")),
+        "no valid PCH in -H output:\n{}",
+        trace.lines().take(5).collect::<Vec<_>>().join("\n")
+    );
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn pch_used_for_iostream_first() {
     docker_gate();
     let trace = record_compile(

@@ -41,6 +41,7 @@ if [ "$MODE" = pch ]; then
   DIR="/opt/pch/${STD#-std=}"
   TMP=$(mktemp -d) && mkdir -p "$DIR" || exit 1
   for h in "$@"; do
+    mkdir -p "$(dirname "$DIR/$h")" || exit 1
     printf '#include <%s>\n' "$h" > "$TMP/pch.h"
     # shellcheck disable=SC2086
     "$CC" "$STD" $FLAGS -x "$X" -o "$DIR/$h.gch" "$TMP/pch.h" || exit 1
