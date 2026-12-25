@@ -38,6 +38,16 @@ pub(crate) struct Payload<'a> {
 }
 
 impl<'a> Payload<'a> {
+    pub fn unique_bytes(&self, last: &mut Option<*const u8>) -> usize {
+        // A range shared by consecutive blocks is consecutive in log order.
+        self.log
+            .into_iter()
+            .chain(self.ranges.iter().map(|r| &r.bytes[..]))
+            .filter(|bytes| last.replace(bytes.as_ptr()) != Some(bytes.as_ptr()))
+            .map(<[u8]>::len)
+            .sum()
+    }
+
     pub fn slice(&self, span: Span) -> &'a [u8] {
         if span.len == 0 {
             return &[];

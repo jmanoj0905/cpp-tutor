@@ -1,6 +1,6 @@
 //! The trace store: steps as a struct-of-arrays, dirty-line deltas as
 //! offsets into a borrowed log or sealed ranges, an event arena with a
-//! per-step index, and a memory checkpoint every [`CHECKPOINT_EVERY`] steps.
+//! per-step index, and adaptive memory checkpoints.
 //!
 //! Step indexing. Raw steps are `0..len()`. `events(i)` are the records that
 //! arrived after STEP `i - 1` and before STEP `i`; within a step, events apply
@@ -10,15 +10,16 @@
 //! `len()`: `events(len())` == `trailing_events()`, and `seek(len())` is the
 //! last step's memory with those events applied.
 //!
-//! Checkpoint `k > 0` is the memory *before* step `k * K` (its events not
+//! Each later checkpoint is the memory *before* a step (its events not
 //! yet applied). Checkpoint 0 is the memory *after* step 0 (the seed image
 //! when there are no steps): step 0 carries every line dirtied since
 //! startup (ld.so, libc init, the stack), so replaying it on every early
-//! seek would dominate them. `seek(i)` clones checkpoint `i / K` by
-//! reference and replays at most `K` steps into a page overlay.
+//! seek would dominate them. `seek(i)` takes the preceding checkpoint by
+//! reference and replays into a page overlay.
 
 use crate::builder::Index;
-use crate::memory::{AllocMap, Mem, MemoryView, PageVec};
+use crate::checkpoints::CheckpointSet;
+use crate::memory::{Mem, MemoryView};
 use crate::segments::{Backing, Span};
 use std::fmt;
 use std::sync::Arc;
@@ -100,10 +101,16 @@ impl From<LogError> for IndexError {
 
 pub(crate) const BLOCK: usize = 4096;
 
-pub(crate) struct Checkpoint {
-    pub pages: PageVec,
-    pub allocs: Arc<AllocMap>,
-    pub next: usize,
+/// Capacity-based store metrics for a published version.
+#[derive(Debug, Default)]
+pub struct StoreStats {
+    pub column_bytes: usize,
+    pub checkpoint_spacing: usize,
+    pub checkpoint_bytes: usize,
+    pub max_replay_lines: usize,
+    pub max_replay_events: usize,
+    pub log_bytes: usize,
+    pub shared_blocks: usize,
 }
 
 #[derive(Default, Clone)]
@@ -158,7 +165,7 @@ pub struct Trace<'a> {
     pub(crate) load_base: u64,
     pub(crate) len: usize,
     pub(crate) blocks: Vec<Arc<Block<'a>>>,
-    pub(crate) checkpoints: Vec<Arc<Checkpoint>>,
+    pub(crate) checkpoints: CheckpointSet,
     pub(crate) stdout: OnceLock<Vec<u8>>,
     pub(crate) truncated: bool,
     pub(crate) max_steps: bool,
@@ -325,7 +332,7 @@ impl<'a> Trace<'a> {
     /// Memory after step i. At len(), includes the trailing events.
     pub fn seek(&self, i: usize) -> MemoryView<'_> {
         assert!(i <= self.len);
-        let cp = &self.checkpoints[i / CHECKPOINT_EVERY];
+        let cp = self.checkpoints.before(i);
         let mut mem = Mem::new(&cp.pages, cp.allocs.clone());
         for s in cp.next..=i {
             self.replay(s, &mut mem);
@@ -334,5 +341,81 @@ impl<'a> Trace<'a> {
             mem,
             has_vbits: self.has_vbits,
         }
+    }
+}
+
+impl Trace<'_> {
+    /// Linear diagnostic pass, outside feed and seek.
+    pub fn store_stats(&self) -> StoreStats {
+        let mut stats = StoreStats {
+            checkpoint_bytes: self.checkpoints.bytes(),
+            checkpoint_spacing: self.checkpoints.spacing,
+            ..Default::default()
+        };
+        let mut last_range = None;
+        for b in &self.blocks {
+            let c = &b.cols;
+            stats.shared_blocks += usize::from(Arc::strong_count(b) > 1);
+            stats.column_bytes += size_of::<Columns>()
+                + 8 * (c.ip.capacity()
+                    + c.sp.capacity()
+                    + c.fp.capacity()
+                    + c.ret_reg.capacity()
+                    + c.dirty.capacity())
+                + 4 * (c.line.capacity()
+                    + c.delta.capacity()
+                    + c.dirty_end.capacity()
+                    + c.event_end.capacity())
+                + c.flags.capacity();
+            stats.log_bytes += b.data.get().unique_bytes(&mut last_range);
+        }
+        let (mut lines, mut events) = (0, 0);
+        for i in 1..=self.len {
+            if i.is_multiple_of(stats.checkpoint_spacing) {
+                lines = 0;
+                events = 0;
+            }
+            if i < self.len {
+                lines += self.dirty_lines(i).len();
+            }
+            events += self.events(i).len();
+            stats.max_replay_lines = stats.max_replay_lines.max(lines);
+            stats.max_replay_events = stats.max_replay_events.max(events);
+        }
+        stats
+    }
+
+    /// Can continue on a newer snapshot of the same run, without retaining
+    /// the old snapshot or applying its virtual end twice.
+    pub fn forward(&self) -> ForwardReplay {
+        let cp = self.checkpoints.before(0);
+        ForwardReplay {
+            view: MemoryView {
+                mem: Mem::from_snapshot(cp.pages.clone(), cp.allocs.clone()),
+                has_vbits: self.has_vbits,
+            },
+            next: 0,
+            applied: cp.next,
+        }
+    }
+}
+
+pub struct ForwardReplay {
+    view: MemoryView<'static>,
+    next: usize,
+    applied: usize,
+}
+
+impl ForwardReplay {
+    /// Advance one real STEP. None means caught up to this version.
+    pub fn advance(&mut self, trace: &Trace<'_>) -> Option<&MemoryView<'_>> {
+        if self.next >= trace.len {
+            return None;
+        }
+        if self.next >= self.applied {
+            trace.replay(self.next, &mut self.view.mem);
+        }
+        self.next += 1;
+        Some(&self.view)
     }
 }

@@ -10,7 +10,7 @@ use crate::dwarf::{seed_segments, DwarfError, DwarfModel, SeedImage};
 use crate::frames::Symbols;
 use crate::store::{IndexError, Trace};
 use std::fmt;
-use tracelog::{LogReader, Record};
+use tracelog::{LogReader, Parsed, PrefixCursor, Record};
 
 /// How many leading STEP ips the bias fallback looks at.
 const BIAS_IPS: usize = 64;
@@ -21,6 +21,8 @@ pub enum LoadError {
     Index(IndexError),
     /// No log header load base and the ips fit two biases equally well.
     NoLoadBias,
+    /// Additional complete STEPs required unless the producer signals EOF.
+    NeedMoreIps(usize),
 }
 
 impl fmt::Display for LoadError {
@@ -28,6 +30,10 @@ impl fmt::Display for LoadError {
         match self {
             LoadError::Dwarf(e) => write!(f, "dwarf: {e}"),
             LoadError::Index(e) => write!(f, "log: {e}"),
+            LoadError::NeedMoreIps(n) => write!(
+                f,
+                "waiting for {n} more instruction addresses or end of recording"
+            ),
             LoadError::NoLoadBias => write!(f, "cannot determine the executable's load bias"),
         }
     }
@@ -60,34 +66,72 @@ impl Program {
     /// [`DwarfModel::resolve_load_bias`] over the header's `load_base` and
     /// the first STEP ips.
     pub fn load(exe: &[u8], log: &[u8]) -> Result<Program, LoadError> {
-        let mut model = DwarfModel::load(exe)?;
-        // Header and the first STEP ips only: no full index.
-        let r = LogReader::new(log).map_err(IndexError::from)?;
-        let base = r.header().load_base;
-        let ips: Vec<u64> = r
-            .records()
-            .filter_map(|rec| match rec {
-                Record::Step { ip, .. } => Some(ip),
-                _ => None,
-            })
-            .take(BIAS_IPS)
-            .collect();
-        let bias = model
-            .resolve_load_bias(base, &ips)
-            .ok_or(LoadError::NoLoadBias)?;
-        model.set_load_bias(bias);
-        let syms = Symbols::load(exe, bias)?;
-        let seed = seed_segments(exe, bias)?;
-        Ok(Program {
-            model,
-            syms,
-            seed,
-            bias,
+        Self::loader(exe)?.load(log, false)
+    }
+
+    pub fn loader(exe: &[u8]) -> Result<ProgramLoader<'_>, LoadError> {
+        Ok(ProgramLoader {
+            exe,
+            model: Some(DwarfModel::load(exe)?),
+            cursor: PrefixCursor::new(),
+            ips: [0; BIAS_IPS],
+            count: 0,
         })
     }
 
     /// Indexes `log` over this program's seed image.
     pub fn trace<'l>(&self, log: &'l [u8]) -> Result<Trace<'l>, IndexError> {
         Trace::index_with_seed(log, &self.seed.segments())
+    }
+}
+
+/// Supply successive prefixes of one log. The DWARF model and sample are
+/// retained across NeedMoreIps. A successful load consumes the model.
+pub struct ProgramLoader<'e> {
+    exe: &'e [u8],
+    model: Option<DwarfModel>,
+    cursor: PrefixCursor,
+    ips: [u64; BIAS_IPS],
+    count: usize,
+}
+
+impl ProgramLoader<'_> {
+    pub fn load(&mut self, log: &[u8], eof: bool) -> Result<Program, LoadError> {
+        let reader = LogReader::new(log).map_err(IndexError::from)?;
+        let base = reader.header().load_base;
+        let model = self.model.as_ref().ok_or(LoadError::NoLoadBias)?;
+        if base == 0 && model.is_pie() {
+            while self.count < BIAS_IPS {
+                let bytes = log
+                    .get(self.cursor.offset() as usize..)
+                    .ok_or(IndexError::NonContiguous)?;
+                match self.cursor.push(bytes) {
+                    Ok(Parsed::Record(Record::Step { ip, .. })) => {
+                        self.ips[self.count] = ip;
+                        self.count += 1;
+                    }
+                    Ok(Parsed::NeedMore { .. }) if !eof => {
+                        return Err(LoadError::NeedMoreIps(BIAS_IPS - self.count))
+                    }
+                    Ok(Parsed::Record(Record::MaxSteps | Record::End { .. }))
+                    | Ok(Parsed::NeedMore { .. })
+                    | Err(_) => break,
+                    _ => {}
+                }
+            }
+        }
+        let bias = model
+            .resolve_load_bias(base, &self.ips[..self.count])
+            .ok_or(LoadError::NoLoadBias)?;
+        let syms = Symbols::load(self.exe, bias)?;
+        let seed = seed_segments(self.exe, bias)?;
+        let mut model = self.model.take().unwrap();
+        model.set_load_bias(bias);
+        Ok(Program {
+            model,
+            syms,
+            seed,
+            bias,
+        })
     }
 }

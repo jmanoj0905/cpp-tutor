@@ -134,7 +134,7 @@ impl Session {
         let source = read_text(&source_path)?;
         let log: Arc<[u8]> = read_bytes(&rec.log)?.into();
         let exe = read_bytes(&rec.exe)?;
-        let program = Program::load(&exe, &log)?;
+        let program = Program::loader(&exe)?.load(&log, true)?;
         let seed_segments = program.seed.segments();
         let trace: OwnedTrace = Yoke::try_attach_to_cart(log, |log| {
             Trace::index_with_seed(log, &seed_segments).map_err(SessionError::Index)

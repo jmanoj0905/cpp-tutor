@@ -1,9 +1,8 @@
 //! One forward pass for both the borrowed and growing trace stores.
+use crate::checkpoints::CheckpointSet;
 use crate::memory::{AllocMap, Mem};
 use crate::segments::{Backing, LogRange, Pending, Span};
-use crate::store::{
-    Block, Checkpoint, Columns, IndexError, Segment, Trace, BLOCK, CHECKPOINT_EVERY,
-};
+use crate::store::{Block, Columns, IndexError, Segment, Trace, BLOCK};
 use std::sync::{Arc, OnceLock};
 use tracelog::{Header, LineIter, Parsed, PrefixCursor, Record};
 
@@ -48,7 +47,7 @@ impl<'a> Index<'a> {
                 has_vbits: h.has_vbits(),
                 exe_path: h.exe_path.into(),
                 blocks: Vec::new(),
-                checkpoints: Vec::new(),
+                checkpoints: CheckpointSet::new(),
                 len: 0,
                 stdout: OnceLock::new(),
                 truncated: false,
@@ -61,16 +60,7 @@ impl<'a> Index<'a> {
     }
 
     fn checkpoint(&mut self) {
-        let (pages, allocs) = self.mem.snapshot();
-        let next = self.trace.len;
-        if next == 1 {
-            self.trace.checkpoints.clear();
-        }
-        self.trace.checkpoints.push(Arc::new(Checkpoint {
-            pages,
-            allocs,
-            next,
-        }));
+        self.trace.checkpoints.save(&self.mem, self.trace.len);
     }
 
     // Each variable-sized payload is the final field of its record.
@@ -131,7 +121,12 @@ impl<'a> Index<'a> {
                     c.event_end.push(events.len() as u32);
                 }
                 self.trace.len += 1;
-                if self.trace.len == 1 || self.trace.len.is_multiple_of(CHECKPOINT_EVERY) {
+                if self.trace.len == 1
+                    || self
+                        .trace
+                        .len
+                        .is_multiple_of(self.trace.checkpoints.spacing)
+                {
                     self.checkpoint();
                 }
                 if n + 1 == BLOCK {
@@ -205,6 +200,12 @@ impl TraceBuilder {
             minimum: 0,
             corrupt: false,
         }
+    }
+
+    /// Configure before feeding. Checkpoint zero is always retained.
+    pub fn with_checkpoint_budget(mut self, bytes: usize) -> Self {
+        self.index.trace.checkpoints.budget = bytes;
+        self
     }
 
     /// Supply consecutive absolute ranges beginning at byte zero. A short
