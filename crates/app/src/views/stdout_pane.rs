@@ -3,6 +3,7 @@
 //! by a drag of the divider under it), a grey "STDOUT" title, the output in
 //! a scrolling 12px `pre`, and a dotted bottom border.
 use crate::{
+    output_rows::{OutputRows, BIG},
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     theme::{css_galley, css_text, dots, Theme},
 };
@@ -35,10 +36,27 @@ fn lines(ctx: &Context, output: &str, size: f32, width: f32) -> usize {
     .len()
 }
 
+/// Columns of `size` px text that fit a pane `width` wide.
+fn columns(ctx: &Context, size: f32, width: f32) -> usize {
+    let advance = ctx.fonts_mut(|f| f.glyph_width(&FontSpec::mono(size).id(), '0'));
+    ((width - 24.) / advance).floor().max(1.) as usize
+}
+
 /// The region's content height for this output in a right column `width`
 /// wide (before the column's flex sizing).
-pub fn content_height(ctx: &Context, output: &str, size: f32, width: f32) -> f32 {
-    let n = lines(ctx, output, size, width);
+pub fn content_height(
+    ctx: &Context,
+    output: &str,
+    size: f32,
+    width: f32,
+    rows: &mut OutputRows,
+) -> f32 {
+    let n = if output.len() > BIG {
+        rows.cover(output, columns(ctx, size, width));
+        rows.count(output.len())
+    } else {
+        lines(ctx, output, size, width)
+    };
     // The site's text is 12px; a bigger font setting grows the lines.
     stdout_content_height(n) + n as f32 * (size - 12.) * LINE
 }
@@ -84,7 +102,7 @@ pub fn height(
     flex_shrink(&items, column)[0]
 }
 
-pub fn show(ui: &mut Ui, output: &str, size: f32, rec: &mut SceneRecorder) {
+pub fn show(ui: &mut Ui, output: &str, size: f32, rows: &mut OutputRows, rec: &mut SceneRecorder) {
     let r = ui.max_rect();
     let p = ui.painter();
     p.rect_filled(r, 0., Theme::CODE_BG);
@@ -132,6 +150,16 @@ pub fn show(ui: &mut Ui, output: &str, size: f32, rec: &mut SceneRecorder) {
             .layout(Layout::top_down(Align::Min)),
     );
     body.set_clip_rect(pre.intersect(ui.clip_rect()));
+    if output.len() > BIG {
+        rows.cover(output, columns(ui.ctx(), size, pre.width()));
+        let shown = show_big(&mut body, output, size, rows);
+        rec.node(
+            || "stdout.text".into(),
+            pre,
+            NodeStyle::new().text(&shown, FontSpec::mono(size), Theme::INK),
+        );
+        return;
+    }
     ScrollArea::both()
         .id_salt("stdout")
         .stick_to_bottom(true)
@@ -159,4 +187,43 @@ pub fn show(ui: &mut Ui, output: &str, size: f32, rec: &mut SceneRecorder) {
         style = style.text(output, FontSpec::mono(size), Theme::INK);
     }
     rec.node(|| "stdout.text".into(), pre, style);
+}
+
+/// The rows in view of an output too big to lay out whole. Returns them.
+fn show_big(ui: &mut Ui, output: &str, size: f32, rows: &OutputRows) -> String {
+    let h = f64::from(size * LINE);
+    let n = rows.count(output.len());
+    let top = ui.max_rect().top();
+    let width = ui.max_rect().width();
+    let mut shown = String::new();
+    ScrollArea::vertical()
+        .id_salt("stdout")
+        .stick_to_bottom(true)
+        .auto_shrink([false, false])
+        .show_viewport(ui, |ui, view| {
+            ui.set_width(width);
+            ui.set_height((n as f64 * h + 16.) as f32);
+            let first = ((f64::from(view.min.y) - 8.) / h).floor().max(0.) as usize;
+            let first = first.min(n);
+            let last = (first + (f64::from(view.height()) / h).ceil() as usize + 2).min(n);
+            shown = rows.rows(output, first, last);
+            let galley = css_galley(
+                ui.ctx(),
+                &shown,
+                FontSpec::mono(size),
+                0.,
+                size * LINE,
+                Theme::INK,
+                None,
+            );
+            // From the pane's own corner: a row's place in millions of rows
+            // is past what an f32 can hold to the pixel.
+            let y = f64::from(top) + 8. + first as f64 * h - f64::from(view.min.y);
+            let at = pos2(ui.max_rect().left() + 12., y as f32);
+            ui.put(
+                Rect::from_min_size(at, galley.size()),
+                Label::new(galley).selectable(true),
+            );
+        });
+    shown
 }

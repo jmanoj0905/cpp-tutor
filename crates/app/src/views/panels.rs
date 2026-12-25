@@ -118,7 +118,7 @@ pub fn right_column(
     let output = session.stdout_at(step);
     let fixed = shell::DIVIDER + if label.is_some() { 48. } else { 0. } + ub_h.unwrap_or(0.);
     let output_h = stdout_pane::height(
-        stdout_pane::content_height(ctx, output, font, right.width()),
+        stdout_pane::content_height(ctx, output, font, right.width(), &mut s.output),
         right.height(),
         s.panels.stdout_fraction,
         fixed,
@@ -129,6 +129,7 @@ pub fn right_column(
         &mut pane(ui, region, "stdout-pane"),
         output,
         font,
+        &mut s.output,
         &mut s.scene,
     );
     // `.divider-h` under it: drags the region between 8 % and 60 % of the

@@ -202,6 +202,8 @@ pub struct AppState {
     pub player: Player,
     pub elapsed: Elapsed,
     pub frames: Frames,
+    /// Where a big output wraps, for the run on screen.
+    pub output: crate::output_rows::OutputRows,
     pub env: Option<EnvStatus>,
     pub palette: Option<Palette>,
     pub file_request: Option<FileRequest>,
@@ -270,6 +272,7 @@ impl AppState {
             player: Player::default(),
             elapsed: Elapsed::default(),
             frames: Frames::default(),
+            output: Default::default(),
             env: None,
             palette: None,
             file_request: None,
@@ -419,6 +422,7 @@ impl AppState {
         self.indexed = None;
         self.focus = false;
         self.frames = Frames::default();
+        self.output = Default::default();
         let t = Instant::now();
         self.started = Some(t);
         self.elapsed.start(t);

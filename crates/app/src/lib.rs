@@ -4,6 +4,7 @@ pub mod edit;
 pub mod frames;
 pub mod keymap;
 pub mod menu;
+pub mod output_rows;
 pub mod player;
 pub mod run;
 pub mod scene;

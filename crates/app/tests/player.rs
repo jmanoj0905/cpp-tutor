@@ -86,3 +86,79 @@ fn expanded_stdout_leaves_room_for_memory_on_error_steps() {
         assert!(memory >= 80., "{memory} px of memory at {available}");
     }
 }
+
+/// A recording still growing: `lines` so far, breakpoint on line 9.
+fn live(lines: &[i32]) -> Player {
+    let mut p = Player::default();
+    p.toggle_breakpoint(9);
+    p.begin_live(lines.iter().copied());
+    p
+}
+#[test]
+fn last_follows_a_growing_trace_until_the_user_moves() {
+    let mut p = live(&[1, 2]);
+    p.extend([3]);
+    assert_eq!((p.index, p.len), (0, 3), "growth alone never moves it");
+    p.last();
+    p.extend([4, 5]);
+    assert_eq!(p.index, 4);
+    p.prev();
+    p.extend([6]);
+    assert_eq!(p.index, 3);
+    p.last();
+    p.goto(1); // a scrub
+    p.extend([7]);
+    assert_eq!(p.index, 1);
+    p.last();
+    p.extend([8]);
+    p.finish(8);
+    assert_eq!((p.index, p.len), (7, 8));
+    // Finished: Last is a plain jump again.
+    p.extend([9]);
+    assert_eq!(p.len, 8);
+}
+#[test]
+fn next_waits_for_a_breakpoint_still_to_come() {
+    let mut p = live(&[1, 2, 3]);
+    p.next_breakpoint();
+    assert!(p.waiting());
+    assert_eq!(p.index, 0, "it waits where it was");
+    p.extend([4, 5]);
+    assert!(p.waiting());
+    // Several hits in one update: the first one.
+    p.extend([9, 6, 9]);
+    assert_eq!((p.index, p.waiting()), (5, false));
+    p.next_breakpoint();
+    assert_eq!(p.index, 7);
+    p.next_breakpoint();
+    assert!(p.waiting());
+    // Moving, clearing or finishing gives up waiting.
+    p.prev();
+    assert!(!p.waiting());
+    p.last();
+    p.next_breakpoint();
+    p.toggle_breakpoint(4);
+    assert!(!p.waiting());
+    p.last();
+    p.next_breakpoint();
+    p.finish(8);
+    assert_eq!((p.index, p.waiting()), (7, false));
+    // Without breakpoints Next is one step, live or not.
+    let mut p = Player::default();
+    p.begin_live([1, 2]);
+    p.next_breakpoint();
+    assert_eq!((p.index, p.waiting()), (1, false));
+}
+#[test]
+fn a_shorter_final_trace_trims_hits_and_clamps() {
+    let mut p = live(&[1, 9, 2, 9, 9]);
+    p.goto(4);
+    p.finish(3);
+    assert_eq!((p.index, p.len, p.hits()), (2, 3, &[1][..]));
+    p.toggle_breakpoint(2);
+    assert_eq!(p.hits(), &[1, 2]);
+    p.toggle_breakpoint(9);
+    p.toggle_breakpoint(9);
+    assert_eq!(p.hits(), &[1, 2], "no hit past the end comes back");
+    assert_eq!(p.dead_breakpoint_lines(), Vec::<i32>::new());
+}
