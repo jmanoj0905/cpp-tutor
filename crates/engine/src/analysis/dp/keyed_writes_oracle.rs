@@ -88,9 +88,9 @@ pub fn collect_keyed_writes(
             let row = s.row(idx);
             entry.base.write_depths.insert(row.frames.len());
             if let Some(f) = row.frames.last() {
-                entry.base.write_funcs.insert(f.name.clone());
+                entry.base.write_funcs.insert(f.name.to_string());
                 if self_ref {
-                    entry.base.self_ref_funcs.insert(f.name.clone());
+                    entry.base.self_ref_funcs.insert(f.name.to_string());
                 }
             }
         }

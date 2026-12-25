@@ -33,6 +33,7 @@
 
 mod filter;
 mod limits;
+pub(crate) mod stream;
 
 pub use filter::{returns_expr, to_signed32};
 pub use limits::{
@@ -40,10 +41,10 @@ pub use limits::{
     DISPLAY_CAP, LOOP_MSG_TEMPLATE, SPIN_RUN, TOO_LONG_MSG,
 };
 
-use crate::decode::{Inputs, StepDecoder};
+use crate::decode::Inputs;
 use crate::dwarf::{DwarfModel, FuncId};
 use crate::frames::{frame_keys_at, CallSites, Frame, FrameId, Symbols};
-use crate::model::{hash_memory, CellArena};
+
 use crate::store::{self, Trace};
 use filter::Work;
 use smallvec::SmallVec;
@@ -121,14 +122,17 @@ pub struct StepRow<'a> {
 pub enum Label {
     /// `instruction_limit_reached`.
     TooLong,
+    Stopped,
     /// `infinite_loop_detected`.
-    InfiniteLoop { line: i32 },
+    InfiniteLoop {
+        line: i32,
+    },
 }
 
 impl Label {
     pub fn event_name(self) -> &'static str {
         match self {
-            Label::TooLong => "instruction_limit_reached",
+            Label::TooLong | Label::Stopped => "instruction_limit_reached",
             Label::InfiniteLoop { .. } => "infinite_loop_detected",
         }
     }
@@ -136,6 +140,7 @@ impl Label {
     pub fn message(self) -> String {
         match self {
             Label::TooLong => TOO_LONG_MSG.to_string(),
+            Label::Stopped => "Stopped by you. Trace the steps recorded so far.".into(),
             Label::InfiniteLoop { line } => loop_msg(line),
         }
     }
@@ -211,7 +216,7 @@ fn error_message(kind: u8, addr: u64, message: &[u8]) -> String {
     s
 }
 
-fn first_error(events: &[store::Event]) -> Option<String> {
+pub(crate) fn first_error(events: &[store::Event]) -> Option<String> {
     events.iter().find_map(|e| match *e {
         store::Event::Error {
             kind,
@@ -357,24 +362,21 @@ pub fn build_model_steps<'a>(
     end_error: Option<&str>,
     display_cap: usize,
 ) -> StepSequence<'a> {
-    let mut dec = StepDecoder::default();
-    let mut arena = CellArena::default();
-    let fp = |row: &StepRow| -> u64 {
-        let mem = dec.decode_row(inp, row, &mut arena);
-        let h = hash_memory(&mem);
-        arena = mem.into_arena();
-        fingerprint(row, h)
+    let mut limits = if display_cap == DISPLAY_CAP {
+        runner::Limits::legacy()
+    } else {
+        runner::Limits::raised()
     };
-    let (trace, model, syms, sites) = (inp.trace, inp.model, inp.syms, inp.sites);
-    let mut replay = trace.forward();
-    build_from_keys(
-        trace,
-        |i| frame_keys_at(trace, model, syms, sites, i, replay.advance(trace).unwrap()),
-        fp,
-        source,
-        end_error,
-        display_cap,
-    )
+    limits.display_cap = display_cap as u32;
+    let (rows, label) = stream::collect(inp, source, end_error, limits, false);
+    // The CLI's borrowed API must outlive the temporary owned rows.
+    let names: crate::fxhash::FxHashSet<_> =
+        inp.syms.names().chain([crate::frames::UNKNOWN]).collect();
+    let rows = rows
+        .iter()
+        .map(|r| r.with_names(|n| *names.get(n).unwrap()))
+        .collect();
+    StepSequence { rows, label }
 }
 
 /// [`build_steps`] over a recorded trace: one [`CallSites`] table, then
@@ -406,3 +408,6 @@ pub fn build_steps_for_trace<'a>(
         DISPLAY_CAP,
     )
 }
+
+#[cfg(test)]
+mod stream_tests;
