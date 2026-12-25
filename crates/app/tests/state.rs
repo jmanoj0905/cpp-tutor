@@ -1824,6 +1824,41 @@ mod traced {
         }
     }
 
+    /// `.dp-cell.cell-changed`: the cell a step wrote gets the changed tint
+    /// and its left bar, for that step only; its neighbours keep their heat.
+    #[test]
+    #[ignore = "requires a recording"]
+    fn dp_just_changed_cell_is_tinted() {
+        use cpp_tutor_app::{scene::css, theme::Theme};
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("dp/coin-change");
+        let s = app.session();
+        let c = s.dp().dp_candidates()[0].clone();
+        let value = |step: usize, w: &[i64]| {
+            let v = s.dp().dp_view(&s, &c, step);
+            v.cells.iter().find(|x| x.coord == w).unwrap().value.clone()
+        };
+        let writes =
+            (1..s.rows()).filter_map(|i| Some((i, s.dp().dp_view(&s, &c, i).current_write?)));
+        let (step, w) = writes
+            .into_iter()
+            .find(|(i, w)| value(*i, w) != value(i - 1, w) && i + 1 < s.rows())
+            .expect("a write that changes a value");
+        let cell = |k: i64| format!("frame[0:main]/dp/[{k}]");
+        app.s.player.goto(step);
+        let nodes = app.settle();
+        assert_eq!(node(&nodes, &cell(w[0])).fill, Some(css(Theme::CHANGED)));
+        let bar = node(&nodes, &format!("{}.inset", cell(w[0])));
+        assert_eq!((bar.rect[2], &bar.fill), (2., &Some(css(Theme::YELLOW))));
+        let other = i64::from(w[0] == 0);
+        assert_ne!(node(&nodes, &cell(other)).fill, Some(css(Theme::CHANGED)));
+        app.s.player.goto(step + 1);
+        let nodes = app.settle();
+        assert_ne!(node(&nodes, &cell(w[0])).fill, Some(css(Theme::CHANGED)));
+    }
+
     /// `DpTablePanel` over real traces (`prepare` is what `paint` draws):
     /// unwritten cells ghosted, the current write outlined yellow and bold,
     /// hit reads ringed blue with one arrow each, a missed read dashed red

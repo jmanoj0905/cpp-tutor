@@ -149,6 +149,9 @@ pub struct CellPaint {
     pub inset: Option<Color32>,
     /// `.dp-write` (solid yellow) or `.dp-read-miss` (dashed red).
     pub outline: Option<(Color32, bool)>,
+    /// `.cell-changed`: the value changed on this step. Replaces the heat
+    /// fill and any inset ring with the tint and its left bar.
+    pub changed: bool,
 }
 /// Everything a promoted table paints beyond its layout.
 #[derive(Clone, Debug, PartialEq)]
@@ -300,7 +303,7 @@ pub fn prepare(
             } else {
                 None
             };
-            let _ = changed(&v.id);
+            let changed = changed(&v.id);
             CellPaint {
                 suffix: v.coord.iter().map(|n| format!("[{n}]")).collect(),
                 coord: v.coord.clone(),
@@ -311,11 +314,16 @@ pub fn prepare(
                 } else {
                     v.value.clone()
                 },
-                fill: heat_fill(if ghost { 0. } else { shade }),
+                fill: if changed {
+                    T::CHANGED
+                } else {
+                    heat_fill(if ghost { 0. } else { shade })
+                },
                 opacity: if ghost { 0.3 } else { 1. },
                 bold: is_write,
-                inset,
+                inset: if changed { None } else { inset },
                 outline,
+                changed,
             }
         })
         .collect();
@@ -573,6 +581,10 @@ pub fn paint(
         }
         let p = if c.opacity < 1. { &ghost } else { &grid };
         p.rect_filled(cr, 0., c.fill);
+        let bar = ERect::from_min_size(cr.min, vec2(2., cr.height()));
+        if c.changed {
+            p.rect_filled(bar, 0., T::YELLOW);
+        }
         let border = if d.dense {
             Line::NONE
         } else {
@@ -602,6 +614,13 @@ pub fn paint(
             style = style.text(&c.text, f, T::INK);
         }
         rec.node(id, cr, style);
+        if c.changed {
+            rec.node(
+                || format!("{}.inset", id()),
+                bar,
+                NodeStyle::new().fill(T::YELLOW).opacity(c.opacity),
+            );
+        }
         if let Some((color, dashed)) = c.outline {
             if dashed {
                 let q = cr.shrink(1.);

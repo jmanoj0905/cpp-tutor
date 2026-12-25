@@ -217,15 +217,26 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     let mut dp_paint = Vec::new();
     if !promoted.is_empty() {
         let index: HashMap<&str, u32> = (0..model.cells.len() as u32).map(|i| (id(i), i)).collect();
+        // A keyed memo's table cells are named by key, not by map child, so
+        // none of them match: the site tints none either.
+        let dp_changed = |cell: &str| {
+            index
+                .get(cell)
+                .is_some_and(|i| changes.cells.contains(i) || changes.headers.contains(i))
+        };
         for tid in promoted {
             let (Some(&cell), Some(c)) = (index.get(tid.as_str()), session.dp().promote(tid))
             else {
                 continue;
             };
-            let (spec, paint) =
-                crate::views::dp_panel::prepare(session, &c, cell, key.step, &view.dp_ui, &|_| {
-                    false
-                });
+            let (spec, paint) = crate::views::dp_panel::prepare(
+                session,
+                &c,
+                cell,
+                key.step,
+                &view.dp_ui,
+                &dp_changed,
+            );
             dp_specs.insert(cell, spec);
             dp_paint.push(paint);
         }

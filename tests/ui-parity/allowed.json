@@ -744,15 +744,17 @@
     "case": "dp-coin-change-cone",
     "id": "frame[0:main]/dp/detail",
     "kind": "Text",
-    "reason": "The detail's step numbers count the engine's own trace (\"written at step 30\" for the site's 31, the read steps one lower: gate class S5, crates/cli/tests/data/gate-counts.txt), and the engine's provenance prints the substituted statement as \"dp[0]+ 1\" where the old one printed \"dp[0] + 1\" (engine output is out of scope here). The spans, their order and wording are the site's. Gated pin: every test cited here is #[ignore]d and runs only in the full suite (CPP_TUTOR_DOCKER=1, CPP_TUTOR_GATE=1, --include-ignored).",
-    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+    "reason": "The detail's step numbers count the engine's own trace (\"written at step 30\" for the site's 31, the read steps one lower: gate class S5, crates/cli/tests/data/gate-counts.txt). The spans, their order and wording are the site's. Gated pin: every test cited here is #[ignore]d and runs only in the full suite (CPP_TUTOR_DOCKER=1, CPP_TUTOR_GATE=1, --include-ignored).",
+    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "digits": true
   },
   {
     "case": "dp-coin-change-cone@1280",
     "id": "frame[0:main]/dp/detail",
     "kind": "Text",
-    "reason": "The detail's step numbers count the engine's own trace (\"written at step 30\" for the site's 31, the read steps one lower: gate class S5, crates/cli/tests/data/gate-counts.txt), and the engine's provenance prints the substituted statement as \"dp[0]+ 1\" where the old one printed \"dp[0] + 1\" (engine output is out of scope here). The spans, their order and wording are the site's. Gated pin: every test cited here is #[ignore]d and runs only in the full suite (CPP_TUTOR_DOCKER=1, CPP_TUTOR_GATE=1, --include-ignored).",
-    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned"
+    "reason": "The detail's step numbers count the engine's own trace (\"written at step 30\" for the site's 31, the read steps one lower: gate class S5, crates/cli/tests/data/gate-counts.txt). The spans, their order and wording are the site's. Gated pin: every test cited here is #[ignore]d and runs only in the full suite (CPP_TUTOR_DOCKER=1, CPP_TUTOR_GATE=1, --include-ignored).",
+    "test": "crates/app/tests/state.rs › traced::dp_promoted_cell_renders_inline_in_memory; crates/cli/tests/improvements.rs › full_gate_class_counts_are_pinned",
+    "digits": true
   },
   {
     "case": "recursion-fib-calllog-selected",
