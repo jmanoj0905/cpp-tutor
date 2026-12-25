@@ -134,139 +134,186 @@ pub struct LogReader<'a> {
     body: &'a [u8],
 }
 
+/// A complete item, or the minimum total length of the current item needed
+/// to make progress. No bytes are consumed on NeedMore or error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Parsed<'a> {
+    Header(Header<'a>),
+    Record(Record<'a>),
+    NeedMore { minimum: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseError {
+    Header(LogError),
+    Corrupt,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Header(e) => e.fmt(f),
+            Self::Corrupt => f.write_str("corrupt tracelog field or tag"),
+        }
+    }
+}
+impl std::error::Error for ParseError {}
+
+#[derive(Clone, Default)]
+pub struct PrefixCursor {
+    offset: u64,
+    stride: Option<usize>,
+}
+
+impl PrefixCursor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Start directly on a record boundary after reading the header elsewhere.
+    pub fn records(header: &Header<'_>, offset: u64) -> Self {
+        Self {
+            offset,
+            stride: Some(line_record_size(header.has_vbits())),
+        }
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// Supply bytes starting at offset(), including any uncommitted suffix
+    /// from a previous call. References only borrow this call's input.
+    pub fn push<'a>(&mut self, input: &'a [u8]) -> Result<Parsed<'a>, ParseError> {
+        let mut c = Cur { b: input, pos: 0 };
+        let parsed = match self.stride {
+            Some(stride) => c.record(stride).map(Parsed::Record),
+            None => c.header().map(Parsed::Header),
+        };
+        let item = match parsed {
+            Err(Failure::Short(minimum)) => return Ok(Parsed::NeedMore { minimum }),
+            Err(Failure::Header(e)) => return Err(ParseError::Header(e)),
+            Err(Failure::Corrupt) => return Err(ParseError::Corrupt),
+            Ok(item) => item,
+        };
+        self.offset = self
+            .offset
+            .checked_add(c.pos as u64)
+            .ok_or(ParseError::Corrupt)?;
+        if let Parsed::Header(h) = &item {
+            self.stride = Some(line_record_size(h.has_vbits()));
+        }
+        Ok(item)
+    }
+}
+
+enum Failure {
+    Short(usize),
+    Header(LogError),
+    Corrupt,
+}
+
 struct Cur<'a> {
     b: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Cur<'a> {
-    fn u8(&mut self) -> Option<u8> {
-        let v = *self.b.get(self.pos)?;
+    fn u8(&mut self) -> Result<u8, Failure> {
+        let v = *self.b.get(self.pos).ok_or(Failure::Short(self.pos + 1))?;
         self.pos += 1;
-        Some(v)
+        Ok(v)
     }
-    fn varint(&mut self) -> Option<u64> {
+
+    fn varint(&mut self) -> Result<u64, Failure> {
         let mut v = 0u64;
         for i in 0..10 {
             let b = self.u8()?;
             if i == 9 && b > 1 {
-                return None; // overflows u64 or overlong
+                return Err(Failure::Corrupt);
             }
             v |= ((b & 0x7f) as u64) << (7 * i);
             if b & 0x80 == 0 {
-                return Some(v);
+                return Ok(v);
             }
         }
-        None // more than 10 bytes
+        Err(Failure::Corrupt)
     }
-    fn small(&mut self) -> Option<u8> {
-        u8::try_from(self.varint()?).ok()
-    }
-    fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.pos.checked_add(n)?;
-        let s = self.b.get(self.pos..end)?;
-        self.pos = end;
-        Some(s)
-    }
-}
 
-impl<'a> LogReader<'a> {
-    pub fn new(bytes: &'a [u8]) -> Result<Self, LogError> {
-        if bytes.len() >= 4 && bytes[..4] != MAGIC {
-            return Err(LogError::BadMagic);
+    fn small(&mut self) -> Result<u8, Failure> {
+        u8::try_from(self.varint()?).map_err(|_| Failure::Corrupt)
+    }
+
+    fn length(&mut self) -> Result<usize, Failure> {
+        usize::try_from(self.varint()?).map_err(|_| Failure::Corrupt)
+    }
+
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8], Failure> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|&end| end <= isize::MAX as usize)
+            .ok_or(Failure::Corrupt)?;
+        let s = self.b.get(self.pos..end).ok_or(Failure::Short(end))?;
+        self.pos = end;
+        Ok(s)
+    }
+
+    fn header(&mut self) -> Result<Header<'a>, Failure> {
+        use Failure::Header as Bad;
+        if self.bytes(4)? != MAGIC {
+            return Err(Bad(LogError::BadMagic));
         }
-        let mut c = Cur { b: bytes, pos: 0 };
-        let magic = c.bytes(4).ok_or(LogError::TruncatedHeader)?;
-        if magic != MAGIC {
-            return Err(LogError::BadMagic);
-        }
-        let v = c.bytes(2).ok_or(LogError::TruncatedHeader)?;
+        let v = self.bytes(2)?;
         let version = u16::from_le_bytes([v[0], v[1]]);
         if !matches!(version, 1 | VERSION) {
-            return Err(LogError::UnsupportedVersion(version));
+            return Err(Bad(LogError::UnsupportedVersion(version)));
         }
-        let a = c.u8().ok_or(LogError::TruncatedHeader)?;
-        let arch = Arch::from_u8(a).ok_or(LogError::BadArch(a))?;
-        let line_size = c.u8().ok_or(LogError::TruncatedHeader)?;
+        let a = self.u8()?;
+        let arch = Arch::from_u8(a).ok_or(Bad(LogError::BadArch(a)))?;
+        let line_size = self.u8()?;
         if line_size as usize != LINE_SIZE {
-            return Err(LogError::BadLineSize(line_size));
+            return Err(Bad(LogError::BadLineSize(line_size)));
         }
-        let flags = if version == 1 {
-            0
-        } else {
-            c.u8().ok_or(LogError::TruncatedHeader)?
-        };
+        let flags = if version == 1 { 0 } else { self.u8()? };
         if flags & !HDR_NO_VBITS != 0 {
-            return Err(LogError::BadHeaderFlags(flags));
+            return Err(Bad(LogError::BadHeaderFlags(flags)));
         }
-        let load_base = c.varint().ok_or(LogError::TruncatedHeader)?;
-        let n = c.varint().ok_or(LogError::TruncatedHeader)? as usize;
-        let p = c.bytes(n).ok_or(LogError::TruncatedHeader)?;
-        let exe_path = std::str::from_utf8(p).map_err(|_| LogError::BadUtf8)?;
-        Ok(LogReader {
-            header: Header {
-                version,
-                flags,
-                arch,
-                line_size,
-                load_base,
-                exe_path,
-            },
-            body: &bytes[c.pos..],
+        let load_base = self.varint()?;
+        let n = self.length()?;
+        let exe_path = std::str::from_utf8(self.bytes(n)?).map_err(|_| Bad(LogError::BadUtf8))?;
+        Ok(Header {
+            version,
+            flags,
+            arch,
+            line_size,
+            load_base,
+            exe_path,
         })
     }
 
-    pub fn header(&self) -> &Header<'a> {
-        &self.header
-    }
-
-    pub fn records(&self) -> RecordIter<'a> {
-        RecordIter {
-            stride: line_record_size(self.header.has_vbits()),
-            c: Cur {
-                b: self.body,
-                pos: 0,
-            },
-            truncated: false,
-            done: false,
-        }
-    }
-}
-
-pub struct RecordIter<'a> {
-    stride: usize,
-    c: Cur<'a>,
-    truncated: bool,
-    done: bool,
-}
-
-impl<'a> RecordIter<'a> {
-    /// True once iteration stopped on a partial or corrupt trailing record.
-    pub fn truncated(&self) -> bool {
-        self.truncated
-    }
-
-    fn parse(&mut self) -> Option<Option<Record<'a>>> {
-        // Outer None = partial record; inner None = clean end.
-        let c = &mut self.c;
-        if c.pos >= c.b.len() {
-            return Some(None);
-        }
+    fn record(&mut self, stride: usize) -> Result<Record<'a>, Failure> {
+        let c = self;
         let tag = c.u8()?;
         let rec = match tag {
             TAG_STEP => {
                 let ip = c.varint()?;
                 let sp = c.varint()?;
                 let fp = c.varint()?;
-                let line = i32::try_from(unzigzag(c.varint()?)).ok()?;
+                let line = i32::try_from(unzigzag(c.varint()?)).map_err(|_| Failure::Corrupt)?;
                 let ret_reg = c.varint()?;
                 let flags = c.small()?;
                 if flags & !(FLAG_SUPERBLOCK_FIRST | FLAG_RET) != 0 {
-                    return None;
+                    return Err(Failure::Corrupt);
                 }
                 let n = c.varint()?;
-                let n_lines = u32::try_from(n).ok()?;
-                let lines = c.bytes(usize::try_from(n).ok()?.checked_mul(self.stride)?)?;
+                let n_lines = u32::try_from(n).map_err(|_| Failure::Corrupt)?;
+                let lines = c.bytes(
+                    usize::try_from(n)
+                        .map_err(|_| Failure::Corrupt)?
+                        .checked_mul(stride)
+                        .ok_or(Failure::Corrupt)?,
+                )?;
                 Record::Step {
                     ip,
                     sp,
@@ -291,7 +338,7 @@ impl<'a> RecordIter<'a> {
                 let kind = c.small()?;
                 let size = c.varint()?;
                 let addr = c.varint()?;
-                let n = c.varint()? as usize;
+                let n = c.length()?;
                 let message = c.bytes(n)?;
                 Record::Error {
                     kind,
@@ -302,7 +349,7 @@ impl<'a> RecordIter<'a> {
             }
             TAG_STDOUT => {
                 let fd = c.small()?;
-                let n = c.varint()? as usize;
+                let n = c.length()?;
                 Record::Stdout {
                     fd,
                     bytes: c.bytes(n)?,
@@ -310,28 +357,65 @@ impl<'a> RecordIter<'a> {
             }
             TAG_MAX_STEPS => Record::MaxSteps,
             TAG_END => Record::End {
-                exit_code: i32::try_from(unzigzag(c.varint()?)).ok()?,
+                exit_code: i32::try_from(unzigzag(c.varint()?)).map_err(|_| Failure::Corrupt)?,
             },
-            _ => return None, // unknown tag: nothing after it can be trusted
+            _ => return Err(Failure::Corrupt), // unknown tag: nothing after it can be trusted
         };
-        Some(Some(rec))
+        Ok(rec)
+    }
+}
+
+impl<'a> LogReader<'a> {
+    pub fn new(bytes: &'a [u8]) -> Result<Self, LogError> {
+        let mut c = Cur { b: bytes, pos: 0 };
+        let header = c.header().map_err(|e| match e {
+            Failure::Header(e) => e,
+            _ => LogError::TruncatedHeader,
+        })?;
+        Ok(Self {
+            header,
+            body: &bytes[c.pos..],
+        })
+    }
+
+    pub fn header(&self) -> &Header<'a> {
+        &self.header
+    }
+
+    pub fn records(&self) -> RecordIter<'a> {
+        RecordIter {
+            stride: line_record_size(self.header.has_vbits()),
+            c: Cur {
+                b: self.body,
+                pos: 0,
+            },
+            truncated: false,
+        }
+    }
+}
+
+pub struct RecordIter<'a> {
+    stride: usize,
+    c: Cur<'a>,
+    truncated: bool,
+}
+
+impl RecordIter<'_> {
+    /// True once iteration stopped on a partial or corrupt trailing record.
+    pub fn truncated(&self) -> bool {
+        self.truncated
     }
 }
 
 impl<'a> Iterator for RecordIter<'a> {
     type Item = Record<'a>;
     fn next(&mut self) -> Option<Record<'a>> {
-        if self.done {
+        if self.truncated || self.c.pos == self.c.b.len() {
             return None;
         }
-        match self.parse() {
-            Some(Some(r)) => Some(r),
-            Some(None) => {
-                self.done = true;
-                None
-            }
-            None => {
-                self.done = true;
+        match self.c.record(self.stride) {
+            Ok(r) => Some(r),
+            Err(_) => {
                 self.truncated = true;
                 None
             }
