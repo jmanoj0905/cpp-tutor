@@ -42,7 +42,7 @@ fn recording() -> Recording {
         end_error: None,
         stages: None,
         limits: runner::Limits::legacy(),
-        stopped: false,
+        stopped: None,
     }
 }
 

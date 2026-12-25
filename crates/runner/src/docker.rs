@@ -6,7 +6,7 @@ use crate::{
 };
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
@@ -283,6 +283,7 @@ impl WarmContainer {
         // An agent that died between runs (or mid-run, before reporting)
         // is restarted and the job sent again, once.
         let mut retried = false;
+        let started = Instant::now();
         let mut live = Live {
             sink,
             pump: None,
@@ -302,7 +303,7 @@ impl WarmContainer {
             let sent = writeln!(agent.stdin, "{} {}", req.lang.arg(), limits.max_steps)
                 .and_then(|_| agent.stdin.flush());
             let run = match sent {
-                Ok(()) => self.watch(agent, cancel, progress, &target, wall, &mut live),
+                Ok(()) => self.watch(agent, cancel, progress, &target, (started, wall), &mut live),
                 Err(_) => Watched::Ended(JobEnd::AgentLost),
             };
             match run {
@@ -359,8 +360,7 @@ impl WarmContainer {
             Watched::Ended(JobEnd::Done(code)) => (Some(code), None),
             Watched::Ended(JobEnd::AgentLost) => unreachable!("handled above"),
             Watched::LogBudget(code) => (code, Some("ok")),
-            // Reopening the log reaches the same cap, so it can be cached.
-            Watched::Stopped(StopReason::DisplayCap) => (None, Some("ok")),
+            Watched::Stopped(StopReason::DisplayCap) => (None, Some(super::DISPLAY_CAP_STATUS)),
             Watched::Stopped(StopReason::User) => (None, Some(super::STOPPED_STATUS)),
             Watched::WallTimeout(true) => {
                 clean(&mut slot);
@@ -384,23 +384,10 @@ impl WarmContainer {
             let _ = fs::remove_dir_all(&target);
             return Err(RecordError::Cancelled);
         }
-        // The rest of a live log goes after what was already shown.
-        while live.advance()? {}
-        for (fname, to) in [
-            ("usercode.exe", "usercode.exe"),
-            ("run.tlog", "run.tlog"),
-            ("valgrind.log", "valgrind.log"),
-            ("program.stdout", "program.stdout"),
-            ("program.stderr", "program.stderr"),
-            ("gcc.stderr", "gcc.stderr"),
-            ("timings", "timings"),
-            ("record.stdout", "docker.stdout"),
-            ("record.stderr", "docker.stderr"),
-        ] {
-            let from = self.scratch.join(fname);
-            if plain_len(&from).is_some() && !live.owns(&target.join(to)) {
-                fs::copy(from, target.join(to))?;
-            }
+        if let Err(e) = self.collect(&mut live, &target) {
+            clean(&mut slot);
+            let _ = fs::remove_dir_all(&target);
+            return Err(e.into());
         }
         // Stopped before it recorded anything: there is nothing to keep.
         if word.is_some() && !target.join("run.tlog").is_file() && cancel.stopping().is_some() {
@@ -426,7 +413,11 @@ impl WarmContainer {
                     .iter()
                     .all(|f| target.join(f).is_file()) =>
             {
-                "ok"
+                if super::is_complete(&target.join("run.tlog")) {
+                    "ok"
+                } else {
+                    super::CUT_STATUS
+                }
             }
             Some(2) if super::has_diagnostics(&target) => "compile_error",
             _ => {
@@ -437,22 +428,59 @@ impl WarmContainer {
             }
         };
         fs::write(target.join("status"), word)?;
-        if use_cache {
-            if final_dir.exists() {
-                let _ = fs::remove_dir_all(&target);
-            } else if let Err(e) = fs::rename(&target, &final_dir) {
-                if !final_dir.join(super::STATUS_FILE).is_file() {
-                    return Err(e.into());
-                }
-                let _ = fs::remove_dir_all(&target);
+        // A run that was already shown keeps its own files even if another
+        // process finished the same program first; a stopped one is only
+        // for whoever stopped it.
+        let mut dir = target;
+        if use_cache && word != super::STOPPED_STATUS {
+            if !final_dir.exists() && fs::rename(&dir, &final_dir).is_ok() {
+                dir = final_dir;
+            } else if live.pump.is_none() && final_dir.join(super::STATUS_FILE).is_file() {
+                let _ = fs::remove_dir_all(&dir);
+                dir = final_dir;
             }
-            super::enforce_cap(&self.runs, super::DEFAULT_CACHE_CAP)?;
-            progress(Phase::Done);
-            return with_stages(recording_at(final_dir, req.lang, limits), stages);
         }
         super::enforce_cap(&self.runs, super::DEFAULT_CACHE_CAP)?;
         progress(Phase::Done);
-        with_stages(recording_at(target, req.lang, limits), stages)
+        with_stages(recording_at(dir, req.lang, limits), stages)
+    }
+
+    /// Copies what the finished run left in the scratch directory.
+    fn collect(&self, live: &mut Live, target: &std::path::Path) -> std::io::Result<()> {
+        // The rest of a live log goes after what was already shown.
+        while live.advance()? {}
+        if let Some(pump) = &live.pump {
+            fs::write(target.join("usercode.exe"), pump.exe())?;
+        }
+        for (fname, to, most) in [
+            ("usercode.exe", "usercode.exe", u64::MAX),
+            ("run.tlog", "run.tlog", u64::MAX),
+            ("valgrind.log", "valgrind.log", AUX_MAX),
+            // The log holds the output too; these are for people.
+            ("program.stdout", "program.stdout", AUX_MAX),
+            ("program.stderr", "program.stderr", AUX_MAX),
+            ("gcc.stderr", "gcc.stderr", AUX_MAX),
+            ("timings", "timings", AUX_MAX),
+            ("record.stdout", "docker.stdout", AUX_MAX),
+            ("record.stderr", "docker.stderr", AUX_MAX),
+        ] {
+            let (from, to) = (self.scratch.join(fname), target.join(to));
+            let Some(len) = plain_len(&from) else {
+                continue;
+            };
+            if live.pump.is_some() && matches!(fname, "usercode.exe" | "run.tlog") {
+                continue;
+            }
+            if len <= most {
+                fs::copy(from, to)?;
+            } else {
+                std::io::copy(
+                    &mut fs::File::open(from)?.take(most),
+                    &mut fs::File::create(to)?,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Waits for the agent's `done` line for the job just sent, checking
@@ -464,10 +492,9 @@ impl WarmContainer {
         cancel: &CancelToken,
         progress: &dyn Fn(Phase),
         target: &std::path::Path,
-        wall: &WallLimit,
+        (started, wall): (Instant, &WallLimit),
         live: &mut Live,
     ) -> Watched {
-        let started = Instant::now();
         let mut recording = false;
         let mut log_budget = false;
         let mut first_seen = None;
@@ -531,6 +558,9 @@ fn with_stages(
 /// How often a running job is looked at.
 const POLL: Duration = Duration::from_millis(10);
 
+/// How much of each diagnostic and output file is kept with a run.
+const AUX_MAX: u64 = 4 << 20;
+
 /// No log header is longer (it names the executable, `./usercode.exe`), so
 /// a log past this has its first step on the way.
 const LOG_HEADER_MAX: u64 = 64;
@@ -554,10 +584,6 @@ impl Live<'_> {
         };
         sink(growth);
         Ok(true)
-    }
-    /// Whether `path` is the live copy, which must not be written again.
-    fn owns(&self, path: &std::path::Path) -> bool {
-        self.pump.as_ref().is_some_and(|p| p.path() == path)
     }
 }
 

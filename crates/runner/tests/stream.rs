@@ -76,7 +76,7 @@ fn first_steps_arrive_while_the_program_sleeps() {
     assert_eq!(last.available, whole.len() as u64);
     assert!(whole.starts_with(&prefix(first)));
     assert!(seen.windows(2).all(|w| w[0].1.available < w[1].1.available));
-    assert!(!rec.stopped && rec.dir.join("status").is_file());
+    assert!(rec.stopped.is_none() && rec.dir.join("status").is_file());
     rec.remove_dir().unwrap();
     // What went live stays readable without its directory.
     assert_eq!(prefix(last), whole);
@@ -128,7 +128,7 @@ fn stop_keeps_the_prefix_and_cancel_discards_it() {
         })
     };
     let rec = run(&token, &|| token.stop(StopReason::User)).unwrap();
-    assert!(rec.stopped);
+    assert_eq!(rec.stopped, Some(StopReason::User));
     assert!(steps(&std::fs::read(&rec.log).unwrap()).0 > 0);
     let key = runner::run_key_for(&req, warm.image_id());
     assert!(!runner::is_cached(&key), "a stopped run is not reused");
@@ -139,7 +139,28 @@ fn stop_keeps_the_prefix_and_cancel_discards_it() {
     // A display-cap stop is a property of the program: it is reused.
     let token = CancelToken::new();
     let rec = run(&token, &|| token.stop(StopReason::DisplayCap)).unwrap();
-    assert!(!rec.stopped && runner::is_cached(&key));
+    assert!(runner::is_cached(&key));
+    // Served again with its reason.
+    let again = run(&CancelToken::new(), &|| panic!("a cache hit")).unwrap();
+    assert_eq!(
+        (rec.stopped, again.stopped),
+        (Some(StopReason::DisplayCap), Some(StopReason::DisplayCap))
+    );
+    // A second process recording the same program: the one already shown
+    // keeps its own files.
+    let copy = again.dir.with_extension("aside");
+    std::fs::rename(&again.dir, &copy).unwrap();
+    let token = CancelToken::new();
+    let mine = run(&token, &|| {
+        if !again.dir.exists() {
+            std::fs::rename(&copy, &again.dir).unwrap();
+        }
+        token.stop(StopReason::DisplayCap)
+    })
+    .unwrap();
+    assert_ne!(mine.dir, again.dir);
+    assert!(mine.log.is_file() && again.log.is_file());
+    mine.remove_dir().unwrap();
     rec.remove_dir().unwrap();
 }
 
@@ -166,4 +187,61 @@ fn the_instruction_limit_is_the_requested_one() {
         rec.remove_dir().unwrap();
     }
     assert!(counts[0] < 100 && counts[1] > 50 * counts[0] && counts[2] > 90 * counts[1]);
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn a_killed_recorder_is_shown_but_never_cached() {
+    let warm = warm();
+    let src = "#include <cstdlib>\nint main() {\n  int x = 1;\n  x++;\n  \
+               system(\"kill -9 $PPID\");\n  return x;\n}\n";
+    let req = request(src, Limits::legacy());
+    let rec = warm
+        .record(&req, &CancelToken::new(), &|_| {})
+        .expect("a recording");
+    assert!(steps(&std::fs::read(&rec.log).unwrap()).0 > 0);
+    assert!(!runner::is_cached(&runner::run_key_for(
+        &req,
+        warm.image_id()
+    )));
+    rec.remove_dir().unwrap();
+}
+
+/// A forked child runs the same instrumented code with a copy of the
+/// recorder's buffer; only the parent may write the log.
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn a_forked_child_adds_nothing_to_the_log() {
+    let warm = warm();
+    let src = "#include <sys/wait.h>\n#include <unistd.h>\nint main() {\n  int x = 1;\n  \
+               if (fork() == 0) {\n    for (int i = 0; i < 5000; i++)\n      x++;\n    \
+               write(1, \"child\", 5);\n    _exit(0);\n  }\n  wait(nullptr);\n  \
+               write(1, \"parent\", 6);\n  return 0;\n}\n";
+    let rec = warm
+        .record_uncached(
+            &request(src, Limits::raised()),
+            &CancelToken::new(),
+            &|_| {},
+        )
+        .unwrap();
+    let log = std::fs::read(&rec.log).unwrap();
+    let mut lines = Vec::new();
+    let mut out = Vec::new();
+    let mut ends = 0;
+    let mut records = LogReader::new(&log).unwrap().records();
+    for r in records.by_ref() {
+        match r {
+            Record::Step { line, .. } => lines.push(line),
+            Record::Stdout { fd: 1, bytes } => out.extend_from_slice(bytes),
+            Record::End { .. } => ends += 1,
+            _ => {}
+        }
+    }
+    assert!(!records.truncated());
+    assert_eq!(
+        (ends, String::from_utf8(out).unwrap().as_str()),
+        (1, "parent")
+    );
+    assert!(lines.contains(&11) && !lines.contains(&7), "{lines:?}");
+    rec.remove_dir().unwrap();
 }

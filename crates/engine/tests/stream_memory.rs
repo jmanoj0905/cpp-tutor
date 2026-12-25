@@ -196,7 +196,7 @@ fn completed_cut_recording_uses_the_available_pie_sample() {
         end_error: None,
         stages: None,
         limits: runner::Limits::legacy(),
-        stopped: false,
+        stopped: None,
     };
     std::fs::create_dir(&rec.dir).unwrap();
     std::fs::write(

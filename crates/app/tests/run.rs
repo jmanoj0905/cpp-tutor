@@ -41,7 +41,7 @@ fn compile_error_marks_line_and_stays_in_edit() {
         end_error: None,
         stages: None,
         limits: runner::Limits::legacy(),
-        stopped: false,
+        stopped: None,
     };
     let (s, e) = reduce(&RunState::Compiling, RunEvent::Recorded(Ok(r)));
     assert!(matches!(s, RunState::CompileError { line: Some(5), .. }));

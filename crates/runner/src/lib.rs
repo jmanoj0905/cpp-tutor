@@ -96,8 +96,8 @@ pub struct Recording {
     /// The limits it was recorded under; the engine shows at most
     /// `limits.display_cap` rows.
     pub limits: Limits,
-    /// The user stopped it, so the log is a prefix of the run.
-    pub stopped: bool,
+    /// Why the run was ended early, if it was: the log is then a prefix.
+    pub stopped: Option<StopReason>,
 }
 
 /// When each stage of one run finished, relative to the instant the
@@ -288,6 +288,14 @@ const WALL_TIMEOUT_STATUS: &str = "wall_timeout";
 /// The status of a run the user stopped: used once, never served again.
 const STOPPED_STATUS: &str = "stopped";
 
+/// The status of a run ended because its log held more rows than are shown.
+/// The program always gets there, so it is served from the cache.
+const DISPLAY_CAP_STATUS: &str = "display_cap";
+
+/// The status of a run whose log just stops, for no reason the host knows
+/// (the recorder was killed, or the disk filled up): never served again.
+const CUT_STATUS: &str = "cut";
+
 /// A run's wall-clock limit that another thread can raise while it runs:
 /// a speculative run starts with a short limit, and adopting it lifts the
 /// limit to [`WALL_TIMEOUT`].
@@ -329,10 +337,26 @@ pub fn run_key_for(req: &RecordRequest, image_id: &str) -> String {
 /// Whether `dir` holds a finished run the cache will serve.
 fn servable(dir: &Path) -> bool {
     fs::read_to_string(dir.join(STATUS_FILE)).is_ok_and(|s| match s.trim() {
-        WALL_TIMEOUT_STATUS | STOPPED_STATUS => false,
+        WALL_TIMEOUT_STATUS | STOPPED_STATUS | CUT_STATUS => false,
         "compile_error" => has_diagnostics(dir),
         _ => true,
     })
+}
+
+/// Whether `log` ends in the record a finished recording ends in.
+fn is_complete(log: &Path) -> bool {
+    use tracelog::{Parsed, PrefixCursor, Record};
+    let Ok(bytes) = fs::read(log) else {
+        return false;
+    };
+    let mut cursor = PrefixCursor::new();
+    loop {
+        match cursor.push(&bytes[cursor.offset() as usize..]) {
+            Ok(Parsed::Record(Record::End { .. } | Record::MaxSteps)) => return true,
+            Ok(Parsed::NeedMore { .. }) | Err(_) => return false,
+            Ok(_) => {}
+        }
+    }
 }
 
 /// Whether the compiler left a message. An exit status of 2 without one is
@@ -416,7 +440,11 @@ fn recording_at(dir: PathBuf, lang: Lang, limits: &Limits) -> Result<Recording, 
         end_error,
         stages: None,
         limits: *limits,
-        stopped: status.trim() == STOPPED_STATUS,
+        stopped: match status.trim() {
+            STOPPED_STATUS => Some(StopReason::User),
+            DISPLAY_CAP_STATUS => Some(StopReason::DisplayCap),
+            _ => None,
+        },
     })
 }
 
@@ -703,7 +731,11 @@ fn run_container(
     let _ = feeder.join();
 
     let word = status_word(status.map(|s| s.code()), wall_timeout)
-        .filter(|w| *w != "compile_error" || has_diagnostics(dir));
+        .filter(|w| *w != "compile_error" || has_diagnostics(dir))
+        .map(|w| match w {
+            "ok" if status.is_some() && !is_complete(&log) => CUT_STATUS,
+            w => w,
+        });
     word.ok_or_else(|| RecordError::Recorder {
         status: status.and_then(|s| s.code()),
         stderr: fs::read_to_string(dir.join("docker.stderr")).unwrap_or_default(),

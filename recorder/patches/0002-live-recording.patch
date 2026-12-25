@@ -24,7 +24,15 @@ diff --git a/memcheck/mc_main.c b/memcheck/mc_main.c
 diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
 --- a/memcheck/mc_recorder.c
 +++ b/memcheck/mc_recorder.c
-@@ -36,6 +36,9 @@
+@@ -17,6 +17,7 @@
+ #include "pub_tool_libcbase.h"
+ #include "pub_tool_libcfile.h"
+ #include "pub_tool_libcprint.h"
++#include "pub_tool_libcproc.h"
+ #include "pub_tool_machine.h"
+ #include "pub_tool_mallocfree.h"
+ #include "pub_tool_options.h"
+@@ -36,6 +37,9 @@
  Bool  MC_(rec_enabled)        = False;
  HChar MC_(rec_source_filename)[256];
  const HChar* MC_(rec_log_path) = NULL;
@@ -34,7 +42,7 @@ diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
  
  #define REC_TAG_STEP      1
  #define REC_TAG_ALLOC     2
-@@ -48,15 +51,22 @@
+@@ -48,15 +52,22 @@
  #define REC_LINE   64
  #define REC_MASK   (~(Addr)(REC_LINE - 1))
  
@@ -60,7 +68,7 @@ diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
  static Bool  rec_any_step = False;
  static UWord rec_last_line = 0;
  static Addr  rec_last_sp = 0, rec_last_fp = 0;
-@@ -69,7 +79,16 @@
+@@ -69,7 +80,16 @@
  {
     while (n > 0) {
        Int w = VG_(write)(rec_fd, p, n);
@@ -78,7 +86,7 @@ diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
        p += w;
        n -= (UInt)w;
     }
-@@ -372,6 +391,20 @@
+@@ -372,6 +392,20 @@
     MC_(rec_enabled) = False;
  }
  
@@ -99,7 +107,7 @@ diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
  /* One dirty call per instrumented user-code IMark.  Arguments are passed
     by value from the IR (regparms 0: six args fit amd64 and arm64). */
  void MC_(rec_step) ( Addr ip, ULong ret_reg, ULong sp, ULong fp,
-@@ -381,7 +414,7 @@
+@@ -381,7 +415,7 @@
     if (!MC_(rec_enabled)) return;
  
     rec_n_steps++;
@@ -108,7 +116,7 @@ diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
        rec_u8(REC_TAG_MAX_STEPS);
        rec_close();
        VG_(exit)(0);
-@@ -417,6 +450,7 @@
+@@ -417,6 +451,7 @@
     rec_varint(ret_reg);
     rec_varint(flags);
     rec_emit_lines();
@@ -116,7 +124,7 @@ diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
  }
  
  void MC_(rec_alloc) ( Addr a, SizeT szB, UInt kind, Bool bytes_written,
-@@ -466,6 +500,27 @@
+@@ -466,6 +501,30 @@
  void MC_(rec_pre_syscall) ( ThreadId tid, UInt sysno, UWord* args,
                              UInt nArgs )
  {
@@ -131,6 +139,9 @@ diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
 +      case __NR_futex:
 +      case __NR_wait4:
 +      case __NR_waitid:
++      case __NR_epoll_pwait:
++      case __NR_rt_sigsuspend:
++      case __NR_rt_sigtimedwait:
 +#     if defined(VGA_amd64)
 +      case __NR_poll:
 +      case __NR_select:
@@ -144,3 +155,28 @@ diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
  }
  
  void MC_(rec_post_syscall) ( ThreadId tid, UInt sysno, UWord* args,
+@@ -526,6 +585,16 @@
+    return 0;
+ }
+ 
++/* A forked child runs the same instrumented code with a copy of the
++   buffer. The log is the parent's alone. */
++static void rec_fork_child ( ThreadId tid )
++{
++   rec_n = 0;
++   if (rec_fd >= 0) VG_(close)(rec_fd);
++   rec_fd = -1;
++   MC_(rec_enabled) = False;
++}
++
+ void MC_(rec_init) ( void )
+ {
+    SysRes r;
+@@ -547,6 +616,7 @@
+    }
+    rec_fd = (Int)sr_Res(r);
+    rec_ht_init(4096);
++   VG_(atfork)(NULL, NULL, rec_fork_child);
+    MC_(rec_enabled) = True;
+ 
+    rec_put(magic, 4);

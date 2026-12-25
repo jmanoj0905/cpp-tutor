@@ -9,7 +9,7 @@
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -40,7 +40,6 @@ pub struct Growth {
 pub(crate) struct Pump {
     from: File,
     to: File,
-    to_path: PathBuf,
     copied: u64,
     first_seen: Instant,
     files: Arc<LiveFiles>,
@@ -54,23 +53,42 @@ pub(crate) fn plain_len(path: &Path) -> Option<u64> {
         .map(|m| m.len())
 }
 
+/// Opens a plain file, never through a link.
+fn open_plain(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NOFOLLOW: i32 = if cfg!(target_os = "macos") {
+        0x100
+    } else if cfg!(target_arch = "aarch64") {
+        0x8000
+    } else {
+        0x20000
+    };
+    let f = File::options()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(path)?;
+    if f.metadata()?.is_file() {
+        Ok(f)
+    } else {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
+}
+
 impl Pump {
     /// Starts copying `scratch`'s log to `target`, with its executable.
     pub fn start(scratch: &Path, target: &Path, first_seen: Instant) -> io::Result<Pump> {
-        let (exe, log) = (scratch.join("usercode.exe"), scratch.join("run.tlog"));
-        if plain_len(&exe).is_none() || plain_len(&log).is_none() {
-            return Err(io::ErrorKind::NotFound.into());
-        }
+        let from = open_plain(&scratch.join("run.tlog"))?;
+        let mut exe = Vec::new();
+        open_plain(&scratch.join("usercode.exe"))?.read_to_end(&mut exe)?;
         let to_path = target.join("run.tlog");
         let to = File::create(&to_path)?;
         Ok(Pump {
-            from: File::open(&log)?,
+            from,
             files: Arc::new(LiveFiles {
-                exe: fs::read(&exe)?,
+                exe,
                 log: File::open(&to_path)?,
             }),
             to,
-            to_path,
             copied: 0,
             first_seen,
         })
@@ -81,6 +99,10 @@ impl Pump {
     pub fn advance(&mut self, limit: u64) -> io::Result<Option<Growth>> {
         let room = limit.saturating_sub(self.copied);
         let before = self.copied;
+        if self.from.metadata()?.len() < self.copied {
+            // The program truncated its own recording.
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         // Bounded per call, so the watchdog keeps running.
         let mut left = room.min(8 << 20);
         let mut buf = vec![0u8; 256 << 10];
@@ -101,8 +123,8 @@ impl Pump {
         }))
     }
 
-    pub fn path(&self) -> &Path {
-        &self.to_path
+    pub fn exe(&self) -> &[u8] {
+        &self.files.exe
     }
 }
 
@@ -110,6 +132,7 @@ impl Pump {
 mod tests {
     use super::*;
     use std::os::unix::fs::FileExt;
+    use std::path::PathBuf;
 
     fn dirs(name: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("pump-{name}-{}", std::process::id()));

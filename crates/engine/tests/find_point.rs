@@ -37,7 +37,7 @@ fn session() -> Session {
         end_error: None,
         stages: None,
         limits: runner::Limits::legacy(),
-        stopped: false,
+        stopped: None,
     })
     .unwrap();
     let _ = fs::remove_dir_all(dir);
