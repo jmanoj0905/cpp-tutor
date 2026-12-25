@@ -18,7 +18,7 @@ use engine::frames::CallSites;
 use engine::json::JsonWriter;
 use engine::model::{write_memory_json, CellArena};
 use engine::program::Program;
-use engine::steps::build_model_steps;
+use engine::steps::{build_model_steps, DISPLAY_CAP};
 use engine::CHECKPOINT_EVERY;
 use flate2::read::GzDecoder;
 use std::hint::black_box;
@@ -62,7 +62,7 @@ fn bench_10k(c: &mut Criterion) {
         syms: &prog.syms,
         sites: &sites,
     };
-    let seq = build_model_steps(inp, &src, None);
+    let seq = build_model_steps(inp, &src, None, DISPLAY_CAP);
     let mut dec = StepDecoder::default();
     let mut arena = CellArena::default();
     // The row with the most cells; among those, the furthest from a
@@ -141,7 +141,7 @@ fn bench_dag(c: &mut Criterion) {
         syms: &prog.syms,
         sites: &sites,
     };
-    let seq = build_model_steps(inp, &src, None);
+    let seq = build_model_steps(inp, &src, None, DISPLAY_CAP);
     eprintln!(
         "shortestPathDAG: {} raw steps, {} rows",
         trace.len(),

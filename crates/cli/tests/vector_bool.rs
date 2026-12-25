@@ -38,6 +38,7 @@ fn big_vector_bool_decodes_every_word() {
         src: std::fs::read_to_string(&path).unwrap(),
         lang: Lang::Cpp,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     };
     let rec = runner::record(&req, &CancelToken::new(), &|_| {}).unwrap();
     assert!(rec.compile_error.is_none());

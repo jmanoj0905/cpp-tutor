@@ -6,7 +6,7 @@
 use engine::decode::Inputs;
 use engine::frames::CallSites;
 use engine::program::Program;
-use engine::steps::{build_model_steps, log_cut, Label, StepSequence};
+use engine::steps::{build_model_steps, log_cut, Label, StepSequence, DISPLAY_CAP};
 use engine::Trace;
 use flate2::read::GzDecoder;
 use std::io::Read;
@@ -41,7 +41,7 @@ fn steps(exe: &[u8], log: &[u8], src: &str) -> Summary {
         syms: &prog.syms,
         sites: &sites,
     };
-    let s: StepSequence = build_model_steps(inp, src, None);
+    let s: StepSequence = build_model_steps(inp, src, None, DISPLAY_CAP);
     let rows = (0..s.rows.len())
         .map(|i| (s.rows[i].raw, s.rows[i].line, s.event_name(i)))
         .collect();

@@ -36,6 +36,7 @@ fn timings_present_after_record() {
         src,
         lang: Lang::Cpp,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     };
     let warm = WarmContainer::start().expect("warm container");
     let rec = warm

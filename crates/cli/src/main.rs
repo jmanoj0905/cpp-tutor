@@ -9,20 +9,23 @@
 //!   cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]
 //!                                           per-stage run timeline
 //!                                           (default: the six timing fixtures)
+//!   Limits, for `record` and `show`: --limits legacy|raised, or
+//!   --max-steps <n> (instructions recorded) and --display-cap <n> (rows).
 //!   cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>] [--report <out.html>]
 //!                                           compare web and desktop UI scenes
 
-use cpp_tutor_cli::record::{record, Lang};
+use cpp_tutor_cli::record::{record_with, Lang, LimitArgs};
 use cpp_tutor_cli::{bench, gate, show, uidiff};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>]\n       \
+const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>] [limits]\n       \
                      cpp-tutor gate [--group g]... [--only a,b] [--steps-only | --analyses [--kind calls|shapes|graph|heap|dp]] [--dump] [--jobs n]\n       \
-                     cpp-tutor show <file> [--step n] [--stdin <s>]\n       \
+                     cpp-tutor show <file> [--step n] [--stdin <s>] [limits]\n       \
                      cpp-tutor bench [--runs n] [file...]\n       \
                      cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]\n       \
-                     cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>] [--report <out.html>]";
+                     cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>] [--report <out.html>]\n\
+                     limits: --limits legacy|raised, or --max-steps <n> and/or --display-cap <n>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,8 +45,20 @@ fn main() -> ExitCode {
 fn cmd_record(args: &[String]) -> ExitCode {
     let mut file: Option<PathBuf> = None;
     let mut stdin = String::new();
+    let mut limits = LimitArgs::default();
     let mut i = 0;
     while i < args.len() {
+        match limits.take(&args[i], args.get(i + 1)) {
+            Ok(true) => {
+                i += 2;
+                continue;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("{e}\n{USAGE}");
+                return ExitCode::from(64);
+            }
+        }
         match args[i].as_str() {
             "--stdin" => {
                 let Some(s) = args.get(i + 1) else {
@@ -74,7 +89,14 @@ fn cmd_record(args: &[String]) -> ExitCode {
             return ExitCode::from(66);
         }
     };
-    match record(&src, Lang::from_path(&file), &stdin) {
+    let limits = match limits.finish() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return ExitCode::from(64);
+        }
+    };
+    match record_with(&src, Lang::from_path(&file), &stdin, &limits) {
         Ok(rec) => {
             println!("{}", rec.dir.display());
             if let Some(ce) = rec.compile_error {
@@ -166,8 +188,20 @@ fn cmd_gate(args: &[String]) -> ExitCode {
 fn cmd_show(args: &[String]) -> ExitCode {
     let mut file: Option<PathBuf> = None;
     let (mut step, mut stdin) = (0usize, String::new());
+    let mut limits = LimitArgs::default();
     let mut i = 0;
     while i < args.len() {
+        match limits.take(&args[i], args.get(i + 1)) {
+            Ok(true) => {
+                i += 2;
+                continue;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("{e}\n{USAGE}");
+                return ExitCode::from(64);
+            }
+        }
         match args[i].as_str() {
             "--step" | "--stdin" => {
                 let Some(v) = args.get(i + 1) else {
@@ -201,7 +235,14 @@ fn cmd_show(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(64);
     };
-    match show::show(&file, step, &stdin) {
+    let limits = match limits.finish() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return ExitCode::from(64);
+        }
+    };
+    match show::show(&file, step, &stdin, &limits) {
         Ok(json) => {
             println!("{json}");
             ExitCode::SUCCESS

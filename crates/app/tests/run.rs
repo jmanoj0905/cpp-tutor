@@ -5,6 +5,7 @@ fn start() -> RunEvent {
         src: "int main(){}".into(),
         lang: Lang::Cpp,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     })
 }
 #[test]
@@ -39,6 +40,8 @@ fn compile_error_marks_line_and_stays_in_edit() {
         }),
         end_error: None,
         stages: None,
+        limits: runner::Limits::legacy(),
+        stopped: false,
     };
     let (s, e) = reduce(&RunState::Compiling, RunEvent::Recorded(Ok(r)));
     assert!(matches!(s, RunState::CompileError { line: Some(5), .. }));
@@ -74,6 +77,7 @@ fn req(src: &str) -> RecordRequest {
         src: src.into(),
         lang: Lang::Cpp,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     }
 }
 

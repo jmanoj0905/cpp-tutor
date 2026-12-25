@@ -2,7 +2,9 @@
 # cpp-tutor recorder: compile /work/usercode.<ext>, then run it under the
 # patched Memcheck, writing the tracelog to /work/run.tlog.
 #
-#   record.sh c|cpp        (stdin is passed through to the program)
+#   record.sh c|cpp [max]  (stdin is passed through to the program; max is
+#                          how many user-code instructions to record,
+#                          30000 by default)
 #   record.sh pch c|cpp <header>...
 #                          image build only: precompile each header into
 #                          /opt/pch/<std>/<header>.gch with the same flags
@@ -49,13 +51,17 @@ if [ "$MODE" = pch ]; then
   rm -rf "$TMP"
   exit 0
 fi
+MAX_STEPS="${2:-30000}"
+case "$MAX_STEPS" in
+  *[!0-9]*) echo "record.sh: bad instruction limit '$MAX_STEPS'" >&2; exit 64 ;;
+esac
 cd /work || exit 64
 stamp() { echo "$1 $(date +%s%N)" >> /work/timings; }
 
 case "$LANG_ARG" in
   c)   CC=gcc; STD="-std=${CPP_TUTOR_C_STD:-c17}";   SRC=usercode.c ;;
   cpp) CC=g++; STD="-std=${CPP_TUTOR_CXX_STD:-c++17}"; SRC=usercode.cpp ;;
-  *)   echo "usage: record.sh c|cpp" >&2; exit 64 ;;
+  *)   echo "usage: record.sh c|cpp [max]" >&2; exit 64 ;;
 esac
 
 rm -f usercode.exe run.tlog valgrind.log program.stdout program.stderr gcc.stderr timings
@@ -80,6 +86,7 @@ stamp compile_end
 stamp valgrind_start
 stdbuf -o0 "$VG" --tool=memcheck --leak-check=no --read-inline-info=no \
   --source-filename="$SRC" --tracelog=/work/run.tlog \
+  --rec-max-steps="$MAX_STEPS" \
   --log-file=/work/valgrind.log \
   ./usercode.exe > program.stdout 2> program.stderr
 stamp record_end
@@ -93,7 +100,7 @@ if [ ! -f run.tlog ] || [ "$(wc -c < run.tlog)" -lt 10 ]; then
   exit 3
 fi
 # (Only valgrind.log: the program's own stderr may say anything.)
-VG_FAIL="the 'impossible' happened|VALGRIND INTERNAL ERROR|Assertion '.*' failed|Valgrind's memory management: out of memory|cannot open --tracelog|--tracelog requires"
+VG_FAIL="the 'impossible' happened|VALGRIND INTERNAL ERROR|Assertion '.*' failed|Valgrind's memory management: out of memory|cannot open --tracelog|--tracelog requires|tracelog write failed"
 if grep -qE "$VG_FAIL" valgrind.log 2>/dev/null; then
   echo "record.sh: valgrind failed:" >&2
   grep -E "$VG_FAIL" valgrind.log >&2

@@ -4,7 +4,7 @@ use engine::json::JsonWriter;
 use engine::model::{write_memory_json, CellArena, VisualMemory};
 use engine::program::Program;
 use engine::session::Session;
-use engine::steps::build_model_steps;
+use engine::steps::{build_model_steps, DISPLAY_CAP};
 use runner::Recording;
 use std::fs;
 use std::io::Read;
@@ -41,6 +41,8 @@ fn recording() -> Recording {
         compile_error: None,
         end_error: None,
         stages: None,
+        limits: runner::Limits::legacy(),
+        stopped: false,
     }
 }
 
@@ -74,7 +76,7 @@ fn session_open_matches_cli_show_for_loops_returns() {
         syms: &program.syms,
         sites: &sites,
     };
-    let steps = build_model_steps(inputs, &source, None);
+    let steps = build_model_steps(inputs, &source, None, DISPLAY_CAP);
     assert_eq!(session.rows(), steps.rows.len());
 
     let mut expected_arena = CellArena::default();

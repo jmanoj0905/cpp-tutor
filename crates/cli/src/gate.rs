@@ -37,7 +37,7 @@ use engine::frames::{frames_at, CallSites, UNKNOWN};
 use engine::json::JsonWriter;
 use engine::model::{write_memory_json, CellArena};
 use engine::program::Program;
-use engine::steps::build_model_steps;
+use engine::steps::{build_model_steps, DISPLAY_CAP};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -2381,7 +2381,7 @@ pub fn run_engine(
         sites: &sites,
     };
     let t0 = Instant::now();
-    let seq = build_model_steps(inp, source, end_error);
+    let seq = build_model_steps(inp, source, end_error, DISPLAY_CAP);
     let steps_time = t0.elapsed();
 
     let mut dec = StepDecoder::default();

@@ -34,6 +34,7 @@ fn every_visible_link_has_a_port_and_target() {
             src: fs::read_to_string(&path).unwrap(),
             lang: Lang::from_path(&path),
             stdin: String::new(),
+            limits: runner::Limits::legacy(),
         };
         let rec = warm.record(&req, &CancelToken::new(), &|_| {}).unwrap();
         if rec.compile_error.is_some() {

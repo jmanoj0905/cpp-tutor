@@ -230,7 +230,7 @@ pub fn build_steps<'a>(
     fingerprint: impl FnMut(&StepRow) -> u64,
     source: &str,
 ) -> StepSequence<'a> {
-    build_steps_with(trace, frames, fingerprint, source, None)
+    build_steps_with(trace, frames, fingerprint, source, None, DISPLAY_CAP)
 }
 
 /// Whether the log was cut before the program ended: a partial last record
@@ -255,6 +255,7 @@ pub fn build_steps_with<'a>(
     mut fingerprint: impl FnMut(&StepRow) -> u64,
     source: &str,
     end_error: Option<&str>,
+    display_cap: usize,
 ) -> StepSequence<'a> {
     let cut = log_cut(trace);
     let max_steps_exceeded = trace.max_steps_exceeded() || cut;
@@ -321,13 +322,14 @@ pub fn build_steps_with<'a>(
     let mut rows = drop_entry_duplicates(rows);
     fix_call_frames(&mut rows);
     fix_precall_lines(&mut rows);
-    apply_step_limits(rows, fingerprint, max_steps_exceeded, spin, DISPLAY_CAP)
+    apply_step_limits(rows, fingerprint, max_steps_exceeded, spin, display_cap)
 }
 
 /// The visible steps of a recording with the visual model as each row's
 /// state: [`build_steps_with`] fingerprinting a row by [`hash_memory`] of
 /// its decoded model (equal exactly when the models' JSON is equal). Rows
 /// are fingerprinted only where the step limits need them (at `MAX_STEPS`).
+/// At most `display_cap` rows are kept ([`DISPLAY_CAP`] in every gate).
 /// `end_error` is the run's "Process terminating" text, if Valgrind printed
 /// one (see [`build_steps_with`]); a crash with no Memcheck error ends on
 /// it, as an `exception`, instead of a faux `return`.
@@ -335,6 +337,7 @@ pub fn build_model_steps<'a>(
     inp: Inputs<'a, '_>,
     source: &str,
     end_error: Option<&str>,
+    display_cap: usize,
 ) -> StepSequence<'a> {
     let mut dec = StepDecoder::default();
     let mut arena = CellArena::default();
@@ -351,6 +354,7 @@ pub fn build_model_steps<'a>(
         fp,
         source,
         end_error,
+        display_cap,
     )
 }
 

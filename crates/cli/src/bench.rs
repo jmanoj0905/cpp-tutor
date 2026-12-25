@@ -22,7 +22,7 @@ use engine::frames::CallSites;
 use engine::json::JsonWriter;
 use engine::model::{write_memory_json, CellArena};
 use engine::program::Program;
-use engine::steps::build_model_steps;
+use engine::steps::{build_model_steps, DISPLAY_CAP};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -126,7 +126,7 @@ fn engine_times(
             syms: &prog.syms,
             sites: &sites,
         };
-        let seq = build_model_steps(inp, src, end_error);
+        let seq = build_model_steps(inp, src, end_error, DISPLAY_CAP);
         steps.push(t0.elapsed());
         row.rows = seq.rows.len();
         row.raw_steps = trace.len();
@@ -314,6 +314,7 @@ fn stage_sample(
         src: src.to_string(),
         lang,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     };
     let rec = warm
         .record_uncached(&req, &runner::CancelToken::new(), &|_| {})

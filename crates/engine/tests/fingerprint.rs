@@ -9,7 +9,9 @@ use engine::frames::{frames_at, CallSites};
 use engine::json::JsonWriter;
 use engine::model::{hash_memory, write_memory_json, CellArena};
 use engine::program::Program;
-use engine::steps::{build_model_steps, build_steps, fingerprint, StepRow, StepSequence};
+use engine::steps::{
+    build_model_steps, build_steps, fingerprint, StepRow, StepSequence, DISPLAY_CAP,
+};
 use flate2::read::GzDecoder;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -74,7 +76,7 @@ fn check(name: &str, src: &str) -> (usize, bool) {
         syms: &prog.syms,
         sites: &sites,
     };
-    let a = build_model_steps(inp, &src, None);
+    let a = build_model_steps(inp, &src, None, DISPLAY_CAP);
     let b = json_steps(inp, &src);
     let key = |s: &StepSequence| {
         let rows: Vec<(u32, i32)> = s.rows.iter().map(|r| (r.raw, r.line)).collect();

@@ -26,7 +26,7 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #        - Steps: an IMark's file and line are resolved at translation
 #          time, and only IMarks in --source-filename get a helper call
 #          (ip, return register RAX/X0, SP, FP RBP/X29, line, flags). Every
-#          call counts toward MAX_STEPS (30000); a STEP record is written
+#          call counts toward MAX_STEPS (see 0002); a STEP record is written
 #          when line, SP or FP changed, at a superblock's first IMark (loop
 #          back-edges), or at an Ijk_Ret superblock's last IMark.
 #        - Dirty lines: every guest store, guarded store, CAS, LL/SC and
@@ -55,6 +55,11 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #          client mapping; 0 for a non-PIE), so the engine can relocate
 #          DWARF addresses without guessing.
 #        - VG_(needs_var_info) is NOT called; leak checking is off.
+#
+# 0002-live-recording: --rec-max-steps sets the instruction cap (30000 by
+#        default). The log is flushed while the program runs, so the host
+#        can show its first steps early, and a failed write ends the run
+#        instead of leaving a hole.
 COPY patches/ /tmp/patches/
 RUN set -e; for p in /tmp/patches/*.patch; do \
       echo "applying $p"; patch -p1 --fuzz=0 -d /src/valgrind < "$p"; \

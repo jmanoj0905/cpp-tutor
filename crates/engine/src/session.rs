@@ -149,6 +149,7 @@ impl Session {
             },
             &source,
             rec.end_error.as_deref(),
+            rec.limits.display_cap as usize,
         );
         let rows: Vec<_> = steps.rows.iter().map(SessionRow::from).collect();
         // Decode each distinct stdout range once. Rows may revisit an earlier

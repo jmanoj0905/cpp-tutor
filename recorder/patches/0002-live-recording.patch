@@ -1,0 +1,146 @@
+diff --git a/memcheck/mc_include.h b/memcheck/mc_include.h
+--- a/memcheck/mc_include.h
++++ b/memcheck/mc_include.h
+@@ -150,6 +150,7 @@
+ extern Bool  MC_(rec_enabled);
+ extern HChar MC_(rec_source_filename)[256];
+ extern const HChar* MC_(rec_log_path);
++extern Int   MC_(rec_max_steps);
+ void MC_(rec_init) ( void );
+ void MC_(rec_fini) ( void );
+ void MC_(rec_mark_range) ( Addr a, SizeT len );
+diff --git a/memcheck/mc_main.c b/memcheck/mc_main.c
+--- a/memcheck/mc_main.c
++++ b/memcheck/mc_main.c
+@@ -6249,6 +6249,8 @@
+    else if VG_STR_CLO(arg, "--tracelog", tmp_str) {
+       MC_(rec_log_path) = tmp_str;
+    }
++   else if VG_BINT_CLO(arg, "--rec-max-steps", MC_(rec_max_steps),
++                       1, 3000000) {}
+ 
+    else if VG_STR_CLOM(cloPD, arg, "--ignore-ranges", tmp_str) {
+       Bool ok = parse_ignore_ranges(tmp_str);
+diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
+--- a/memcheck/mc_recorder.c
++++ b/memcheck/mc_recorder.c
+@@ -36,6 +36,9 @@
+ Bool  MC_(rec_enabled)        = False;
+ HChar MC_(rec_source_filename)[256];
+ const HChar* MC_(rec_log_path) = NULL;
++/* Raw-instruction cap: every instrumented user-code IMark counts, exactly
++   as the old tracer's MAX_STEPS in mc_translate.c. */
++Int MC_(rec_max_steps) = 30000;
+ 
+ #define REC_TAG_STEP      1
+ #define REC_TAG_ALLOC     2
+@@ -48,15 +51,22 @@
+ #define REC_LINE   64
+ #define REC_MASK   (~(Addr)(REC_LINE - 1))
+ 
+-/* Raw-instruction cap: every instrumented user-code IMark counts, exactly
+-   as the old tracer's MAX_STEPS in mc_translate.c. */
+-#define REC_MAX_STEPS 30000
++/* A reader follows the log while the program runs: the first STEPs are
++   written at once, later ones at least every REC_FLUSH_STEPS or
++   REC_FLUSH_MS (the clock is read every REC_CLOCK_STEPS), and always
++   before a system call that may block. */
++#define REC_FLUSH_FIRST 8
++#define REC_FLUSH_STEPS 4096
++#define REC_CLOCK_STEPS 64
++#define REC_FLUSH_MS    50
+ 
+ static Int   rec_fd = -1;
+ static UChar rec_buf[65536];
+ static UInt  rec_n = 0;
+ 
+ static ULong rec_n_steps = 0;
++static ULong rec_n_written = 0;
++static UInt  rec_last_flush = 0;
+ static Bool  rec_any_step = False;
+ static UWord rec_last_line = 0;
+ static Addr  rec_last_sp = 0, rec_last_fp = 0;
+@@ -69,7 +79,16 @@
+ {
+    while (n > 0) {
+       Int w = VG_(write)(rec_fd, p, n);
+-      if (w <= 0) return;    /* disk full or closed: drop, never abort */
++      if (w <= 0) {
++         /* Disk full or closed. A hole would corrupt every later record,
++            so the log ends here and so does the run. */
++         rec_n = 0;
++         VG_(close)(rec_fd);
++         rec_fd = -1;
++         MC_(rec_enabled) = False;
++         VG_(fmsg)("tracelog write failed\n");
++         VG_(exit)(1);
++      }
+       p += w;
+       n -= (UInt)w;
+    }
+@@ -372,6 +391,20 @@
+    MC_(rec_enabled) = False;
+ }
+ 
++static void rec_flush_if_due ( void )
++{
++   UInt now;
++   rec_n_written++;
++   if (rec_n_written > REC_FLUSH_FIRST
++       && rec_n_written % REC_FLUSH_STEPS != 0) {
++      if (rec_n_written % REC_CLOCK_STEPS != 0) return;
++      now = VG_(read_millisecond_timer)();
++      if (now - rec_last_flush < REC_FLUSH_MS) return;
++   }
++   rec_flush();
++   rec_last_flush = VG_(read_millisecond_timer)();
++}
++
+ /* One dirty call per instrumented user-code IMark.  Arguments are passed
+    by value from the IR (regparms 0: six args fit amd64 and arm64). */
+ void MC_(rec_step) ( Addr ip, ULong ret_reg, ULong sp, ULong fp,
+@@ -381,7 +414,7 @@
+    if (!MC_(rec_enabled)) return;
+ 
+    rec_n_steps++;
+-   if (rec_n_steps > REC_MAX_STEPS) {
++   if (rec_n_steps > (ULong)MC_(rec_max_steps)) {
+       rec_u8(REC_TAG_MAX_STEPS);
+       rec_close();
+       VG_(exit)(0);
+@@ -417,6 +450,7 @@
+    rec_varint(ret_reg);
+    rec_varint(flags);
+    rec_emit_lines();
++   rec_flush_if_due();
+ }
+ 
+ void MC_(rec_alloc) ( Addr a, SizeT szB, UInt kind, Bool bytes_written,
+@@ -466,6 +500,27 @@
+ void MC_(rec_pre_syscall) ( ThreadId tid, UInt sysno, UWord* args,
+                             UInt nArgs )
+ {
++   if (!MC_(rec_enabled) || rec_n == 0) return;
++   switch (sysno) {
++      case __NR_read:
++      case __NR_readv:
++      case __NR_nanosleep:
++      case __NR_clock_nanosleep:
++      case __NR_ppoll:
++      case __NR_pselect6:
++      case __NR_futex:
++      case __NR_wait4:
++      case __NR_waitid:
++#     if defined(VGA_amd64)
++      case __NR_poll:
++      case __NR_select:
++      case __NR_pause:
++#     endif
++         rec_flush();
++         break;
++      default:
++         break;
++   }
+ }
+ 
+ void MC_(rec_post_syscall) ( ThreadId tid, UInt sysno, UWord* args,

@@ -162,12 +162,12 @@ order, everything up to and including STEP `i`:
 ## STEP writing and `MAX_STEPS`
 
 Every instrumented IMark in user code (in `--source-filename`) counts toward
-`MAX_STEPS` (30000). A STEP record is written only when the line, SP or FP
+`MAX_STEPS` (30000 unless `--rec-max-steps` says otherwise). A STEP record is written only when the line, SP or FP
 changed since the last STEP, or `flags` is non-zero (a superblock's first
 IMark, so loop back-edges are visible, or a return's last IMark): consecutive
 IMarks with the same line, SP and FP and flags 0 are one STEP. So the
-30000-IMark budget is spent faster than the STEP count grows. When the count
-passes 30000, the recorder writes `MAX_STEPS`, flushes and exits 0, with no
+IMark budget is spent faster than the STEP count grows. When the count
+passes the limit, the recorder writes `MAX_STEPS`, flushes and exits 0, with no
 `END`.
 
 ## Load base

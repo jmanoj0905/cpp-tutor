@@ -641,6 +641,7 @@ fn first_error_ends_the_trace() {
         |r| fingerprint(r, 0),
         src,
         Some("Process terminating"),
+        DISPLAY_CAP,
     );
     assert_eq!(lines(&s.rows), vec![2, 3]);
     assert_eq!(s.event_name(1), "exception");
@@ -685,6 +686,7 @@ fn process_terminating_ends_a_crashed_run() {
             |r| fingerprint(r, 0),
             src,
             end_error,
+            DISPLAY_CAP,
         );
         let n = s.rows.len();
         (

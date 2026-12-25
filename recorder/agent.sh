@@ -4,7 +4,8 @@
 # docker exec.
 #
 # Protocol (one line each way per command):
-#   host -> agent   `c` or `cpp`: run /ctl/usercode.<ext> with /ctl/stdin
+#   host -> agent   `c` or `cpp`, then optionally the instruction limit:
+#                   run /ctl/usercode.<ext> with /ctl/stdin
 #   agent -> host   `done <record.sh exit status>`, or `done 65` when the
 #                   shared files could not be opened and nothing ran
 #   host -> agent   `clean`: empty /work (the host has copied the results)
@@ -23,7 +24,7 @@ set -u
 clean() { find /work -mindepth 1 -delete 2>/dev/null; }
 clean
 echo "ready $$"
-while IFS= read -r lang; do
+while read -r lang max; do
   if [ "$lang" = clean ]; then
     clean
     echo cleaned
@@ -39,7 +40,7 @@ while IFS= read -r lang; do
     echo "done 65"
     continue
   fi
-  /recorder/record.sh "$lang" < /ctl/stdin > /work/record.stdout 2> /work/record.stderr
+  /recorder/record.sh "$lang" ${max:+"$max"} < /ctl/stdin > /work/record.stdout 2> /work/record.stderr
   st=$?
   kill -KILL -1 2>/dev/null
   echo "done $st"

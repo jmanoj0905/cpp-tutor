@@ -19,9 +19,11 @@ use std::time::{Duration, Instant};
 mod cache;
 mod docker;
 mod preflight;
+mod stream;
 pub use cache::{enforce_cap, DEFAULT_CACHE_CAP};
 pub use docker::WarmContainer;
 pub use preflight::{preflight, EnvStatus};
+pub use stream::{Growth, LiveFiles, LIVE_AFTER};
 
 /// Per-call suffix for temp dirs and container names: the pid alone would
 /// collide when two threads of one process record the same input.
@@ -91,6 +93,11 @@ pub struct Recording {
     /// Per-stage timeline of the run that produced this recording; `None`
     /// for a cache hit or a path that doesn't time its stages.
     pub stages: Option<StageTimes>,
+    /// The limits it was recorded under; the engine shows at most
+    /// `limits.display_cap` rows.
+    pub limits: Limits,
+    /// The user stopped it, so the log is a prefix of the run.
+    pub stopped: bool,
 }
 
 /// When each stage of one run finished, relative to the instant the
@@ -216,19 +223,55 @@ impl From<std::io::Error> for RecordError {
     }
 }
 
-/// Watchdog limits for one run.
+/// How far one run may go. Part of the cache key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Limits {
     pub wall: Duration,
     pub log_bytes: u64,
+    /// User-code instructions recorded before the run is stopped.
+    pub max_steps: u32,
+    /// Rows a learner sees at most.
+    pub display_cap: u32,
 }
 
-impl Default for Limits {
-    fn default() -> Self {
+impl Limits {
+    /// The old tracer's limits, which every gate and reference comparison
+    /// is pinned to.
+    pub const fn legacy() -> Self {
         Limits {
             wall: WALL_TIMEOUT,
             log_bytes: LOG_BUDGET,
+            max_steps: 30_000,
+            display_cap: 2_000,
         }
+    }
+    /// The largest limits a run may ask for.
+    pub const fn raised() -> Self {
+        Limits {
+            max_steps: 3_000_000,
+            display_cap: 200_000,
+            ..Self::legacy()
+        }
+    }
+    /// Rejects a cap of 0 or one above [`Limits::raised`].
+    pub fn validate(self) -> Result<Self, String> {
+        let max = Self::raised();
+        for (name, value, max) in [
+            ("max steps", self.max_steps, max.max_steps),
+            ("display cap", self.display_cap, max.display_cap),
+        ] {
+            if value == 0 || value > max {
+                return Err(format!("{name} must be between 1 and {max}, not {value}"));
+            }
+        }
+        Ok(self)
+    }
+}
+
+/// What a run gets when nobody asks for anything else.
+impl Default for Limits {
+    fn default() -> Self {
+        Self::legacy()
     }
 }
 
@@ -241,6 +284,9 @@ const STATUS_FILE: &str = "status";
 /// time out a run that finishes on a retry. (A log-budget kill is a
 /// property of the program, so it stays cached as `ok`.)
 const WALL_TIMEOUT_STATUS: &str = "wall_timeout";
+
+/// The status of a run the user stopped: used once, never served again.
+const STOPPED_STATUS: &str = "stopped";
 
 /// A run's wall-clock limit that another thread can raise while it runs:
 /// a speculative run starts with a short limit, and adopting it lifts the
@@ -273,16 +319,17 @@ impl Default for WallLimit {
     }
 }
 
-/// The cache key of `req` under the recorder image `image_id` with the
-/// default limits: the key a real run and a speculative run share.
+/// The cache key of `req` under the recorder image `image_id`: the key a
+/// real run and a speculative run share (a speculative run's short wall
+/// limit is not part of it).
 pub fn run_key_for(req: &RecordRequest, image_id: &str) -> String {
-    run_key(&req.src, req.lang, &req.stdin, image_id, &Limits::default())
+    run_key(&req.src, req.lang, &req.stdin, image_id, &req.limits)
 }
 
 /// Whether `dir` holds a finished run the cache will serve.
 fn servable(dir: &Path) -> bool {
     fs::read_to_string(dir.join(STATUS_FILE)).is_ok_and(|s| match s.trim() {
-        WALL_TIMEOUT_STATUS => false,
+        WALL_TIMEOUT_STATUS | STOPPED_STATUS => false,
         "compile_error" => has_diagnostics(dir),
         _ => true,
     })
@@ -297,10 +344,10 @@ fn has_diagnostics(dir: &Path) -> bool {
 
 /// The finished run in `dir`, if the cache may serve it. A finished run it
 /// may not serve is removed, so the program is recorded again.
-fn take_cached(dir: &Path, lang: Lang) -> Option<Result<Recording, RecordError>> {
+fn take_cached(dir: &Path, lang: Lang, limits: &Limits) -> Option<Result<Recording, RecordError>> {
     if servable(dir) {
         let _ = fs::write(dir.join(".accessed"), "");
-        return Some(recording_at(dir.to_owned(), lang));
+        return Some(recording_at(dir.to_owned(), lang, limits));
     }
     if dir.join(STATUS_FILE).is_file() {
         let _ = fs::remove_dir_all(dir);
@@ -331,8 +378,8 @@ fn image_id() -> Result<String, RecordError> {
 
 /// Cache key. DefaultHasher is stable within a build, which is all a cache
 /// needs: a different toolchain at worst re-records.
-/// Non-default limits are part of the key, so a run cut short by a test's
-/// tight limit never stands in for a full one.
+/// Limits other than the legacy ones are part of the key, so a run cut short
+/// by a tight limit never stands in for a full one.
 fn run_key(src: &str, lang: Lang, stdin: &str, image: &str, limits: &Limits) -> String {
     let mut h = DefaultHasher::new();
     "cpp-tutor-record-v1".hash(&mut h);
@@ -340,13 +387,13 @@ fn run_key(src: &str, lang: Lang, stdin: &str, image: &str, limits: &Limits) -> 
     lang.hash(&mut h);
     stdin.hash(&mut h);
     image.hash(&mut h);
-    if *limits != Limits::default() {
+    if *limits != Limits::legacy() {
         limits.hash(&mut h);
     }
     format!("{:016x}", h.finish())
 }
 
-fn recording_at(dir: PathBuf, lang: Lang) -> Result<Recording, RecordError> {
+fn recording_at(dir: PathBuf, lang: Lang, limits: &Limits) -> Result<Recording, RecordError> {
     let status = fs::read_to_string(dir.join(STATUS_FILE))?;
     let compile_error = if status.trim() == "compile_error" {
         let stderr = fs::read(dir.join("gcc.stderr")).unwrap_or_default();
@@ -368,11 +415,14 @@ fn recording_at(dir: PathBuf, lang: Lang) -> Result<Recording, RecordError> {
         compile_error,
         end_error,
         stages: None,
+        limits: *limits,
+        stopped: status.trim() == STOPPED_STATUS,
     })
 }
 
+/// Records under the legacy limits, for the gates and reference tests.
 pub fn record_compat(src: &str, lang: Lang, stdin: &str) -> Result<Recording, RecordError> {
-    record_with(src, lang, stdin, &Limits::default())
+    record_with(src, lang, stdin, &Limits::legacy())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,19 +437,49 @@ pub struct RecordRequest {
     pub src: String,
     pub lang: Lang,
     pub stdin: String,
+    pub limits: Limits,
 }
 
+/// Why a run was asked to stop early with what it has so far kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The user stopped it.
+    User,
+    /// Its log already holds more rows than will be shown.
+    DisplayCap,
+}
+
+/// Ends a run from another thread: [`cancel`](Self::cancel) discards it,
+/// [`stop`](Self::stop) keeps the steps recorded so far.
 #[derive(Debug, Clone, Default)]
-pub struct CancelToken(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub struct CancelToken(std::sync::Arc<std::sync::atomic::AtomicU8>);
 impl CancelToken {
+    const CANCELLED: u8 = 3;
     pub fn new() -> Self {
         Self::default()
     }
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.store(Self::CANCELLED, Ordering::Release);
     }
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) == Self::CANCELLED
+    }
+    /// The first reason wins, and a cancel beats any.
+    pub fn stop(&self, reason: StopReason) {
+        let code = match reason {
+            StopReason::User => 1,
+            StopReason::DisplayCap => 2,
+        };
+        let _ = self
+            .0
+            .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire);
+    }
+    pub fn stopping(&self) -> Option<StopReason> {
+        match self.0.load(Ordering::Acquire) {
+            1 => Some(StopReason::User),
+            2 => Some(StopReason::DisplayCap),
+            _ => None,
+        }
     }
 }
 
@@ -417,7 +497,7 @@ pub fn record(
         &req.src,
         req.lang,
         &req.stdin,
-        &Limits::default(),
+        &req.limits,
         cancel,
         progress,
     )?;
@@ -461,7 +541,7 @@ fn record_internal(
     let runs = runs_dir()?;
     let key = run_key(src, lang, stdin, &image, limits);
     let dir = runs.join(&key);
-    if let Some(hit) = take_cached(&dir, lang) {
+    if let Some(hit) = take_cached(&dir, lang, limits) {
         return hit;
     }
 
@@ -501,7 +581,7 @@ fn record_internal(
         }
         let _ = fs::remove_dir_all(&tmp);
     }
-    let rec = recording_at(dir, lang)?;
+    let rec = recording_at(dir, lang, limits)?;
     enforce_cap(&runs, DEFAULT_CACHE_CAP)?;
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(RecordError::Cancelled);
@@ -509,7 +589,7 @@ fn record_internal(
     Ok(rec)
 }
 
-/// Records `src` without the cache, into a fresh run dir the caller owns
+/// Records `src` under the legacy limits without the cache, into a fresh run dir the caller owns
 /// and removes (for timing a cold recording: `cpp-tutor bench`).
 pub fn record_uncached(src: &str, lang: Lang, stdin: &str) -> Result<Recording, RecordError> {
     image_id()?;
@@ -519,18 +599,19 @@ pub fn record_uncached(src: &str, lang: Lang, stdin: &str) -> Result<Recording, 
     let dir = runs.join(format!("uncached-{suffix}"));
     fs::create_dir(&dir)?;
     fs::write(dir.join(lang.file_name()), src)?;
+    let limits = Limits::legacy();
     match run_container(
         &dir,
         &format!("uncached-{suffix}"),
         lang,
         stdin,
-        &Limits::default(),
+        &limits,
         None,
         &|_| {},
     ) {
         Ok(status) => {
             fs::write(dir.join(STATUS_FILE), status)?;
-            let rec = recording_at(dir, lang)?;
+            let rec = recording_at(dir, lang, &limits)?;
             enforce_cap(&runs, DEFAULT_CACHE_CAP)?;
             Ok(rec)
         }
@@ -562,6 +643,7 @@ fn run_container(
         .args(["--net=none", "--cap-drop", "all", "--memory=4g", "--cpus=1"])
         .args(["--pids-limit=128", "-v", &mount, IMAGE])
         .args(["/recorder/record.sh", lang.arg()])
+        .arg(limits.max_steps.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
@@ -815,12 +897,14 @@ mod tests {
         assert!(!servable(&dir), "no gcc.stderr");
         fs::write(dir.join("gcc.stderr"), "").unwrap();
         assert!(!servable(&dir), "empty gcc.stderr");
-        assert!(take_cached(&dir, Lang::Cpp).is_none());
+        assert!(take_cached(&dir, Lang::Cpp, &Limits::legacy()).is_none());
         assert!(!dir.exists(), "the bad entry is dropped");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(STATUS_FILE), "compile_error").unwrap();
         fs::write(dir.join("gcc.stderr"), "usercode.cpp:3:5: error: no").unwrap();
-        let hit = take_cached(&dir, Lang::Cpp).unwrap().unwrap();
+        let hit = take_cached(&dir, Lang::Cpp, &Limits::legacy())
+            .unwrap()
+            .unwrap();
         assert_eq!(hit.compile_error.unwrap().line, Some(3));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -888,5 +972,53 @@ mod tests {
             ..d
         };
         assert_ne!(k, run_key("a", Lang::Cpp, "", "img", &tight));
+    }
+
+    #[test]
+    fn caps_are_part_of_the_key_and_bounded() {
+        let mut req = RecordRequest {
+            src: "int main() {}".into(),
+            lang: Lang::Cpp,
+            stdin: String::new(),
+            limits: Limits::legacy(),
+        };
+        let mut keys = vec![run_key_for(&req, "img")];
+        for limits in [
+            Limits::raised(),
+            Limits {
+                max_steps: 29_999,
+                ..Limits::legacy()
+            },
+            Limits {
+                display_cap: 1_999,
+                ..Limits::legacy()
+            },
+        ] {
+            req.limits = limits.validate().unwrap();
+            keys.push(run_key_for(&req, "img"));
+        }
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), 4);
+        for (max_steps, display_cap) in [(0, 1), (1, 0), (3_000_001, 1), (1, 200_001)] {
+            let bad = Limits {
+                max_steps,
+                display_cap,
+                ..Limits::legacy()
+            };
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn first_stop_wins_and_cancel_beats_it() {
+        let t = CancelToken::new();
+        t.stop(StopReason::User);
+        t.stop(StopReason::DisplayCap);
+        assert_eq!(t.stopping(), Some(StopReason::User));
+        assert!(!t.is_cancelled());
+        t.cancel();
+        t.stop(StopReason::User);
+        assert!(t.is_cancelled() && t.stopping().is_none());
     }
 }

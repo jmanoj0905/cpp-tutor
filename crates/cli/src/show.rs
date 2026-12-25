@@ -1,7 +1,7 @@
 //! `cpp-tutor show <file> [--step n] [--stdin s]`: records a program (or
 //! reuses its cached recording) and prints one visible step's visual JSON.
 
-use crate::record::{record, Lang};
+use crate::record::{record_with, Lang, Limits};
 use engine::decode::{Inputs, StepDecoder};
 use engine::frames::CallSites;
 use engine::json::JsonWriter;
@@ -20,6 +20,7 @@ pub fn step_json(
     log: &[u8],
     source: &str,
     end_error: Option<&str>,
+    display_cap: usize,
     step: usize,
 ) -> Result<String, String> {
     let prog = Program::load(exe, log).map_err(|e| e.to_string())?;
@@ -31,7 +32,7 @@ pub fn step_json(
         syms: &prog.syms,
         sites: &sites,
     };
-    let seq = build_model_steps(inp, source, end_error);
+    let seq = build_model_steps(inp, source, end_error, display_cap);
     if step >= seq.rows.len() {
         return Err(format!(
             "step {step} out of range: the program has {} visible steps",
@@ -58,9 +59,9 @@ pub fn step_json(
 }
 
 /// `cpp-tutor show`: the JSON, or a message for the exit status.
-pub fn show(file: &Path, step: usize, stdin: &str) -> Result<String, String> {
+pub fn show(file: &Path, step: usize, stdin: &str, limits: &Limits) -> Result<String, String> {
     let src = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let rec = record(&src, Lang::from_path(file), stdin).map_err(|e| e.to_string())?;
+    let rec = record_with(&src, Lang::from_path(file), stdin, limits).map_err(|e| e.to_string())?;
     if let Some(ce) = rec.compile_error {
         return Err(match ce.line {
             Some(l) => format!("compile error at line {l}: {}", ce.message),
@@ -69,5 +70,12 @@ pub fn show(file: &Path, step: usize, stdin: &str) -> Result<String, String> {
     }
     let exe = std::fs::read(&rec.exe).map_err(|e| format!("{}: {e}", rec.exe.display()))?;
     let log = std::fs::read(&rec.log).map_err(|e| format!("{}: {e}", rec.log.display()))?;
-    step_json(&exe, &log, &src, rec.end_error.as_deref(), step)
+    step_json(
+        &exe,
+        &log,
+        &src,
+        rec.end_error.as_deref(),
+        limits.display_cap as usize,
+        step,
+    )
 }

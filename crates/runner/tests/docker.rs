@@ -48,6 +48,7 @@ fn cancel_kills_exec_and_returns_cancelled() {
         src: "#include <unistd.h>\nint main() { sleep(10); }".into(),
         lang: Lang::Cpp,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     };
     // Start the clock at the cancellation request. Waiting for a running
     // program ensures even a cold compiler cannot turn this into a test
@@ -92,6 +93,7 @@ fn warm_exec_matches_cold_record() {
         src: source,
         lang: Lang::Cpp,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     };
     let cold = runner::record_uncached(&req.src, req.lang, &req.stdin).expect("cold record");
     let warm = WarmContainer::start()
@@ -154,6 +156,7 @@ fn printing(n: i32) -> RecordRequest {
         src: format!("#include <cstdio>\nint main() {{ printf(\"%d\\n\", {n}); }}"),
         lang: Lang::Cpp,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     }
 }
 
@@ -181,6 +184,7 @@ fn agent_runs_two_jobs_back_to_back() {
         src: "#include <iostream>\nint main() { int x; std::cin >> x; std::cout << x * 2; }".into(),
         lang: Lang::Cpp,
         stdin: "21".into(),
+        limits: runner::Limits::legacy(),
     };
     let c = warm
         .record_uncached(&echo, &CancelToken::new(), &|_| {})
@@ -220,6 +224,7 @@ fn back_to_back_runs_never_lose_their_files() {
             src: format!("int main() {{ int *p = nullptr; return *p + {i}; }}\n"),
             lang: runner::Lang::Cpp,
             stdin: String::new(),
+            limits: runner::Limits::legacy(),
         };
         let rec = warm
             .record_uncached(&req, &CancelToken::new(), &|_| {})
@@ -255,6 +260,7 @@ fn cancel_during_agent_job_kills_guest_and_agent_survives() {
         src: "#include <unistd.h>\nint main() { if (fork() == 0) setsid(); sleep(10); }".into(),
         lang: Lang::Cpp,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     };
     let result = warm.record_uncached(&req, &cancel, &|phase| {
         if matches!(phase, runner::Phase::Recording) {
@@ -308,6 +314,7 @@ fn spin() -> RecordRequest {
         src: "#include <unistd.h>\nint main() { while (true) sleep(1); }\n".into(),
         lang: Lang::Cpp,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     }
 }
 
@@ -387,6 +394,7 @@ fn lifted_wall_lets_an_adopted_run_continue() {
         ),
         lang: Lang::Cpp,
         stdin: String::new(),
+        limits: runner::Limits::legacy(),
     };
     let wall = WallLimit::new(std::time::Duration::from_secs(1));
     let lifter = wall.clone();

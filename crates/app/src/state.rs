@@ -394,6 +394,7 @@ impl AppState {
             src: self.source.clone(),
             lang: self.lang,
             stdin: String::new(),
+            limits: runner::Limits::default(),
         };
         let key = runner::run_key_for(&req, &image);
         let cached = runner::is_cached(&key);
@@ -503,6 +504,7 @@ impl AppState {
                     src: self.source.clone(),
                     lang: self.lang,
                     stdin: String::new(),
+                    limits: runner::Limits::default(),
                 }))
             }
             Stop => self.dispatch(RunEvent::Esc),

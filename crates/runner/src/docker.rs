@@ -1,6 +1,8 @@
 use crate::{
-    parse_timings, recording_at, servable, CancelToken, Limits, Phase, RecordError, RecordRequest,
-    Recording, StageTimes, WallLimit, LOG_BUDGET, WALL_TIMEOUT,
+    parse_timings, recording_at, servable,
+    stream::{plain_len, Growth, Pump, LIVE_AFTER},
+    CancelToken, Phase, RecordError, RecordRequest, Recording, StageTimes, StopReason, WallLimit,
+    WALL_TIMEOUT,
 };
 use std::{
     fs,
@@ -191,7 +193,7 @@ impl WarmContainer {
         cancel: &CancelToken,
         progress: &dyn Fn(Phase),
     ) -> Result<Recording, RecordError> {
-        self.record_inner(req, cancel, progress, true, &WallLimit::default())
+        self.record_inner(req, cancel, progress, true, &WallLimit::default(), None)
     }
 
     /// A speculative run: cached under the normal key (default limits), but
@@ -205,7 +207,25 @@ impl WarmContainer {
         progress: &dyn Fn(Phase),
         wall: &WallLimit,
     ) -> Result<Recording, RecordError> {
-        self.record_inner(req, cancel, progress, true, wall)
+        self.record_inner(req, cancel, progress, true, wall, None)
+    }
+
+    /// Records like [`record_with_wall`](Self::record_with_wall) and, when
+    /// the run takes longer than [`LIVE_AFTER`], calls `sink` each time its
+    /// log has grown. `sink` must return quickly: the watchdogs wait for
+    /// it. The returned recording's log is the file `sink` was given, with
+    /// everything the run wrote. A run that finishes sooner, or a cache
+    /// hit, never calls `sink`.
+    pub fn record_live(
+        &self,
+        req: &RecordRequest,
+        cancel: &CancelToken,
+        progress: &dyn Fn(Phase),
+        wall: &WallLimit,
+        use_cache: bool,
+        sink: &dyn Fn(Growth),
+    ) -> Result<Recording, RecordError> {
+        self.record_inner(req, cancel, progress, use_cache, wall, Some(sink))
     }
 
     /// The recorder image this container runs (part of every run key).
@@ -225,7 +245,7 @@ impl WarmContainer {
         cancel: &CancelToken,
         progress: &dyn Fn(Phase),
     ) -> Result<Recording, RecordError> {
-        self.record_inner(req, cancel, progress, false, &WallLimit::default())
+        self.record_inner(req, cancel, progress, false, &WallLimit::default(), None)
     }
 
     fn record_inner(
@@ -235,17 +255,18 @@ impl WarmContainer {
         progress: &dyn Fn(Phase),
         use_cache: bool,
         wall: &WallLimit,
+        sink: Option<&dyn Fn(Growth)>,
     ) -> Result<Recording, RecordError> {
         let asked = Instant::now();
         let mut slot = self.run_lock.lock().unwrap_or_else(|e| e.into_inner());
         if cancel.is_cancelled() {
             return Err(RecordError::Cancelled);
         }
-        let limits = Limits::default();
-        let key = super::run_key(&req.src, req.lang, &req.stdin, &self.image_id, &limits);
+        let limits = &req.limits;
+        let key = super::run_key_for(req, &self.image_id);
         let final_dir = self.runs.join(&key);
         if use_cache {
-            if let Some(hit) = super::take_cached(&final_dir, req.lang) {
+            if let Some(hit) = super::take_cached(&final_dir, req.lang, limits) {
                 progress(Phase::Done);
                 return hit;
             }
@@ -262,6 +283,11 @@ impl WarmContainer {
         // An agent that died between runs (or mid-run, before reporting)
         // is restarted and the job sent again, once.
         let mut retried = false;
+        let mut live = Live {
+            sink,
+            pump: None,
+            log_bytes: limits.log_bytes,
+        };
         let (exec_start, ended) = loop {
             let fail = |e: RecordError| {
                 let _ = fs::write(target.join("status"), "failed");
@@ -273,14 +299,18 @@ impl WarmContainer {
             }
             let agent = slot.as_mut().unwrap();
             let exec_start = asked.elapsed();
-            let sent =
-                writeln!(agent.stdin, "{}", req.lang.arg()).and_then(|_| agent.stdin.flush());
+            let sent = writeln!(agent.stdin, "{} {}", req.lang.arg(), limits.max_steps)
+                .and_then(|_| agent.stdin.flush());
             let run = match sent {
-                Ok(()) => self.watch(agent, cancel, progress, &target, wall),
+                Ok(()) => self.watch(agent, cancel, progress, &target, wall, &mut live),
                 Err(_) => Watched::Ended(JobEnd::AgentLost),
             };
             match run {
-                Watched::Ended(JobEnd::AgentLost) if !retried && !cancel.is_cancelled() => {
+                // Never after its steps were shown: a second run's bytes
+                // must not follow the first's.
+                Watched::Ended(JobEnd::AgentLost)
+                    if !retried && live.pump.is_none() && !cancel.is_cancelled() =>
+                {
                     *slot = None;
                     retried = true;
                 }
@@ -306,7 +336,13 @@ impl WarmContainer {
                     }));
                 }
                 w => {
-                    if matches!(w, Watched::WallTimeout(_) | Watched::Cancelled) {
+                    if matches!(
+                        w,
+                        Watched::WallTimeout(_)
+                            | Watched::Cancelled
+                            | Watched::Stopped(_)
+                            | Watched::CopyFailed
+                    ) {
                         // Give the agent a moment to report the killed job;
                         // one that doesn't is restarted on the next run.
                         if !matches!(settle(agent), Some(JobEnd::Done(_))) {
@@ -318,17 +354,28 @@ impl WarmContainer {
             }
         };
         let exec_end = asked.elapsed();
-        let (status, wall_timeout, log_budget) = match ended {
-            Watched::Ended(JobEnd::Done(code)) => (Some(code), false, false),
+        // `word`: the outcome of a run the host ended itself.
+        let (status, word) = match ended {
+            Watched::Ended(JobEnd::Done(code)) => (Some(code), None),
             Watched::Ended(JobEnd::AgentLost) => unreachable!("handled above"),
-            Watched::LogBudget(code) => (code, false, true),
+            Watched::LogBudget(code) => (code, Some("ok")),
+            // Reopening the log reaches the same cap, so it can be cached.
+            Watched::Stopped(StopReason::DisplayCap) => (None, Some("ok")),
+            Watched::Stopped(StopReason::User) => (None, Some(super::STOPPED_STATUS)),
             Watched::WallTimeout(true) => {
                 clean(&mut slot);
                 let _ = fs::remove_dir_all(&target);
                 return Err(RecordError::SpeculativeTimeout);
             }
-            Watched::WallTimeout(false) => (None, true, false),
-            Watched::Cancelled => (None, false, false),
+            Watched::WallTimeout(false) => (None, Some(super::WALL_TIMEOUT_STATUS)),
+            Watched::Cancelled => (None, None),
+            Watched::CopyFailed => {
+                clean(&mut slot);
+                let _ = fs::remove_dir_all(&target);
+                return Err(RecordError::Io(std::io::Error::other(
+                    "could not store the recording; the disk may be full",
+                )));
+            }
         };
         // The guest can leave a large log or stdout file behind. Never
         // copy those to the cache for a run the user just cancelled.
@@ -337,6 +384,8 @@ impl WarmContainer {
             let _ = fs::remove_dir_all(&target);
             return Err(RecordError::Cancelled);
         }
+        // The rest of a live log goes after what was already shown.
+        while live.advance()? {}
         for (fname, to) in [
             ("usercode.exe", "usercode.exe"),
             ("run.tlog", "run.tlog"),
@@ -349,12 +398,15 @@ impl WarmContainer {
             ("record.stderr", "docker.stderr"),
         ] {
             let from = self.scratch.join(fname);
-            if fs::symlink_metadata(&from)
-                .map(|m| m.file_type().is_file())
-                .unwrap_or(false)
-            {
+            if plain_len(&from).is_some() && !live.owns(&target.join(to)) {
                 fs::copy(from, target.join(to))?;
             }
+        }
+        // Stopped before it recorded anything: there is nothing to keep.
+        if word.is_some() && !target.join("run.tlog").is_file() && cancel.stopping().is_some() {
+            clean(&mut slot);
+            let _ = fs::remove_dir_all(&target);
+            return Err(RecordError::Cancelled);
         }
         let stages = StageTimes::from_host_and_guest(
             exec_start,
@@ -367,9 +419,8 @@ impl WarmContainer {
             let _ = fs::remove_dir_all(&target);
             return Err(RecordError::Cancelled);
         }
-        let code = status;
-        let word = match code {
-            _ if log_budget => "ok",
+        let word = match status {
+            _ if word.is_some() => word.unwrap_or_default(),
             Some(0)
                 if ["run.tlog", "valgrind.log"]
                     .iter()
@@ -378,15 +429,11 @@ impl WarmContainer {
                 "ok"
             }
             Some(2) if super::has_diagnostics(&target) => "compile_error",
-            None if wall_timeout => super::WALL_TIMEOUT_STATUS,
             _ => {
                 let stderr = fs::read_to_string(target.join("docker.stderr")).unwrap_or_default();
                 let _ = fs::write(target.join("status"), "failed");
                 let _ = super::enforce_cap(&self.runs, super::DEFAULT_CACHE_CAP);
-                return Err(RecordError::Recorder {
-                    status: code,
-                    stderr,
-                });
+                return Err(RecordError::Recorder { status, stderr });
             }
         };
         fs::write(target.join("status"), word)?;
@@ -401,16 +448,16 @@ impl WarmContainer {
             }
             super::enforce_cap(&self.runs, super::DEFAULT_CACHE_CAP)?;
             progress(Phase::Done);
-            return with_stages(recording_at(final_dir, req.lang), stages);
+            return with_stages(recording_at(final_dir, req.lang, limits), stages);
         }
         super::enforce_cap(&self.runs, super::DEFAULT_CACHE_CAP)?;
         progress(Phase::Done);
-        with_stages(recording_at(target, req.lang), stages)
+        with_stages(recording_at(target, req.lang, limits), stages)
     }
 
     /// Waits for the agent's `done` line for the job just sent, checking
-    /// cancel and the watchdogs every 25 ms. Returns how the job ended and
-    /// whether it reached the recording phase.
+    /// cancel, the watchdogs and a live log every 10 ms. Returns how the job
+    /// ended.
     fn watch(
         &self,
         agent: &mut Agent,
@@ -418,29 +465,45 @@ impl WarmContainer {
         progress: &dyn Fn(Phase),
         target: &std::path::Path,
         wall: &WallLimit,
+        live: &mut Live,
     ) -> Watched {
         let started = Instant::now();
         let mut recording = false;
         let mut log_budget = false;
+        let mut first_seen = None;
         loop {
             if cancel.is_cancelled() {
                 kill_guest_processes(&self.name, Some(&agent.pid));
                 return Watched::Cancelled;
             }
+            if let Some(reason) = cancel.stopping() {
+                kill_guest_processes(&self.name, Some(&agent.pid));
+                return Watched::Stopped(reason);
+            }
             if !recording && self.scratch.join("usercode.exe").is_file() {
                 recording = true;
                 progress(Phase::Recording);
             }
-            if !log_budget
-                && fs::metadata(self.scratch.join("run.tlog"))
-                    .map(|m| m.len() > LOG_BUDGET)
-                    .unwrap_or(false)
-            {
+            let log_len = plain_len(&self.scratch.join("run.tlog")).unwrap_or(0);
+            if log_len > LOG_HEADER_MAX && first_seen.is_none() {
+                first_seen = Some(Instant::now());
+            }
+            if live.sink.is_some() && started.elapsed() >= LIVE_AFTER {
+                if let (Some(seen), None) = (first_seen, &live.pump) {
+                    // A failure here only means the run is delivered whole.
+                    live.pump = Pump::start(&self.scratch, target, seen).ok();
+                }
+                if live.advance().is_err() {
+                    kill_guest_processes(&self.name, Some(&agent.pid));
+                    return Watched::CopyFailed;
+                }
+            }
+            if !log_budget && log_len > live.log_bytes {
                 log_budget = true;
                 let _ = fs::write(target.join("watchdog"), "log budget\n");
                 kill_guest_processes(&self.name, Some(&agent.pid));
             }
-            match next_end(agent, Duration::from_millis(25)) {
+            match next_end(agent, POLL) {
                 Some(JobEnd::Done(code)) if log_budget => return Watched::LogBudget(Some(code)),
                 Some(end) => return Watched::Ended(end),
                 None => {}
@@ -465,6 +528,39 @@ fn with_stages(
     })
 }
 
+/// How often a running job is looked at.
+const POLL: Duration = Duration::from_millis(10);
+
+/// No log header is longer (it names the executable, `./usercode.exe`), so
+/// a log past this has its first step on the way.
+const LOG_HEADER_MAX: u64 = 64;
+
+/// A run's growing log and who hears about it.
+struct Live<'a> {
+    sink: Option<&'a dyn Fn(Growth)>,
+    /// Set once the run went live.
+    pump: Option<Pump>,
+    log_bytes: u64,
+}
+
+impl Live<'_> {
+    /// Copies and reports what the log gained; `false` when nothing.
+    fn advance(&mut self) -> std::io::Result<bool> {
+        let (Some(pump), Some(sink)) = (&mut self.pump, self.sink) else {
+            return Ok(false);
+        };
+        let Some(growth) = pump.advance(self.log_bytes)? else {
+            return Ok(false);
+        };
+        sink(growth);
+        Ok(true)
+    }
+    /// Whether `path` is the live copy, which must not be written again.
+    fn owns(&self, path: &std::path::Path) -> bool {
+        self.pump.as_ref().is_some_and(|p| p.path() == path)
+    }
+}
+
 /// How a watched job finished.
 enum Watched {
     Ended(JobEnd),
@@ -474,6 +570,10 @@ enum Watched {
     /// speculative one below [`WALL_TIMEOUT`].
     WallTimeout(bool),
     Cancelled,
+    /// Killed on request, keeping what it recorded.
+    Stopped(StopReason),
+    /// The host could not store the growing log.
+    CopyFailed,
 }
 
 /// The next `done` line within `wait`, skipping any other output. `None`
