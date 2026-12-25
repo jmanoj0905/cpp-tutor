@@ -216,7 +216,7 @@ fn error_message(kind: u8, addr: u64, message: &[u8]) -> String {
     s
 }
 
-fn first_error(events: &[store::Event]) -> Option<String> {
+pub(crate) fn first_error(events: &[store::Event]) -> Option<String> {
     events.iter().find_map(|e| match *e {
         store::Event::Error {
             kind,

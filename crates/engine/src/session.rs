@@ -5,17 +5,18 @@ use crate::decode::{Inputs, StepDecoder};
 use crate::frames::{CallSites, FrameId};
 use crate::model::{CellArena, VisualMemory};
 use crate::program::{LoadError, Program};
-use crate::steps::{self, Event, FrameKey, Label, StepRow};
+use crate::steps::{Event, FrameKey, Label, StepRow};
 use crate::store::{IndexError, Trace};
 use runner::Recording;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use yoke::Yoke;
 
-type OwnedTrace = Yoke<Trace<'static>, Arc<[u8]>>;
+use crate::{blocks::Blocks, output::Output, LiveSession};
 
 /// An owned frame key retained by [`SessionRow`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,18 +171,17 @@ impl From<IndexError> for SessionError {
 
 /// Indexed recording plus the state needed to decode any visible row.
 ///
-/// The trace borrows its immutable log cart through `Yoke`; this keeps the
-/// lifetime relationship safe without pinning a self-reference. All other
-/// state is owned. The type is consequently movable between worker threads.
 pub struct Session {
-    trace: OwnedTrace,
-    stdout: String,
-    stdout_ends: Vec<usize>,
-    program: Program,
+    trace: Trace<'static>,
+    stdout: OnceLock<String>,
+    output: Output,
+    revision: u64,
+    is_final: bool,
+    program: Arc<Program>,
     sites: CallSites,
-    rows: crate::blocks::Blocks<SessionRow>,
+    rows: Blocks<SessionRow>,
     label: Option<String>,
-    source: String,
+    source: Arc<str>,
     decoder: Mutex<StepDecoder>,
     analyses: OnceLock<Analyses>,
 }
@@ -200,54 +200,50 @@ impl Session {
             ),
         })?;
         let source = read_text(&source_path)?;
-        let log: Arc<[u8]> = read_bytes(&rec.log)?.into();
-        let exe = read_bytes(&rec.exe)?;
-        let program = Program::loader(&exe)?.load(&log, true)?;
-        let seed_segments = program.seed.segments();
-        let trace: OwnedTrace = Yoke::try_attach_to_cart(log, |log| {
-            Trace::index_with_seed(log, &seed_segments).map_err(SessionError::Index)
+        let log = fs::File::open(&rec.log).map_err(|source| SessionError::Io {
+            path: rec.log.clone(),
+            source,
         })?;
-        let sites = CallSites::build(trace.get(), &program.syms);
-        let (rows, label) = steps::stream::collect(
-            Inputs {
-                trace: trace.get(),
-                model: &program.model,
-                syms: &program.syms,
-                sites: &sites,
-            },
-            &source,
-            rec.end_error.as_deref(),
-            rec.limits,
-            rec.stopped,
-        );
-        // Decode each distinct stdout range once. Rows may revisit an earlier
-        // prefix, so index in byte order and store only valid string offsets.
-        let mut stdout = String::new();
-        let mut stdout_ends = vec![0; rows.len()];
-        let mut order: Vec<_> = (0..rows.len()).collect();
-        order.sort_unstable_by_key(|&i| rows[i].stdout_len);
-        let mut consumed = 0;
-        for i in order {
-            let bytes = trace.get().stdout_at(rows[i].raw as usize);
-            if bytes.len() > consumed {
-                stdout.push_str(&String::from_utf8_lossy(&bytes[consumed..]));
-                consumed = bytes.len();
-            }
-            stdout_ends[i] = stdout.len();
-        }
-        let label = label.map(Label::message);
-        Ok(Session {
-            trace,
-            stdout,
-            stdout_ends,
+        let files = Arc::new(runner::LiveFiles {
+            exe: read_bytes(&rec.exe)?,
+            log,
+        });
+        LiveSession::new(source.into(), files, rec.limits).finish(rec)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        source: Arc<str>,
+        program: Arc<Program>,
+        trace: Trace<'static>,
+        sites: CallSites,
+        rows: Blocks<SessionRow>,
+        output: Output,
+        label: Option<Label>,
+        revision: u64,
+        is_final: bool,
+    ) -> Self {
+        Self {
+            source,
             program,
+            trace,
             sites,
             rows,
-            label,
-            source,
+            output,
+            label: label.map(Label::message),
+            revision,
+            is_final,
+            stdout: OnceLock::new(),
             decoder: Mutex::new(StepDecoder::default()),
             analyses: OnceLock::new(),
-        })
+        }
+    }
+
+    pub fn is_final(&self) -> bool {
+        self.is_final
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Opening a recording and seeking through memory never start analyses.
@@ -287,7 +283,7 @@ impl Session {
         };
         let row = &self.rows[step];
         let raw = row.frame_source.get(depth).copied().unwrap_or(row.raw) as usize;
-        let pc = self.trace.get().step(raw).ip;
+        let pc = self.trace.step(raw).ip;
         self.program
             .model
             .vars_in_scope(func, pc)
@@ -310,7 +306,7 @@ impl Session {
         };
         let row = self.row(step);
         let raw = row.frame_source.get(depth).copied().unwrap_or(row.raw) as usize;
-        let trace = self.trace.get();
+        let trace = &self.trace;
         let mem = trace.seek(raw);
         let model = &self.program.model;
         let key = row.frames.get(depth)?;
@@ -355,7 +351,35 @@ impl Session {
     }
 
     pub fn stdout_at(&self, i: usize) -> &str {
-        &self.stdout[..self.stdout_ends[i]]
+        let end = self.output_len(i);
+        let all = self.stdout.get_or_init(|| {
+            self.output.range(
+                &self.trace,
+                self.row(self.rows() - 1).stdout_len,
+                0..usize::MAX,
+            )
+        });
+        &all[..end]
+    }
+
+    pub fn output_len(&self, row: usize) -> usize {
+        self.output.len(self.row(row).stdout_len)
+    }
+    /// UTF-8 byte offsets in the lossy text. Clamp to this row and omit
+    /// incomplete characters at either edge.
+    pub fn output_range(&self, row: usize, bytes: Range<usize>) -> Cow<'_, str> {
+        Cow::Owned(
+            self.output
+                .range(&self.trace, self.row(row).stdout_len, bytes),
+        )
+    }
+    /// Zero-based lines. Empty output and a trailing newline have an empty last line.
+    pub fn output_line_count(&self, row: usize) -> usize {
+        self.output.lines(self.row(row).stdout_len)
+    }
+    pub fn output_line_start(&self, row: usize, line: usize) -> Option<usize> {
+        self.output
+            .line_start(&self.trace, self.row(row).stdout_len, line)
     }
 
     pub fn error_at(&self, i: usize) -> Option<&str> {
@@ -364,24 +388,34 @@ impl Session {
 
     /// Decode one row into the caller's reusable arena.
     pub fn model_at(&self, i: usize, arena: &mut CellArena) -> VisualMemory {
-        let row = self.rows[i].borrowed();
-        self.decoder
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .decode_row(
-                Inputs {
-                    trace: self.trace.get(),
-                    model: &self.program.model,
-                    syms: &self.program.syms,
-                    sites: &self.sites,
-                },
-                &row,
-                arena,
-            )
+        self.decode_with(
+            i,
+            &mut self.decoder.lock().unwrap_or_else(|p| p.into_inner()),
+            arena,
+        )
     }
 
-    pub(crate) fn trace(&self) -> &Trace<'_> {
-        self.trace.get()
+    /// Use a caller-owned decoder for work independent of model_at.
+    pub fn decode_with(
+        &self,
+        i: usize,
+        decoder: &mut StepDecoder,
+        arena: &mut CellArena,
+    ) -> VisualMemory {
+        decoder.decode_row(
+            Inputs {
+                trace: &self.trace,
+                model: &self.program.model,
+                syms: &self.program.syms,
+                sites: &self.sites,
+            },
+            &self.row(i).borrowed(),
+            arena,
+        )
+    }
+
+    pub fn trace(&self) -> &Trace<'_> {
+        &self.trace
     }
 
     /// A new frame, a snapped prologue or a lexical scope transition can

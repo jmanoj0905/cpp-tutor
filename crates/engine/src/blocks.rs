@@ -28,6 +28,18 @@ impl<T> Blocks<T> {
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.chunks.iter().flat_map(|v| v.iter()).take(self.len)
     }
+    pub fn partition_point(&self, mut before: impl FnMut(&T) -> bool) -> usize {
+        let (mut lo, mut hi) = (0, self.len);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if before(&self[mid]) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
     pub fn truncate(&mut self, n: usize) {
         self.len = self.len.min(n);
         self.chunks.truncate(self.len.div_ceil(SIZE));

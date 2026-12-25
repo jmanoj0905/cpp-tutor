@@ -72,10 +72,7 @@ impl Program {
     pub fn loader(exe: &[u8]) -> Result<ProgramLoader<'_>, LoadError> {
         Ok(ProgramLoader {
             exe,
-            model: Some(DwarfModel::load(exe)?),
-            cursor: PrefixCursor::new(),
-            ips: [0; BIAS_IPS],
-            count: 0,
+            state: LoaderState::new(exe)?,
         })
     }
 
@@ -89,14 +86,32 @@ impl Program {
 /// retained across NeedMoreIps. A successful load consumes the model.
 pub struct ProgramLoader<'e> {
     exe: &'e [u8],
+    state: LoaderState,
+}
+
+impl ProgramLoader<'_> {
+    pub fn load(&mut self, log: &[u8], eof: bool) -> Result<Program, LoadError> {
+        self.state.load(self.exe, log, eof)
+    }
+}
+
+pub(crate) struct LoaderState {
     model: Option<DwarfModel>,
     cursor: PrefixCursor,
     ips: [u64; BIAS_IPS],
     count: usize,
 }
 
-impl ProgramLoader<'_> {
-    pub fn load(&mut self, log: &[u8], eof: bool) -> Result<Program, LoadError> {
+impl LoaderState {
+    pub fn new(exe: &[u8]) -> Result<Self, LoadError> {
+        Ok(Self {
+            model: Some(DwarfModel::load(exe)?),
+            cursor: PrefixCursor::new(),
+            ips: [0; BIAS_IPS],
+            count: 0,
+        })
+    }
+    pub fn load(&mut self, exe: &[u8], log: &[u8], eof: bool) -> Result<Program, LoadError> {
         let reader = LogReader::new(log).map_err(IndexError::from)?;
         let base = reader.header().load_base;
         let model = self.model.as_ref().ok_or(LoadError::NoLoadBias)?;
@@ -123,8 +138,8 @@ impl ProgramLoader<'_> {
         let bias = model
             .resolve_load_bias(base, &self.ips[..self.count])
             .ok_or(LoadError::NoLoadBias)?;
-        let syms = Symbols::load(self.exe, bias)?;
-        let seed = seed_segments(self.exe, bias)?;
+        let syms = Symbols::load(exe, bias)?;
+        let seed = seed_segments(exe, bias)?;
         let mut model = self.model.take().unwrap();
         model.set_load_bias(bias);
         Ok(Program {

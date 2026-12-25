@@ -10,8 +10,10 @@ pub mod dwarf;
 pub mod frames;
 pub mod fxhash;
 pub mod json;
+mod live;
 pub mod memory;
 pub mod model;
+mod output;
 pub mod program;
 mod segments;
 pub mod session;
@@ -20,6 +22,7 @@ pub mod store;
 pub mod ub;
 
 pub use builder::{FeedStats, TraceBuilder};
+pub use live::{Advance, LiveSession};
 pub use memory::{Access, Allocation, Init, MemoryView, PAGE_SIZE};
 pub use segments::LogRange;
 pub use session::{Session, SessionError, SessionRow};
