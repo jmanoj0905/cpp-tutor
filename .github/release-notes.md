@@ -11,4 +11,4 @@ You need an Apple Silicon Mac with macOS 13 or later, and [OrbStack](https://orb
 
 ## Remove
 
-Delete the app and `~/.cache/cpp-tutor`, then remove the recorder with `docker rmi $(docker images -q ghcr.io/jmanoj0905/cpp-tutor-recorder)`.
+Delete the app and `~/.cache/cpp-tutor`, then remove the recorder with `docker rmi $(docker images -aq ghcr.io/jmanoj0905/cpp-tutor-recorder)`.
