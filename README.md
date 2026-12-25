@@ -2,7 +2,13 @@
 
 A Rust desktop visualizer for C17 and C++17 on Apple Silicon Macs. Step through a program to see the stack, heap, globals, references, output and memory errors. Explore recursive calls, linked structures, priority queues, graphs and dynamic programming tables.
 
-## Run
+## Install
+
+Download the latest `.dmg` from [Releases](https://github.com/jmanoj0905/cpp-tutor/releases/latest) and drag **cpp-tutor** to **Applications**. You need an Apple Silicon Mac with macOS 13 or later, and Docker Desktop or OrbStack.
+
+The app is not signed with an Apple Developer ID, so macOS blocks its first launch. Allow it in **System Settings > Privacy & Security > Open Anyway**. With Docker running, the first launch also downloads the recorder image (about 660 MB on disk).
+
+## Build from source
 
 Install stable Rust with Cargo, the Xcode command line tools and Docker Desktop or OrbStack. Start Docker. From the repository root run
 

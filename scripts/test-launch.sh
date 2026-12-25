@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp" PATH="$tmp:$PATH"
-for tool in open docker cargo plutil; do
+for tool in open docker cargo plutil codesign; do
   cat > "$tmp/$tool" <<'STUB'
 #!/bin/bash
 set -eu
