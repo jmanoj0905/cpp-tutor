@@ -21,8 +21,8 @@ fn draw(
     let t = Instant::now();
     let out = ctx.run(input, |ctx| {
         CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-            stdout_pane::content_height(ui.ctx(), output, 12., PANE.x, rows);
-            stdout_pane::show(ui, output, 12., rows, &mut SceneRecorder::off());
+            stdout_pane::content_height(ui.ctx(), &output, 12., PANE.x, rows);
+            stdout_pane::show(ui, &output, 12., rows, &mut SceneRecorder::off());
         });
     });
     let took = t.elapsed();

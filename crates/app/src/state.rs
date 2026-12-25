@@ -147,24 +147,23 @@ pub struct Panels {
     pub ready: bool,
 }
 impl Panels {
-    fn start(session: std::sync::Arc<engine::Session>) -> Self {
-        Self {
-            work: Some(Background::start(move || {
-                let recursion = session.call_tree().has_recursion;
-                session.shape_info();
-                session.graph_history();
-                let dp = session.dp();
-                for c in dp.dp_candidates() {
-                    dp.read_steps(&session, c);
-                    dp.cone(&session, c);
-                }
-                Found {
-                    graph: graph_available(&session),
-                    recursion,
-                }
-            })),
-            ..Self::default()
-        }
+    /// Starts the whole-trace analyses, which need the finished run. What
+    /// the user has opened or dragged stays.
+    fn analyse(&mut self, session: std::sync::Arc<engine::Session>) {
+        self.work = Some(Background::start(move || {
+            let recursion = session.call_tree().has_recursion;
+            session.shape_info();
+            session.graph_history();
+            let dp = session.dp();
+            for c in dp.dp_candidates() {
+                dp.read_steps(&session, c);
+                dp.cone(&session, c);
+            }
+            Found {
+                graph: graph_available(&session),
+                recursion,
+            }
+        }));
     }
     /// `openTab`: switches the panel; opening Call Tree clears its dot.
     pub fn open(&mut self, view: View) {
@@ -225,6 +224,8 @@ pub struct AppState {
     spec_job: Option<(u64, CancelToken, WallLimit)>,
     /// An adopted speculation's id and the run generation it became.
     adopted: Option<(u64, u64)>,
+    /// The steps a speculation still running has so far.
+    spec_live: Option<(u64, std::sync::Arc<engine::Session>)>,
     /// The warm container's recorder image id, once known.
     image: Option<String>,
     generation: Generation,
@@ -289,6 +290,7 @@ impl AppState {
             spec: None,
             spec_job: None,
             adopted: None,
+            spec_live: None,
             image: None,
             generation: Generation::default(),
             token: CancelToken::new(),
@@ -308,12 +310,38 @@ impl AppState {
         let _ = self.worker.tx.send(Job::Check);
     }
     pub fn trace(&self) -> bool {
-        matches!(self.run, RunState::Ready(_))
+        self.run.session().is_some()
     }
     pub fn editable(&self) -> bool {
         !self.trace() && !self.run.busy()
     }
+    /// The editor's program, as Visualize and record-ahead run it.
+    fn request(&self) -> RecordRequest {
+        RecordRequest {
+            src: self.source.clone(),
+            lang: self.lang,
+            stdin: String::new(),
+            limits: self.settings.limits(),
+        }
+    }
     pub fn poll(&mut self, ctx: &Context) {
+        // Before the replies: a run's last snapshot is older than its end.
+        let newest = self.worker.newest.lock().unwrap().take();
+        match newest {
+            Some((Owner::Run(id), s)) if self.generation.accepts(id) => {
+                self.dispatch(RunEvent::Snapshot(s))
+            }
+            Some((Owner::Spec(id), s)) => match self.adopted {
+                Some((spec, generation)) if spec == id && self.generation.accepts(generation) => {
+                    self.dispatch(RunEvent::Snapshot(s))
+                }
+                _ if self.spec_job.as_ref().is_some_and(|j| j.0 == id) => {
+                    self.spec_live = Some((id, s))
+                }
+                _ => {}
+            },
+            _ => {}
+        }
         while let Ok(reply) = self.worker.rx.try_recv() {
             match reply {
                 Reply::Environment(status) => self.env = Some(status),
@@ -322,14 +350,25 @@ impl AppState {
                     // An adopted speculation reports as the user's run.
                     Some((spec, generation)) if spec == id => {
                         if self.generation.accepts(generation) {
-                            self.run_event(event, t)
+                            // Adopted just as its short limit fired: record
+                            // it for real.
+                            if matches!(
+                                event,
+                                RunEvent::Recorded(Err(runner::RecordError::SpeculativeTimeout))
+                            ) {
+                                let req = self.request();
+                                self.dispatch(RunEvent::Visualize(req))
+                            } else {
+                                self.run_event(event, t)
+                            }
                         }
                     }
                     // Otherwise only its end matters, and it shows nothing.
                     _ => {
                         if let RunEvent::Recorded(result) = event {
                             if self.spec_job.as_ref().is_some_and(|j| j.0 == id) {
-                                self.spec_job = None
+                                self.spec_job = None;
+                                self.spec_live = None
                             }
                             self.dispatch(RunEvent::SpecFinished {
                                 id,
@@ -393,12 +432,7 @@ impl AppState {
             return;
         }
         self.last_edit = None;
-        let req = RecordRequest {
-            src: self.source.clone(),
-            lang: self.lang,
-            stdin: String::new(),
-            limits: runner::Limits::default(),
-        };
+        let req = self.request();
         let key = runner::run_key_for(&req, &image);
         let cached = runner::is_cached(&key);
         self.dispatch(RunEvent::SpeculateDue { req, key, cached });
@@ -408,6 +442,7 @@ impl AppState {
         if let Some((_, token, _)) = self.spec_job.take() {
             token.cancel()
         }
+        self.spec_live = None;
         // Keep the id (never reused), drop the key.
         self.spec = self.spec.take().map(|s| Speculation {
             key: String::new(),
@@ -433,6 +468,7 @@ impl AppState {
         let (s, spec, effects) = reduce_with_spec(&self.spec, &self.run, event, &image);
         self.run = s;
         self.spec = spec;
+        let mut adopted = None;
         for effect in effects {
             match effect {
                 Effect::Cancel => {
@@ -451,6 +487,7 @@ impl AppState {
                     ));
                 }
                 Effect::StartSpeculate(id, req) => {
+                    self.spec_live = None;
                     let token = CancelToken::new();
                     let wall = WallLimit::new(SPECULATIVE_WALL);
                     self.spec_job = Some((id, token.clone(), wall.clone()));
@@ -460,6 +497,7 @@ impl AppState {
                     if let Some((_, token, _)) = self.spec_job.take_if(|j| j.0 == id) {
                         token.cancel()
                     }
+                    self.spec_live = None
                 }
                 Effect::Adopt(id) => {
                     self.begin_run();
@@ -468,6 +506,7 @@ impl AppState {
                         self.token = token;
                     }
                     self.adopted = Some((id, self.generation.begin()));
+                    adopted = self.spec_live.take_if(|l| l.0 == id);
                 }
                 Effect::StartIndex(r) => {
                     let _ = self.worker.tx.send(Job::Index(
@@ -482,9 +521,32 @@ impl AppState {
                     self.elapsed.stop(Instant::now());
                     self.generation.cancel();
                     let s = self.run.session().unwrap();
-                    self.panels = Panels::start(s.clone());
+                    self.panels = Panels::default();
+                    self.panels.analyse(s.clone());
                     self.player.set_trace((0..s.rows()).map(|i| s.row(i).line));
                 }
+                Effect::EnterLive => {
+                    let s = self.run.session().unwrap();
+                    self.panels = Panels::default();
+                    self.player.begin_live((0..s.rows()).map(|i| s.row(i).line));
+                }
+                Effect::Extend => {
+                    let s = self.run.session().unwrap();
+                    let from = self.player.len;
+                    self.player.extend((from..s.rows()).map(|i| s.row(i).line));
+                }
+                Effect::FinishLive => {
+                    self.adopted = None;
+                    self.elapsed.stop(Instant::now());
+                    self.generation.cancel();
+                    let s = self.run.session().unwrap();
+                    let from = self.player.len;
+                    self.player.extend((from..s.rows()).map(|i| s.row(i).line));
+                    self.player.finish(s.rows());
+                    self.panels.analyse(s.clone());
+                }
+                Effect::StopRecording => self.token.stop(runner::StopReason::User),
+                Effect::Report(message) => self.error = Some(message),
                 Effect::EnterEdit => {
                     self.adopted = None;
                     self.elapsed.stop(Instant::now());
@@ -499,17 +561,17 @@ impl AppState {
                 }
             }
         }
+        // What the adopted run has recorded is on screen at once.
+        if let Some((_, s)) = adopted {
+            self.dispatch(RunEvent::Snapshot(s))
+        }
     }
     pub fn act(&mut self, a: Action) {
         use Action::*;
         match a {
             Visualize if !self.source.trim().is_empty() => {
-                self.dispatch(RunEvent::Visualize(RecordRequest {
-                    src: self.source.clone(),
-                    lang: self.lang,
-                    stdin: String::new(),
-                    limits: runner::Limits::default(),
-                }))
+                let req = self.request();
+                self.dispatch(RunEvent::Visualize(req))
             }
             Stop => self.dispatch(RunEvent::Esc),
             TogglePalette if self.palette.is_none() => {

@@ -4,6 +4,7 @@
 //! the priority-queue tree are drawn inside Memory.
 use super::{dp_panel::DpAction, memory_pane, shape_panel::ShapeAction, stdout_pane, ub_pane};
 use crate::{
+    output_rows::StepOutput,
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     state::{AppState, TreeMode, View},
     theme::{css_galley, half_leading, Theme as T},
@@ -115,7 +116,7 @@ pub fn right_column(
             .height
             .min(right.height() * 0.4)
     });
-    let output = session.stdout_at(step);
+    let output = &StepOutput::new(session, step);
     let fixed = shell::DIVIDER + if label.is_some() { 48. } else { 0. } + ub_h.unwrap_or(0.);
     let output_h = stdout_pane::height(
         stdout_pane::content_height(ctx, output, font, right.width(), &mut s.output),
@@ -339,10 +340,10 @@ fn memory(
         format!("▸ shape view off for {} — restore", names.join(", "))
     };
 
-    let Some(frame) = s.frames.show(ctx, session, step, rect.width(), font) else {
+    let Some((frame, fresh)) = s.frames.show(ctx, session, step, rect.width(), font) else {
         return;
     };
-    s.rendered = true;
+    s.rendered = fresh;
     // The flex basis of everything under stdout: strip, gap and memory.
     panels.below = Some(rect.top() + nudge - strip_top + frame.geometry.content_size.1);
     let steps = selected

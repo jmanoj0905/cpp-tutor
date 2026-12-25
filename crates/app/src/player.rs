@@ -146,7 +146,11 @@ impl Player {
         }
         self.hits.sort_unstable()
     }
+    /// None while recording: the line can still run.
     pub fn dead_breakpoint_lines(&self) -> Vec<i32> {
+        if self.live {
+            return Vec::new();
+        }
         self.breakpoints
             .iter()
             .filter(|&&i| !self.visited(i))

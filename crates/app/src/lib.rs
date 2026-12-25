@@ -3,6 +3,7 @@ pub mod commands;
 pub mod edit;
 pub mod frames;
 pub mod keymap;
+pub mod live;
 pub mod menu;
 pub mod output_rows;
 pub mod player;

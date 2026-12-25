@@ -1,10 +1,11 @@
 //! Run transitions are independent of Docker and of the window event loop.
+use crate::live::{follow, Feed};
 use engine::{Session, SessionError};
 use runner::{
     CancelToken, EnvStatus, Phase, RecordError, RecordRequest, Recording, WallLimit, WarmContainer,
 };
 use std::{
-    sync::{mpsc, Arc},
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -16,6 +17,12 @@ pub enum RunState {
     Compiling,
     Recording,
     Indexing,
+    /// Still recording, with the steps so far on screen. `stopping`: the
+    /// user has asked to keep just those.
+    Streaming {
+        session: Arc<Session>,
+        stopping: bool,
+    },
     Ready(Arc<Session>),
     CompileError {
         message: String,
@@ -25,14 +32,22 @@ pub enum RunState {
     Cancelled,
 }
 impl RunState {
+    /// Running with nothing to show yet.
     pub fn busy(&self) -> bool {
         matches!(self, Self::Compiling | Self::Recording | Self::Indexing)
     }
+    /// Running with its first steps on screen.
+    pub fn live(&self) -> bool {
+        matches!(self, Self::Streaming { .. })
+    }
+    /// Not over yet, whether or not there is something to show.
+    pub fn running(&self) -> bool {
+        self.busy() || self.live()
+    }
     pub fn session(&self) -> Option<&Arc<Session>> {
-        if let Self::Ready(s) = self {
-            Some(s)
-        } else {
-            None
+        match self {
+            Self::Ready(s) | Self::Streaming { session: s, .. } => Some(s),
+            _ => None,
         }
     }
     pub fn stage(&self) -> &'static str {
@@ -41,6 +56,7 @@ impl RunState {
             Self::Recording => "Recording",
             Self::Indexing => "Indexing",
             Self::Cancelled => "Cancelled",
+            Self::Streaming { .. } => "Recording",
             Self::Ready(_) => "Playback",
             Self::CompileError { .. } => "Compile error",
             Self::Failed(_) => "Run failed",
@@ -52,6 +68,8 @@ pub enum RunEvent {
     Visualize(RecordRequest),
     Esc,
     Progress(Phase),
+    /// The steps recorded so far.
+    Snapshot(Arc<Session>),
     Recorded(Result<Recording, RecordError>),
     Indexed(Result<Arc<Session>, SessionError>),
     /// The editor has been still for the record-ahead delay. `key` is
@@ -77,6 +95,16 @@ pub enum Effect {
     StartIndex(Recording),
     EnterTrace,
     EnterEdit,
+    /// Show the first steps of an unfinished run.
+    EnterLive,
+    /// The unfinished run has more steps.
+    Extend,
+    /// The run on screen is complete.
+    FinishLive,
+    /// End the recording and keep its steps.
+    StopRecording,
+    /// Say what went wrong without leaving the steps on screen.
+    Report(String),
     /// Record `req` in the background as speculation `id`.
     StartSpeculate(u64, RecordRequest),
     CancelSpeculate(u64),
@@ -196,7 +224,7 @@ pub fn reduce_with_spec(
 ) -> (RunState, Option<Speculation>, Vec<Effect>) {
     let (spec, mut fx) = reduce_spec(spec, run, &event, image);
     if fx.iter().any(|e| matches!(e, Effect::Adopt(_))) {
-        if run.busy() {
+        if run.running() {
             fx.insert(0, Effect::Cancel);
         }
         return (RunState::Recording, spec, fx);
@@ -211,17 +239,73 @@ pub fn reduce(s: &RunState, event: RunEvent) -> (RunState, Vec<Effect>) {
     match event {
         Visualize(req) => {
             let mut v = vec![];
-            if s.busy() {
+            if s.running() {
                 v.push(Cancel)
             }
             v.push(StartRecord(req));
             (RunState::Compiling, v)
         }
-        Esc if s.busy() => (RunState::Cancelled, vec![Cancel, EnterEdit]),
+        // The first Esc keeps the steps recorded so far; the next one drops
+        // them.
+        Esc if matches!(
+            s,
+            RunState::Streaming {
+                stopping: false,
+                ..
+            }
+        ) =>
+        {
+            (
+                RunState::Streaming {
+                    session: s.session().unwrap().clone(),
+                    stopping: true,
+                },
+                vec![StopRecording],
+            )
+        }
+        Esc if s.running() => (RunState::Cancelled, vec![Cancel, EnterEdit]),
         Esc => (RunState::Idle, vec![EnterEdit]),
         Progress(Phase::Recording) if matches!(s, RunState::Compiling) => {
             (RunState::Recording, vec![])
         }
+        Snapshot(session) => match s {
+            RunState::Compiling | RunState::Recording if session.rows() > 0 => (
+                RunState::Streaming {
+                    session,
+                    stopping: false,
+                },
+                vec![EnterLive],
+            ),
+            RunState::Streaming {
+                session: old,
+                stopping,
+            } if session.revision() > old.revision() => (
+                RunState::Streaming {
+                    session,
+                    stopping: *stopping,
+                },
+                vec![Extend],
+            ),
+            _ => (s.clone(), vec![]),
+        },
+        // The steps on screen stay until the whole log is open, and stay
+        // for good if that fails.
+        Recorded(Ok(r)) if s.live() => (s.clone(), vec![StartIndex(r)]),
+        Recorded(Err(e)) if s.live() => (
+            RunState::Ready(s.session().unwrap().clone()),
+            vec![FinishLive, Report(e.to_string())],
+        ),
+        Indexed(result) if s.live() => match result {
+            Ok(session) if session.rows() > 0 => (RunState::Ready(session), vec![FinishLive]),
+            Ok(_) => (
+                RunState::Ready(s.session().unwrap().clone()),
+                vec![FinishLive],
+            ),
+            Err(e) => (
+                RunState::Ready(s.session().unwrap().clone()),
+                vec![FinishLive, Report(e.to_string())],
+            ),
+        },
         Recorded(result) if matches!(s, RunState::Compiling | RunState::Recording) => {
             match result {
                 Ok(mut r) => {
@@ -263,6 +347,15 @@ pub(crate) enum Job {
     /// A speculative run, tagged with its speculation id.
     Speculate(u64, CancelToken, RecordRequest, WallLimit),
 }
+/// Whose run a snapshot shows: the user's, or a speculation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Run(u64),
+    Spec(u64),
+}
+/// The newest snapshot not taken yet. A slot, not a queue: a window that is
+/// not painting must not collect them.
+pub(crate) type Newest = Arc<Mutex<Option<(Owner, Arc<Session>)>>>;
 pub(crate) enum Reply {
     Environment(EnvStatus),
     /// The warm container's recorder image id (for run keys).
@@ -271,17 +364,49 @@ pub(crate) enum Reply {
     /// Progress and the result of speculation `id`.
     Spec(u64, RunEvent, Instant),
 }
+/// Records `req`, indexing its log as it grows. No snapshot is published
+/// after this returns.
+fn streamed(
+    w: &WarmContainer,
+    req: &RecordRequest,
+    cancel: &CancelToken,
+    progress: &dyn Fn(Phase),
+    wall: &WallLimit,
+    use_cache: bool,
+    publish: impl Fn(Arc<Session>) + Send,
+) -> Result<Recording, RecordError> {
+    let feed = Feed::default();
+    thread::scope(|scope| {
+        scope.spawn(|| follow(&feed, &req.src, req.limits, cancel, publish));
+        /// Lets the scope end even if the recorder panics.
+        struct Close<'a>(&'a Feed);
+        impl Drop for Close<'_> {
+            fn drop(&mut self) {
+                self.0.close()
+            }
+        }
+        let _close = Close(&feed);
+        w.record_live(req, cancel, progress, wall, use_cache, &|g| feed.push(g))
+    })
+}
 /// Serializing the jobs also makes restart wait for cancellation cleanup.
 pub(crate) struct Worker {
     pub tx: mpsc::Sender<Job>,
     pub rx: mpsc::Receiver<Reply>,
+    pub newest: Newest,
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Worker {
     pub fn new(ctx: eframe::egui::Context) -> Self {
         let (tx, jobs) = mpsc::channel();
         let (out, rx) = mpsc::channel();
+        let newest = Newest::default();
+        let slot = newest.clone();
         let thread = thread::spawn(move || {
+            let publish = |owner, session| {
+                *slot.lock().unwrap() = Some((owner, session));
+                ctx.request_repaint()
+            };
             let send = |reply| {
                 if out.send(reply).is_ok() {
                     ctx.request_repaint()
@@ -313,11 +438,10 @@ impl Worker {
                                 warm = Some(w)
                             }
                             let w = warm.as_ref().unwrap();
-                            if cold {
-                                w.record_uncached(&req, &cancel, &progress)
-                            } else {
-                                w.record(&req, &cancel, &progress)
-                            }
+                            let wall = WallLimit::default();
+                            streamed(w, &req, &cancel, &progress, &wall, !cold, |s| {
+                                publish(Owner::Run(id), s)
+                            })
                         })();
                         if result.is_err() {
                             warm = None
@@ -339,14 +463,9 @@ impl Worker {
                                 warm = Some(w)
                             }
                             let w = warm.as_ref().unwrap();
-                            match w.record_with_wall(&req, &cancel, &progress, &wall) {
-                                // Adopted just as its short limit fired:
-                                // record it for real.
-                                Err(RecordError::SpeculativeTimeout) if wall.is_lifted() => {
-                                    w.record(&req, &cancel, &progress)
-                                }
-                                r => r,
-                            }
+                            streamed(w, &req, &cancel, &progress, &wall, true, |s| {
+                                publish(Owner::Spec(id), s)
+                            })
                         })();
                         if matches!(
                             result,
@@ -378,6 +497,7 @@ impl Worker {
         Self {
             tx,
             rx,
+            newest,
             thread: Some(thread),
         }
     }

@@ -444,6 +444,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "engine",
+ "flate2",
  "image",
  "layout",
  "muda",

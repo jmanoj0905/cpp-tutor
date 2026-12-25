@@ -56,7 +56,7 @@ fn visualize_step_close_overlays_stop_and_compile_error() {
         paint(&ctx, &mut s, &mut editor, vec![key(Key::Enter, true)]);
         assert!(s.run.busy());
         let start = Instant::now();
-        while s.run.busy() && start.elapsed() < Duration::from_secs(55) {
+        while s.run.running() && start.elapsed() < Duration::from_secs(55) {
             std::thread::sleep(Duration::from_millis(30));
             paint(&ctx, &mut s, &mut editor, vec![]);
         }
@@ -487,7 +487,7 @@ fn compile_error_marks_its_line_until_the_next_visualize() {
     let visualize = |s: &mut AppState, ed: &mut Editor| {
         paint(&ctx, s, ed, vec![key(Key::Enter, true)]);
         let start = Instant::now();
-        while s.run.busy() && start.elapsed() < Duration::from_secs(55) {
+        while s.run.running() && start.elapsed() < Duration::from_secs(55) {
             std::thread::sleep(Duration::from_millis(30));
             paint(&ctx, s, ed, vec![]);
         }

@@ -66,3 +66,21 @@ fn record_ahead_off_never_speculates() {
     };
     assert_eq!(off.speculation_delay(), None);
 }
+
+#[test]
+fn run_limits_in_the_file_are_held_to_what_the_recorder_takes() {
+    use cpp_tutor_app::settings::Settings;
+    let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().limits();
+    assert_eq!(read("{}"), runner::Limits::default());
+    let some = read(r#"{"maxSteps": 5000, "displayCap": 300}"#);
+    assert_eq!((some.max_steps, some.display_cap), (5000, 300));
+    let wild = read(r#"{"maxSteps": 4000000000, "displayCap": 0}"#);
+    assert_eq!(
+        (wild.max_steps, wild.display_cap),
+        (runner::Limits::raised().max_steps, 1)
+    );
+    assert!(wild.validate().is_ok());
+    // Unset, they are not written: a later default still applies.
+    let text = serde_json::to_string(&Settings::default()).unwrap();
+    assert!(!text.contains("maxSteps"), "{text}");
+}

@@ -58,6 +58,12 @@ pub struct Settings {
     pub record_ahead: bool,
     /// The pause, in ms, after the last edit before recording ahead.
     pub record_ahead_delay_ms: u32,
+    /// How many instructions to record and how many steps to show at most,
+    /// when set by hand in the settings file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_steps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_cap: Option<u32>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -69,6 +75,8 @@ impl Default for Settings {
             recent: vec![],
             record_ahead: true,
             record_ahead_delay_ms: 400,
+            max_steps: None,
+            display_cap: None,
         }
     }
 }
@@ -107,6 +115,22 @@ impl Settings {
     pub fn speculation_delay(&self) -> Option<std::time::Duration> {
         self.record_ahead
             .then(|| std::time::Duration::from_millis(self.record_ahead_delay_ms.into()))
+    }
+    /// What a run may do: the defaults, or the file's numbers held within
+    /// what the recorder accepts.
+    pub fn limits(&self) -> runner::Limits {
+        let (d, max) = (runner::Limits::default(), runner::Limits::raised());
+        runner::Limits {
+            max_steps: self
+                .max_steps
+                .unwrap_or(d.max_steps)
+                .clamp(1, max.max_steps),
+            display_cap: self
+                .display_cap
+                .unwrap_or(d.display_cap)
+                .clamp(1, max.display_cap),
+            ..d
+        }
     }
     pub fn remember(&mut self, id: &str) {
         self.recent.retain(|x| x != id);

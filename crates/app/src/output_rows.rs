@@ -7,8 +7,63 @@
 //! the rows of the whole, so one index over the longest output seen serves
 //! every step.
 
+use std::{borrow::Cow, ops::Range};
+
 /// Output longer than this is laid out by rows in view.
 pub const BIG: usize = 64 * 1024;
+
+/// An output read in pieces, so that a big one is never copied whole.
+/// Offsets are bytes of its UTF-8 text.
+pub trait OutputText {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// The text of these bytes, less a character cut at either end.
+    fn range(&self, bytes: Range<usize>) -> Cow<'_, str>;
+}
+impl OutputText for &str {
+    fn len(&self) -> usize {
+        str::len(self)
+    }
+    fn range(&self, bytes: Range<usize>) -> Cow<'_, str> {
+        let start = self.ceil_char_boundary(bytes.start);
+        let end = self.floor_char_boundary(bytes.end);
+        Cow::Borrowed(self.get(start..end).unwrap_or_default())
+    }
+}
+/// A step's output; a small one is read once.
+pub struct StepOutput<'a> {
+    session: &'a engine::Session,
+    step: usize,
+    len: usize,
+    small: Option<Cow<'a, str>>,
+}
+impl<'a> StepOutput<'a> {
+    pub fn new(session: &'a engine::Session, step: usize) -> Self {
+        let len = session.output_len(step);
+        Self {
+            session,
+            step,
+            len,
+            small: (len <= BIG).then(|| session.output_range(step, 0..len)),
+        }
+    }
+}
+impl OutputText for StepOutput<'_> {
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn range(&self, bytes: Range<usize>) -> Cow<'_, str> {
+        match &self.small {
+            Some(s) => Cow::Borrowed(s.get(bytes).unwrap_or_default()),
+            None => self.session.output_range(self.step, bytes),
+        }
+    }
+}
+
+/// How much text is read at a time while indexing.
+const PIECE: usize = 1 << 20;
 
 #[derive(Default)]
 pub struct OutputRows {
@@ -29,7 +84,7 @@ fn width(c: char) -> usize {
 impl OutputRows {
     /// Indexes `text` at `cols` columns. `text` must extend, or be a prefix
     /// of, what this index has seen; use a new index for another run.
-    pub fn cover(&mut self, text: &str, cols: usize) {
+    pub fn cover(&mut self, text: &dyn OutputText, cols: usize) {
         let cols = cols.max(2);
         if cols != self.cols {
             *self = Self {
@@ -40,25 +95,30 @@ impl OutputRows {
         if self.starts.is_empty() {
             self.starts.push(0)
         }
-        let Some(new) = text.get(self.len..) else {
-            return;
-        };
-        let base = self.len;
+        while self.len < text.len() {
+            let piece = text.range(self.len..text.len().min(self.len + PIECE));
+            if piece.is_empty() {
+                return;
+            }
+            self.add(&piece)
+        }
+    }
+    fn add(&mut self, new: &str) {
         for (i, c) in new.char_indices() {
-            let at = base + i;
+            let at = self.len + i;
             if c == '\n' {
                 self.starts.push(at as u32 + 1);
                 self.col = 0;
                 continue;
             }
             let w = width(c);
-            if self.col + w > cols {
+            if self.col + w > self.cols {
                 self.starts.push(at as u32);
                 self.col = 0;
             }
             self.col += w;
         }
-        self.len = text.len().max(self.len);
+        self.len += new.len();
     }
 
     /// Rows the first `len` bytes take. A final newline adds none.
@@ -73,14 +133,14 @@ impl OutputRows {
     }
 
     /// Rows `from..to` of `text`, one line each.
-    pub fn rows(&self, text: &str, from: usize, to: usize) -> String {
+    pub fn rows(&self, text: &dyn OutputText, from: usize, to: usize) -> String {
         let mut out = String::new();
         for row in from..to {
             if row > from {
                 out.push('\n')
             }
-            let line = &text[self.bytes(row, row + 1, text.len())];
-            out.push_str(line.strip_suffix('\n').unwrap_or(line));
+            let line = text.range(self.bytes(row, row + 1, text.len()));
+            out.push_str(line.strip_suffix('\n').unwrap_or(&line));
         }
         out
     }
@@ -92,9 +152,9 @@ mod tests {
 
     fn all(text: &str, cols: usize) -> Vec<String> {
         let mut r = OutputRows::default();
-        r.cover(text, cols);
+        r.cover(&text, cols);
         (0..r.count(text.len()))
-            .map(|i| r.rows(text, i, i + 1))
+            .map(|i| r.rows(&text, i, i + 1))
             .collect()
     }
 
@@ -113,20 +173,20 @@ mod tests {
         let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
         let mut grown = OutputRows::default();
         for (k, &end) in ends.iter().enumerate() {
-            grown.cover(&text[..end], 5);
+            grown.cover(&&text[..end], 5);
             // Going back a step asks about a shorter prefix.
-            grown.cover(&text[..ends[k / 2]], 5);
+            grown.cover(&&text[..ends[k / 2]], 5);
             let mut fresh = OutputRows::default();
-            fresh.cover(&text[..end], 5);
+            fresh.cover(&&text[..end], 5);
             assert_eq!(grown.count(end), fresh.count(end), "{end}");
             let n = fresh.count(end);
             assert_eq!(
-                grown.rows(&text[..end], 0, n),
-                fresh.rows(&text[..end], 0, n)
+                grown.rows(&&text[..end], 0, n),
+                fresh.rows(&&text[..end], 0, n)
             );
         }
         // A new width starts over.
-        grown.cover(text, 80);
+        grown.cover(&text, 80);
         assert_eq!(grown.count(text.len()), 5);
     }
 }

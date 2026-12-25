@@ -362,8 +362,16 @@ fn toolbar(ui: &mut Ui, s: &mut AppState, r: Rect) {
         "VISUALIZE EXECUTION".to_owned()
     };
     let button = er(shell::run_button(r.width(), &label));
-    if busy {
-        let hint = "Tracing can take up to ~45s for heavy or looping code.";
+    let hint = match &s.run {
+        RunState::Streaming { stopping: true, .. } => Some("Stopping…".to_owned()),
+        RunState::Streaming { .. } if s.player.waiting() => {
+            Some("Recording… waiting for a breakpoint".to_owned())
+        }
+        RunState::Streaming { .. } => Some(format!("Recording… {} steps", s.player.len)),
+        _ if busy => Some("Tracing can take up to ~45s for heavy or looping code.".to_owned()),
+        _ => None,
+    };
+    if let Some(hint) = hint.as_deref() {
         let at = er(shell::trace_hint(
             shell::run_button(r.width(), &label),
             hint,

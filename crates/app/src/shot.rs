@@ -243,7 +243,9 @@ impl Automation {
         if self.start.elapsed() > Duration::from_secs(240) {
             return self.fail(ctx, "timed out");
         }
-        if matches!(self.mode, Mode::Launch | Mode::Grid(_)) || (s.env.is_some() && !s.run.busy()) {
+        if matches!(self.mode, Mode::Launch | Mode::Grid(_))
+            || (s.env.is_some() && !s.run.running())
+        {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -338,7 +340,7 @@ impl Automation {
             self.submitted = true;
             return false;
         }
-        if s.run.busy() {
+        if s.run.running() {
             return false;
         }
         match &mut self.mode {
@@ -541,7 +543,7 @@ impl Automation {
         }
         let since = match self.mode {
             Mode::Launch => self.start,
-            Mode::Shot { .. } if self.submitted && !s.run.busy() => {
+            Mode::Shot { .. } if self.submitted && !s.run.running() => {
                 // A slow recording may still be populating the analysis panels.
                 // Start the settling frames once their contents are available.
                 if s.trace() && !s.panels.ready {
@@ -752,7 +754,7 @@ impl Automation {
         nodes: Vec<layout::scene::Node>,
     ) -> Result<(), String> {
         let d = self.dump.as_mut().unwrap();
-        if !d.positioned || !s.rendered || s.run.busy() {
+        if !d.positioned || !s.rendered || s.run.running() {
             return Ok(());
         }
         ctx.request_repaint();

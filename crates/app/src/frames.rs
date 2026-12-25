@@ -278,6 +278,8 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
 #[derive(Default)]
 pub struct Frames {
     current: Option<Frame>,
+    /// The frame before, whose buffers the next slow one is built in.
+    old: Option<Frame>,
     pending: Option<mpsc::Receiver<Frame>>,
     view: ViewState,
     revision: u64,
@@ -380,6 +382,8 @@ impl Frames {
     pub fn view_state(&self) -> &ViewState {
         &self.view
     }
+    /// The frame for `step` and whether it is that step's: while a slow one
+    /// is computed, the last one shown stays.
     pub fn show(
         &mut self,
         ctx: &eframe::egui::Context,
@@ -387,12 +391,12 @@ impl Frames {
         step: usize,
         width: f32,
         font: f32,
-    ) -> Option<&Frame> {
+    ) -> Option<(&Frame, bool)> {
         self.scheduler.request(step);
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
-                Ok(frame) => self.current = Some(frame),
-                Err(mpsc::TryRecvError::Empty) => return None,
+                Ok(frame) => self.old = self.current.replace(frame),
+                Err(mpsc::TryRecvError::Empty) => return self.current.as_ref().map(|f| (f, false)),
                 Err(mpsc::TryRecvError::Disconnected) => self.current = None,
             }
             self.pending = None;
@@ -405,11 +409,9 @@ impl Frames {
             revision: self.revision,
         };
         if self.current.as_ref().is_none_or(|f| f.key != key) {
-            let old = self.current.take();
-            if old
-                .as_ref()
-                .is_some_and(|f| f.elapsed >= Duration::from_millis(4))
-            {
+            let slow = |f: &Frame| f.elapsed >= Duration::from_millis(4);
+            if self.current.as_ref().is_some_and(slow) {
+                let old = self.old.take();
                 let (tx, rx) = mpsc::channel();
                 self.pending = Some(rx);
                 let ctx = ctx.clone();
@@ -419,11 +421,12 @@ impl Frames {
                     let _ = tx.send(compute(&s, key, &view, old));
                     ctx.request_repaint();
                 });
-                return None;
+                return self.current.as_ref().map(|f| (f, false));
             }
+            let old = self.current.take();
             self.current = Some(compute(session, key, &self.view, old));
         }
-        self.current.as_ref()
+        self.current.as_ref().map(|f| (f, true))
     }
 }
 

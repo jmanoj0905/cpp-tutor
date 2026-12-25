@@ -124,7 +124,19 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             NodeStyle::new().fill(T::INK_SOFT),
         );
     }
-    for &i in s.player.hits() {
+    // One tick a pixel at most: a breakpoint in a loop can be hit at every
+    // other step of 200,000.
+    let hits = s.player.hits();
+    let dense = hits.len() > slider.width() as usize;
+    let mut next = 0;
+    while let Some(&i) = hits.get(next) {
+        next = if dense {
+            let x = vcr::mark_x(i, n, slider.left(), slider.width()) + 1.;
+            let far = vcr::step_at(x, n, v.slider).max(i + 1);
+            hits.partition_point(|&h| h < far)
+        } else {
+            next + 1
+        };
         let t = rect(vcr::tick_on(i, n, v.slider));
         p.rect_filled(t, 0., T::RED);
         s.scene.node(
@@ -184,7 +196,10 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     for (i, b) in v.buttons.iter().enumerate() {
         let enabled = match i {
             0 | 1 => index > 0,
-            2 | 3 => index < last,
+            // While recording there can be more: Next waits for a breakpoint
+            // and Last follows the newest step.
+            2 => index < last || s.player.live() && clear,
+            3 => index < last || s.player.live(),
             _ => true,
         };
         if button(ui, s, ids[i], *b, vcr::LABELS[i], enabled) {

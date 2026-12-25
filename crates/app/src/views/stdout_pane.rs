@@ -3,7 +3,7 @@
 //! by a drag of the divider under it), a grey "STDOUT" title, the output in
 //! a scrolling 12px `pre`, and a dotted bottom border.
 use crate::{
-    output_rows::{OutputRows, BIG},
+    output_rows::{OutputRows, OutputText, BIG},
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     theme::{css_galley, css_text, dots, Theme},
 };
@@ -46,7 +46,7 @@ fn columns(ctx: &Context, size: f32, width: f32) -> usize {
 /// wide (before the column's flex sizing).
 pub fn content_height(
     ctx: &Context,
-    output: &str,
+    output: &dyn OutputText,
     size: f32,
     width: f32,
     rows: &mut OutputRows,
@@ -55,7 +55,7 @@ pub fn content_height(
         rows.cover(output, columns(ctx, size, width));
         rows.count(output.len())
     } else {
-        lines(ctx, output, size, width)
+        lines(ctx, &output.range(0..output.len()), size, width)
     };
     // The site's text is 12px; a bigger font setting grows the lines.
     stdout_content_height(n) + n as f32 * (size - 12.) * LINE
@@ -102,7 +102,13 @@ pub fn height(
     flex_shrink(&items, column)[0]
 }
 
-pub fn show(ui: &mut Ui, output: &str, size: f32, rows: &mut OutputRows, rec: &mut SceneRecorder) {
+pub fn show(
+    ui: &mut Ui,
+    output: &dyn OutputText,
+    size: f32,
+    rows: &mut OutputRows,
+    rec: &mut SceneRecorder,
+) {
     let r = ui.max_rect();
     let p = ui.painter();
     p.rect_filled(r, 0., Theme::CODE_BG);
@@ -160,6 +166,7 @@ pub fn show(ui: &mut Ui, output: &str, size: f32, rows: &mut OutputRows, rec: &m
         );
         return;
     }
+    let output = &*output.range(0..output.len());
     ScrollArea::both()
         .id_salt("stdout")
         .stick_to_bottom(true)
@@ -190,7 +197,7 @@ pub fn show(ui: &mut Ui, output: &str, size: f32, rows: &mut OutputRows, rec: &m
 }
 
 /// The rows in view of an output too big to lay out whole. Returns them.
-fn show_big(ui: &mut Ui, output: &str, size: f32, rows: &OutputRows) -> String {
+fn show_big(ui: &mut Ui, output: &dyn OutputText, size: f32, rows: &OutputRows) -> String {
     let h = f64::from(size * LINE);
     let n = rows.count(output.len());
     let top = ui.max_rect().top();

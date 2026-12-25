@@ -89,10 +89,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         .and_then(|session| session.error_at(index))
         .and_then(engine::ub::diagnose)
         .is_some();
-    let next = match &state.run {
-        RunState::Ready(s) => Some(s.row(index).line),
-        _ => None,
-    };
+    let next = state.run.session().map(|s| s.row(index).line);
     let source_id = Id::new("source");
     if state.palette.is_none() && !state.help {
         editor_pane::find_key(ui.ctx(), &mut editor.find);
