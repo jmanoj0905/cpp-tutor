@@ -15,10 +15,12 @@ pub mod memory;
 pub mod model;
 mod output;
 pub mod program;
+mod reads;
 mod segments;
 pub mod session;
 pub mod steps;
 pub mod store;
+pub mod stream;
 pub mod ub;
 
 pub use builder::{FeedStats, TraceBuilder};

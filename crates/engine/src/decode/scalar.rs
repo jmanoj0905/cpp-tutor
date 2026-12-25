@@ -60,6 +60,43 @@ impl Decoder for ScalarDecoder {
     }
 }
 
+/// A number whose shown text is a function of its own bytes alone, so that
+/// a cell can follow its memory without the step being decoded again (see
+/// [`crate::reads`]). Characters are not: their arrays show them as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Number {
+    pub size: u8,
+    enc: u8,
+    bool_: bool,
+}
+
+impl Number {
+    /// Shows the value now in `mem` at `addr` in cell `at`. The raw value is
+    /// dropped.
+    pub fn show(
+        self,
+        mem: &crate::memory::MemoryView,
+        a: &mut crate::model::CellArena,
+        at: u32,
+        addr: u64,
+    ) {
+        let mut buf = [0u8; 16];
+        let m = a.mark();
+        match Defined::from(mem.read(addr, &mut buf[..self.size as usize])) {
+            Defined::NoAccess => a.push("<UNALLOCATED>"),
+            Defined::Uninit => a.push("<UNINITIALIZED>"),
+            Defined::Value => {
+                let val = leaf(&buf, self.size.into(), self.enc);
+                push_shown(a.text_mut(), if self.bool_ { "bool" } else { "" }, val);
+            }
+        }
+        let text = a.since(m);
+        let c = a.cell_mut(at);
+        c.display_value = text;
+        c.raw = Raw::Null;
+    }
+}
+
 /// What a scalar's type decides about its value, once per type.
 #[derive(Clone, Copy)]
 struct Leaf<'m> {
@@ -105,6 +142,18 @@ impl<'m> Leaf<'m> {
         } = self;
         let mut buf = [0u8; 16];
         let n = (size as usize).min(16);
+        if cx.mem.log.is_some() && !is_enum && (shown == "bool" || size > 1) && shown != "char" {
+            cx.mem.note(|l| {
+                l.number(
+                    addr,
+                    Number {
+                        size: n as u8,
+                        enc,
+                        bool_: shown == "bool",
+                    },
+                )
+            });
+        }
         let val = match cx.check(addr, &mut buf[..n]) {
             Defined::NoAccess => return text_value(cx, at, addr, ty_q, "<UNALLOCATED>"),
             Defined::Uninit => return text_value(cx, at, addr, ty_q, "<UNINITIALIZED>"),
@@ -257,36 +306,38 @@ fn finish(cx: &mut DecodeCx, at: u32, addr: u64, ty: &str, ty_q: Str, val: Val) 
     }
     // displayValue (`formatScalar`)
     let m = cx.arena.mark();
-    {
-        let t = cx.arena.text_mut();
-        match val {
-            Val::Null => t.push_str("null"),
-            Val::Char(b) => t.push_str(char_string(b).as_str()),
-            Val::Float(f) => match printf_f(f) {
-                Some(f) => push_js_number(t, f),
-                None => t.push_str("null"),
-            },
-            Val::Int(_) | Val::UInt(_) => {
-                let n = match val {
-                    Val::Int(i) => i as f64,
-                    Val::UInt(u) => u as f64,
-                    _ => 0.0,
-                };
-                if ty == "bool" && (n == 0.0 || n == 1.0) {
-                    t.push_str(if n == 1.0 { "true" } else { "false" });
-                } else if ty == "char" {
-                    push_char(t, n);
-                } else {
-                    push_int_js(t, val);
-                }
-            }
-        }
-    }
+    push_shown(cx.arena.text_mut(), ty, val);
     let dv = cx.arena.since(m);
     let c = cx.arena.cell_mut(at);
     c.kind = Kind::Scalar;
     c.display_value = dv;
     c.raw = Raw::Json(raw);
+}
+
+/// `formatScalar`: `val` of the type shown as `ty`, as a cell shows it.
+fn push_shown(t: &mut String, ty: &str, val: Val) {
+    match val {
+        Val::Null => t.push_str("null"),
+        Val::Char(b) => t.push_str(char_string(b).as_str()),
+        Val::Float(f) => match printf_f(f) {
+            Some(f) => push_js_number(t, f),
+            None => t.push_str("null"),
+        },
+        Val::Int(_) | Val::UInt(_) => {
+            let n = match val {
+                Val::Int(i) => i as f64,
+                Val::UInt(u) => u as f64,
+                _ => 0.0,
+            };
+            if ty == "bool" && (n == 0.0 || n == 1.0) {
+                t.push_str(if n == 1.0 { "true" } else { "false" });
+            } else if ty == "char" {
+                push_char(t, n);
+            } else {
+                push_int_js(t, val);
+            }
+        }
+    }
 }
 
 /// The JSON the printer wrote for `val`, as `JSON.stringify` re-emits it.

@@ -371,6 +371,12 @@ impl Decoder for StlDecoder {
 
     fn decode(&self, cx: &mut DecodeCx, at: CellId, addr: u64, ty: TypeId, name: &str) {
         decode_struct(cx, at, addr, ty, name);
+        // Whether a container is shown at all, and how, can hang on any
+        // byte of the object itself. Only an array is just its elements.
+        if cx.mem.log.is_some() && kinds_of(cx.model.type_name(ty)) != bit(StlKind::Array) {
+            let size = cx.elem_size(ty) as usize;
+            cx.mem.note(|l| l.opaque(addr, size));
+        }
         if cx.st.raw_stl {
             return;
         }

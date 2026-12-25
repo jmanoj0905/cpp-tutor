@@ -418,40 +418,63 @@ impl Session {
         &self.trace
     }
 
-    /// A new frame, a snapped prologue or a lexical scope transition can
-    /// expose new tables even when the backing bytes did not change.
-    pub(crate) fn same_scope(&self, i: usize) -> bool {
-        let (a, b) = (self.row(i - 1), self.row(i));
-        if a.frames.len() != b.frames.len() || a.raw > b.raw {
+    /// [`Self::decode_with`] from memory that already stands at the row's
+    /// raw step.
+    pub(crate) fn decode_from(
+        &self,
+        i: usize,
+        mem: &crate::memory::MemoryView,
+        decoder: &mut StepDecoder,
+        arena: &mut CellArena,
+    ) -> VisualMemory {
+        decoder.decode_row_from(
+            Inputs {
+                trace: &self.trace,
+                model: &self.program.model,
+                syms: &self.program.syms,
+                sites: &self.sites,
+            },
+            &self.row(i).borrowed(),
+            mem,
+            arena,
+        )
+    }
+
+    /// Whether rows `i` and `j` show the same variables of the same frames,
+    /// each read from its own row's step. A new frame, a snapped prologue or
+    /// a lexical scope transition can expose new tables even when the
+    /// backing bytes did not change. An outer frame's scope is fixed by its
+    /// return address, which is memory.
+    pub(crate) fn same_scope_between(&self, i: usize, j: usize) -> bool {
+        let (a, b) = (self.row(i), self.row(j));
+        let same_frame =
+            |x: &SessionFrameKey, y: &SessionFrameKey| x.frame_id == y.frame_id && x.func == y.func;
+        let (x, y) = (&a.frames, &b.frames);
+        let callers = Arc::ptr_eq(&x.callers, &y.callers)
+            || x.callers.len() == y.callers.len()
+                && x.callers
+                    .iter()
+                    .zip(y.callers.iter())
+                    .all(|(x, y)| same_frame(x, y));
+        if !callers || !same_frame(&x.top, &y.top) {
             return false;
         }
-        let model = &self.program.model;
-        a.frames
-            .iter()
-            .zip(b.frames.iter())
-            .enumerate()
-            .all(|(depth, (x, y))| {
-                if x.frame_id != y.frame_id || x.func != y.func {
-                    return false;
-                }
-                let Some(func) = x.func else { return false };
-                let ar = a.frame_source.get(depth).copied().unwrap_or(a.raw);
-                let br = b.frame_source.get(depth).copied().unwrap_or(b.raw);
-                if ar == br {
-                    return true;
-                }
-                if ar != a.raw || br != b.raw {
-                    return false;
-                }
-                let first = self.trace().step(ar as usize);
-                let next = self.trace().step(br as usize);
-                first.sp == next.sp
-                    && first.fp == next.fp
-                    && model
-                        .vars_in_scope(func, first.ip)
-                        .map(std::ptr::from_ref)
-                        .eq(model.vars_in_scope(func, next.ip).map(std::ptr::from_ref))
-            })
+        let Some(func) = x.top.func else { return false };
+        let first = self.trace.step(a.raw as usize);
+        let next = self.trace.step(b.raw as usize);
+        let vars = |pc| {
+            self.program
+                .model
+                .vars_in_scope(func, pc)
+                .map(std::ptr::from_ref)
+        };
+        first.sp == next.sp
+            && first.fp == next.fp
+            && (first.ip == next.ip || vars(first.ip).eq(vars(next.ip)))
+    }
+
+    pub(crate) fn same_scope(&self, i: usize) -> bool {
+        self.same_scope_between(i - 1, i)
     }
 
     pub fn source(&self) -> &str {

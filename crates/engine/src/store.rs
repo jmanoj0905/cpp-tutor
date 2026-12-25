@@ -340,6 +340,7 @@ impl<'a> Trace<'a> {
         MemoryView {
             mem,
             has_vbits: self.has_vbits,
+            log: None,
         }
     }
 }
@@ -393,6 +394,7 @@ impl Trace<'_> {
             view: MemoryView {
                 mem: Mem::from_snapshot(cp.pages.clone(), cp.allocs.clone()),
                 has_vbits: self.has_vbits,
+                log: None,
             },
             next: 0,
             applied: cp.next,
@@ -407,6 +409,16 @@ pub struct ForwardReplay {
 }
 
 impl ForwardReplay {
+    /// The raw step whose memory [`Self::view`] shows, once advanced.
+    pub(crate) fn at(&self) -> Option<usize> {
+        self.next.checked_sub(1)
+    }
+    pub(crate) fn view(&self) -> &MemoryView<'static> {
+        &self.view
+    }
+    pub(crate) fn view_mut(&mut self) -> &mut MemoryView<'static> {
+        &mut self.view
+    }
     /// Advance one real STEP. None means caught up to this version.
     pub fn advance(&mut self, trace: &Trace<'_>) -> Option<&MemoryView<'_>> {
         if self.next >= trace.len {

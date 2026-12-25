@@ -13,6 +13,8 @@
 //! (by a dirty line) copies that state in from the live allocations, so a huge
 //! untouched `new int[N]` costs one map entry, not N/1024 pages.
 
+use crate::reads::ReadLog;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -363,11 +365,46 @@ enum Src<'p> {
 pub struct MemoryView<'t> {
     pub(crate) mem: Mem<'t>,
     pub(crate) has_vbits: bool,
+    /// Every byte looked at, while someone wants to know (see
+    /// [`crate::reads`]).
+    pub(crate) log: Option<Box<RefCell<ReadLog>>>,
 }
 
 impl<'t> MemoryView<'t> {
+    #[inline]
+    pub(crate) fn note(&self, f: impl FnOnce(&mut ReadLog)) {
+        if let Some(log) = &self.log {
+            f(&mut log.borrow_mut());
+        }
+    }
+
+    /// One 64-byte line as it is: data, V-bits, and which bytes are mapped.
+    pub(crate) fn line(&self, addr: u64) -> crate::reads::Line {
+        let mut out = crate::reads::Line::default();
+        self.mem.visit(addr, 64, |pos, n, src| match src {
+            Src::Page(p, off) => {
+                out.data[pos..pos + n].copy_from_slice(&p.data[off..off + n]);
+                for k in 0..n {
+                    out.vbits[pos + k] = self.validity(p, off + k);
+                    out.mapped |= u64::from(p.is_mapped(off + k)) << (pos + k);
+                }
+            }
+            Src::Alloc => {
+                if !self.has_vbits {
+                    out.vbits[pos..pos + n].fill(0xff);
+                }
+                for k in pos..pos + n {
+                    out.mapped |= 1 << k;
+                }
+            }
+            Src::Unmapped => {}
+        });
+        out
+    }
+
     /// Copy `out.len()` bytes from `addr`. Unmapped bytes come back as `0`.
     pub fn read(&self, addr: u64, out: &mut [u8]) -> Access {
+        self.note(|l| l.read(addr, out.len()));
         let (mut unmapped, mut all_def, mut all_undef) = (false, true, true);
         self.mem.visit(addr, out.len(), |pos, n, src| match src {
             Src::Page(p, off) => {
@@ -417,6 +454,7 @@ impl<'t> MemoryView<'t> {
 
     /// Raw V-bit bytes for `[addr, addr + out.len())`; `0x00` where unmapped.
     pub fn read_vbits(&self, addr: u64, out: &mut [u8]) {
+        self.note(|l| l.read(addr, out.len()));
         self.mem.visit(addr, out.len(), |pos, n, src| match src {
             Src::Page(p, off) => {
                 for k in 0..n {
@@ -431,6 +469,7 @@ impl<'t> MemoryView<'t> {
     /// Summarise the V-bits of `[addr, addr + len)`; unmapped bytes count as
     /// undefined. An empty range is `Defined`.
     pub fn vbits(&self, addr: u64, len: usize) -> Init {
+        self.note(|l| l.read(addr, len));
         let (mut any_def, mut any_undef) = (false, false);
         self.mem.visit(addr, len, |_, n, src| match src {
             Src::Page(p, off) => {

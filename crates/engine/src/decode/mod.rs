@@ -99,6 +99,16 @@ pub enum Defined {
     Value,
 }
 
+impl From<Access> for Defined {
+    fn from(a: Access) -> Self {
+        match a {
+            Access::Unmapped => Defined::NoAccess,
+            Access::Uninit => Defined::Uninit,
+            Access::Ok | Access::PartialUninit => Defined::Value,
+        }
+    }
+}
+
 /// Heap blocks nested deeper than this (a pointer in a block reaching a new
 /// block, …) are decoded after the current root value instead of
 /// recursively, so a long linked list cannot exhaust the thread's stack.
@@ -364,11 +374,7 @@ impl<'a, 't> DecodeCx<'a, 't> {
             out.fill(0);
             return Defined::NoAccess;
         }
-        match self.mem.read(addr, out) {
-            Access::Unmapped => Defined::NoAccess,
-            Access::Uninit => Defined::Uninit,
-            Access::Ok | Access::PartialUninit => Defined::Value,
-        }
+        self.mem.read(addr, out).into()
     }
 
     /// The byte size the old printer stepped by for `ty` (`pg_get_elt_size`;
@@ -809,6 +815,18 @@ impl StepDecoder {
         row: &StepRow,
         arena: &mut CellArena,
     ) -> VisualMemory {
+        let mem = inp.trace.seek(row.raw as usize);
+        self.decode_row_from(inp, row, &mem, arena)
+    }
+
+    /// [`Self::decode_row`] with the memory of the row's raw step at hand.
+    pub(crate) fn decode_row_from(
+        &mut self,
+        inp: Inputs,
+        row: &StepRow,
+        mem: &MemoryView,
+        arena: &mut CellArena,
+    ) -> VisualMemory {
         let mut a = std::mem::take(arena);
         a.clear();
         let st = &mut self.st;
@@ -831,9 +849,8 @@ impl StepDecoder {
             sites,
         } = inp;
         let raw = row.raw as usize;
-        let mem = trace.seek(raw);
         let floor = stack_floor(trace, raw);
-        let frames = frames_at(trace, model, syms, sites, raw, &mem);
+        let frames = frames_at(trace, model, syms, sites, raw, mem);
 
         // ---- globals ----
         let mut gl: SmallVec<[(&str, TypeId, u64); 16]> = SmallVec::new();
@@ -849,7 +866,7 @@ impl StepDecoder {
             if gl.iter().any(|x| x.0 == name) {
                 continue;
             }
-            if let Some(addr) = eval_location(&g.loc, &regs, &LocExpr::None, &mem) {
+            if let Some(addr) = eval_location(&g.loc, &regs, &LocExpr::None, mem) {
                 gl.push((name, g.ty, addr));
             }
         }
@@ -857,7 +874,7 @@ impl StepDecoder {
         {
             let mut cx = DecodeCx {
                 model,
-                mem: &mem,
+                mem,
                 arena: &mut a,
                 registry: &self.registry,
                 st,
@@ -886,7 +903,7 @@ impl StepDecoder {
             let cells = if src == row.raw {
                 decode_frame(
                     model,
-                    &mem,
+                    mem,
                     &mut a,
                     &self.registry,
                     st,
