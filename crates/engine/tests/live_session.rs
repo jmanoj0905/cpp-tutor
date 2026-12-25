@@ -34,7 +34,7 @@ fn recording(name: &str, log: &[u8]) -> Temp {
         end_error: None,
         stages: None,
         limits: Limits::legacy(),
-        stopped: false,
+        stopped: None,
     });
     let r = &tmp.0;
     let src = [
@@ -176,7 +176,7 @@ fn utf8_cuts_long_lines_and_user_stop_preserve_previous_rows() {
     }
     let log = w.into_inner();
     let mut tmp = recording("loops_returns", &log);
-    tmp.0.stopped = true;
+    tmp.0.stopped = Some(runner::StopReason::User);
     let mut l = live(&tmp.0);
     for n in [0, 1, 8, 16, 8192, log.len()] {
         l.advance(n as u64).unwrap();

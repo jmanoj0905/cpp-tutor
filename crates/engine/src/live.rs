@@ -6,7 +6,7 @@ use crate::output::Output;
 use crate::program::{LoadError, LoaderState, Program};
 use crate::steps::stream::{EndFacts, RawPoint, StepBuilder};
 use crate::{ForwardReplay, IndexError, LogRange, Session, SessionError, Trace, TraceBuilder};
-use runner::{Limits, LiveFiles, Recording};
+use runner::{Limits, LiveFiles, Recording, StopReason};
 use std::{os::unix::fs::FileExt, sync::Arc};
 use tracelog::{LogError, LogReader};
 
@@ -207,7 +207,12 @@ impl LiveSession {
             sites: &state.sites,
         };
         let (rows, label) = self.steps.finish(
-            EndFacts::new(&trace, rec.end_error.as_deref(), rec.stopped),
+            EndFacts::new(
+                &trace,
+                rec.end_error.as_deref(),
+                // A run stopped at the row cap is over the cap again here.
+                rec.stopped == Some(StopReason::User),
+            ),
             inp,
         );
         self.output.extend(&trace, &rows);
