@@ -266,8 +266,10 @@ fn resolve_subscripts(
             out.push_str(&value);
             out.push(']');
             chain_pos = close + 1;
-            while text.as_bytes().get(chain_pos) == Some(&b' ') {
-                chain_pos += 1;
+            // Spaces belong to the chain only when another subscript follows.
+            let next = chain_pos + text[chain_pos..].len() - text[chain_pos..].trim_start().len();
+            if text.as_bytes().get(next) == Some(&b'[') {
+                chain_pos = next;
             }
         }
         pos = chain_pos;
@@ -360,4 +362,20 @@ fn matching(src: &str, open: usize, left: char, right: char) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substituted_statement_keeps_the_source_spacing() {
+        let env: HashMapEnv = [("i".into(), 3), ("j".into(), 2)].into();
+        let arrays = super::super::ArrayEnv::new();
+        let r = |text| resolve_subscripts(text, "dp", &env, &arrays);
+        assert_eq!(r("dp[i-3] + 1"), "dp[0] + 1");
+        assert_eq!(r("dp[i][j] * dp[j]"), "dp[3][2] * dp[2]");
+        assert_eq!(r("dp[i] [j] + 1"), "dp[3][2] + 1");
+        assert_eq!(r("dp[i]+1"), "dp[3]+1");
+    }
 }
