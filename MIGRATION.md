@@ -20,8 +20,8 @@ The corpora differ. The visual comparison includes a compile-error response with
 | --- | --- |
 | 2 DP programs | At the first aligned step, seven stairs cells and twelve grid cells are shown as unallocated instead of uninitialized. Subsequent aligned cell values agree. |
 | 6 graph and recursion programs | Active nodes can change at a call or scope boundary. In shortestPathDAG the web recording also briefly implies 82,130,317 nodes from a stale storage slot. Rust displays the in-bounds container. |
-| 8 list, tree and trie programs | Rust shows constructor parameters including `this`. A new node may appear earlier. This affects call labels, pointer markers, visited nodes and traversal order. |
-| 3 call histories | Library frames around `qsort` can be unnamed. The old stack walk split `main` in the statics and STL tree examples. Rust shows one invocation, with the previously missing return value 12 in the tree example. |
+| 8 list, tree and trie programs | Rust shows constructor parameters. The label has what was written, `ListNode::ListNode(1)`; `this` is in the call's detail. A new node may appear earlier. This affects call labels, pointer markers, visited nodes and traversal order. |
+| 3 call histories | Library frames have no names in the new recorder: the ones around a `qsort` callback show as one call, "library code". The old stack walk split `main` in the statics and STL tree examples. Rust shows one invocation, with the previously missing return value 12 in the tree example. |
 | 1 capped Fibonacci run | Both stop at 2,000 displayed steps. Rust omits repeated line stops and reaches 448 calls and 437 returns. The web app reaches 274 calls and 259 returns. A separate recursive implementation verifies both prefixes in order, including depth and return values. This does not establish equality of the 792 unmatched timeline rows. |
 
 The desktop app now looks and behaves like the web site: the same colours, the same font (JetBrains Mono), the same boxes, arrows and spacing, and the same clicks and keys. This was checked case by case against the site at 1440×900 and 1280×800 (`scripts/ui-parity.sh`). Each of the 162 site behaviours listed in `tests/ui-parity/behaviour.md` has a passing desktop test, or is marked as web-only, desktop-only or a site bug that was not copied, with the reason. A few differences are deliberate:
@@ -30,6 +30,8 @@ The desktop app now looks and behaves like the web site: the same colours, the s
 - Language, files and commands are also in the macOS menu bar.
 - Cmd +, Cmd − and Cmd 0 make the text bigger, smaller and normal. The site stores a text-size setting but never uses it.
 - A pointer that points nowhere valid gets a short dashed red arrow, so it is easy to spot. The site draws no arrow there.
+- A pointer to an object that is just being constructed is not drawn as dangling, although the object shows only from the next step on.
+- A DP cell without a value yet shows `?`. The full `<UNINITIALIZED>` is in its detail.
 - Cmd+F opens a find bar in the editor, in place of the browser's own find. Its match highlights use Chrome's find colours, because the site has no colours of its own for this.
 - Cmd+Enter inside the editor runs the program, as the site's help promises. On the site the editor swallows that key and adds a blank line instead; that bug was not copied.
 - Step counts differ from the site's, because the new recorder skips repeated stops on the same line, merges a crash's two stops and stops on a function's closing brace. Usually it is one step fewer. For recursion it can be much more: the Fibonacci example takes 45 steps on the desktop and 70 on the site. In the capped Fibonacci run, the desktop gets through 448 calls in the same 2,000 steps, where the site gets through 274. Step numbers, the step counter and the marks under the slider follow the desktop's own steps.
