@@ -19,8 +19,13 @@
 //!    `targetId`: today's decoder makes it after the first pass;
 //! 4. `nameStructuredBindings` per frame;
 //! 5. the links, from every resolved reference cell, pre-order.
+//!
+//! On a call row, [`accept_live_blocks`] then clears `unresolved` for the
+//! callee's pointers to blocks that only it points to: they are shown from
+//! the next row on.
 
 use super::{addr_str_cmp, num_addr, Scratch};
+use crate::memory::MemoryView;
 use crate::model::{Addr, CellArena, CellRange, Kind, Link, VisualMemory};
 use smallvec::SmallVec;
 
@@ -242,6 +247,24 @@ pub(crate) fn finish(vm: &mut VisualMemory, st: &mut Scratch) {
             });
         }
     }
+}
+
+/// Pointers under `cells` into a block live in `mem` do not point nowhere:
+/// they are not `unresolved`, though nothing on screen is their target.
+pub(crate) fn accept_live_blocks(
+    a: &mut CellArena,
+    cells: CellRange,
+    mem: &MemoryView,
+    st: &mut Scratch,
+) {
+    preorder(a, cells, &mut st.walk, |a, i| {
+        let c = a.cell_mut(i);
+        if let (Some(true), Some(Addr::Num(t))) = (c.unresolved, c.target_address) {
+            if mem.allocation_at(t).is_some_and(|b| b.live) {
+                c.unresolved = Some(false);
+            }
+        }
+    });
 }
 
 /// `nameStructuredBindings`: C++17 `auto [a, b] = …` gives a hidden local

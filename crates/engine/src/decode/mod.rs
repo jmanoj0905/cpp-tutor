@@ -952,6 +952,14 @@ impl StepDecoder {
             cells: a,
         };
         links::finish(&mut vm, st);
+        if let Some((src, m2, _)) = &other {
+            // The callee's pointers do not bring blocks on screen yet.
+            for k in 0..n {
+                if row.frame_source.get(k) == Some(src) {
+                    links::accept_live_blocks(&mut vm.cells, vm.frames[k].cells, m2, st);
+                }
+            }
+        }
         vm
     }
 

@@ -195,3 +195,34 @@ fn library_frames_in_a_row_are_one_call() {
         assert!(inspect_variable(&s, n, "x", settled_entry_step(&s, n)).is_some());
     }
 }
+
+#[test]
+#[ignore = "needs Docker"]
+fn an_object_being_constructed_is_not_a_dangling_pointer() {
+    let s = recorded(
+        include_str!("../../../tests/fixtures/shapes/list-reverse.cpp"),
+        runner::Lang::Cpp,
+    );
+    let mut seen = 0;
+    for i in 0..s.rows() {
+        let m = s.model_at(i, &mut engine::model::CellArena::default());
+        for f in &m.frames {
+            for c in m.cells.cells(f.cells) {
+                if m.cells.get(c.name) == "this" && m.cells.get(c.display_value).contains("0x") {
+                    assert_ne!(c.unresolved, Some(true), "step {i}");
+                    seen += 1;
+                }
+            }
+        }
+    }
+    assert!(seen >= 6);
+
+    // One that dangles as the call starts still says so.
+    let s = recorded(
+        "void look(int *p) {\n    int x = 0;\n}\nint main() {\n    int *p = new int(1);\n    delete p;\n    look(p);\n    return 0;\n}\n",
+        runner::Lang::Cpp,
+    );
+    let i = (0..s.rows()).find(|&i| s.row(i).frames.len() == 2).unwrap();
+    let m = s.model_at(i, &mut engine::model::CellArena::default());
+    assert_eq!(m.cells.cells(m.frames[1].cells)[0].unresolved, Some(true));
+}
