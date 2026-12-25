@@ -281,7 +281,31 @@ pub fn run_key_for(req: &RecordRequest, image_id: &str) -> String {
 
 /// Whether `dir` holds a finished run the cache will serve.
 fn servable(dir: &Path) -> bool {
-    fs::read_to_string(dir.join(STATUS_FILE)).is_ok_and(|s| s.trim() != WALL_TIMEOUT_STATUS)
+    fs::read_to_string(dir.join(STATUS_FILE)).is_ok_and(|s| match s.trim() {
+        WALL_TIMEOUT_STATUS => false,
+        "compile_error" => has_diagnostics(dir),
+        _ => true,
+    })
+}
+
+/// Whether the compiler left a message. An exit status of 2 without one is
+/// not a compile error: the container's shell also exits 2 when it cannot
+/// open a shared file, before `record.sh` runs at all.
+fn has_diagnostics(dir: &Path) -> bool {
+    fs::metadata(dir.join("gcc.stderr")).is_ok_and(|m| m.len() > 0)
+}
+
+/// The finished run in `dir`, if the cache may serve it. A finished run it
+/// may not serve is removed, so the program is recorded again.
+fn take_cached(dir: &Path, lang: Lang) -> Option<Result<Recording, RecordError>> {
+    if servable(dir) {
+        let _ = fs::write(dir.join(".accessed"), "");
+        return Some(recording_at(dir.to_owned(), lang));
+    }
+    if dir.join(STATUS_FILE).is_file() {
+        let _ = fs::remove_dir_all(dir);
+    }
+    None
 }
 
 /// Whether the run cache holds a finished, servable run for `key` (from
@@ -437,16 +461,8 @@ fn record_internal(
     let runs = runs_dir()?;
     let key = run_key(src, lang, stdin, &image, limits);
     let dir = runs.join(&key);
-    match fs::read_to_string(dir.join(STATUS_FILE)) {
-        Ok(st) if st.trim() == WALL_TIMEOUT_STATUS => {
-            // Not a cache hit: record again.
-            let _ = fs::remove_dir_all(&dir);
-        }
-        Ok(_) => {
-            let _ = fs::write(dir.join(".accessed"), "");
-            return recording_at(dir, lang);
-        }
-        Err(_) => {}
+    if let Some(hit) = take_cached(&dir, lang) {
+        return hit;
     }
 
     fs::create_dir_all(&runs)?;
@@ -604,7 +620,9 @@ fn run_container(
     };
     let _ = feeder.join();
 
-    status_word(status.map(|s| s.code()), wall_timeout).ok_or_else(|| RecordError::Recorder {
+    let word = status_word(status.map(|s| s.code()), wall_timeout)
+        .filter(|w| *w != "compile_error" || has_diagnostics(dir));
+    word.ok_or_else(|| RecordError::Recorder {
         status: status.and_then(|s| s.code()),
         stderr: fs::read_to_string(dir.join("docker.stderr")).unwrap_or_default(),
     })
@@ -786,6 +804,25 @@ mod tests {
                 line: None
             }
         );
+    }
+
+    #[test]
+    fn compile_error_without_a_message_is_never_served() {
+        let dir = std::env::temp_dir().join(format!("runner-silent-error-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(STATUS_FILE), "compile_error").unwrap();
+        assert!(!servable(&dir), "no gcc.stderr");
+        fs::write(dir.join("gcc.stderr"), "").unwrap();
+        assert!(!servable(&dir), "empty gcc.stderr");
+        assert!(take_cached(&dir, Lang::Cpp).is_none());
+        assert!(!dir.exists(), "the bad entry is dropped");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(STATUS_FILE), "compile_error").unwrap();
+        fs::write(dir.join("gcc.stderr"), "usercode.cpp:3:5: error: no").unwrap();
+        let hit = take_cached(&dir, Lang::Cpp).unwrap().unwrap();
+        assert_eq!(hit.compile_error.unwrap().line, Some(3));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

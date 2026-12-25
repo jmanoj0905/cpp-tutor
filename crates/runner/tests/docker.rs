@@ -193,6 +193,55 @@ fn agent_runs_two_jobs_back_to_back() {
 
 #[test]
 #[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn agent_reports_unopenable_shared_files_and_survives() {
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    // No /ctl mount: the job's stdin does not exist.
+    let out = std::process::Command::new("docker")
+        .args(["run", "--rm", "--net=none", runner::IMAGE, "/bin/sh", "-c"])
+        .arg("printf 'cpp\ncpp\n' | /recorder/agent.sh")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let done: Vec<_> = text.lines().filter(|l| l.starts_with("done")).collect();
+    assert_eq!(done, ["done 65", "done 65"], "{text}");
+}
+
+/// The same file names come and go in the shared directory on every run;
+/// each run must still see its own files. (The old host-side cleanup lost
+/// `valgrind.log`, or the whole run, on OrbStack.)
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn back_to_back_runs_never_lose_their_files() {
+    let _guard = DOCKER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let warm = WarmContainer::start().unwrap();
+    for i in 0..25 {
+        let req = RecordRequest {
+            src: format!("int main() {{ int *p = nullptr; return *p + {i}; }}\n"),
+            lang: runner::Lang::Cpp,
+            stdin: String::new(),
+        };
+        let rec = warm
+            .record_uncached(&req, &CancelToken::new(), &|_| {})
+            .unwrap_or_else(|e| panic!("run {i}: {e}"));
+        let end = rec.end_error.clone().unwrap_or_default();
+        assert!(end.contains("SIGSEGV"), "run {i}: {end:?}");
+        assert!(rec.log.is_file() && rec.exe.is_file(), "run {i}");
+        rec.remove_dir().unwrap();
+        let bad = RecordRequest {
+            src: format!("int main() {{ return x{i}; }}\n"),
+            ..req
+        };
+        let rec = warm
+            .record_uncached(&bad, &CancelToken::new(), &|_| {})
+            .unwrap_or_else(|e| panic!("bad run {i}: {e}"));
+        assert_eq!(rec.compile_error.clone().unwrap().line, Some(1), "run {i}");
+        rec.remove_dir().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn cancel_during_agent_job_kills_guest_and_agent_survives() {
     let _guard = DOCKER_TEST.lock().unwrap_or_else(|e| e.into_inner());
     assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));

@@ -19,8 +19,8 @@ use std::{
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A persistent recorder container. It mounts a private scratch directory,
-/// serialized and cleared between runs, and a read-only control directory
-/// holding the next run's stdin; cached user recordings are never mounted
+/// serialized and emptied by the agent between runs, and a read-only control
+/// directory holding the next run's source and stdin; cached user recordings are never mounted
 /// into it. Runs go to a resident agent (`recorder/agent.sh`) over one
 /// long-lived `docker exec`, so a run costs no exec of its own.
 pub struct WarmContainer {
@@ -55,6 +55,9 @@ impl Drop for Agent {
 /// How long a killed run's agent gets to report `done` before it is
 /// presumed dead and restarted.
 const AGENT_SETTLE: Duration = Duration::from_secs(2);
+
+/// `agent.sh`'s status for a job whose shared files it could not open.
+const SHARE_LOST: i32 = 65;
 
 /// How the agent's side of a job ended.
 enum JobEnd {
@@ -242,16 +245,9 @@ impl WarmContainer {
         let key = super::run_key(&req.src, req.lang, &req.stdin, &self.image_id, &limits);
         let final_dir = self.runs.join(&key);
         if use_cache {
-            match fs::read_to_string(final_dir.join(super::STATUS_FILE)) {
-                Ok(status) if status.trim() == super::WALL_TIMEOUT_STATUS => {
-                    let _ = fs::remove_dir_all(&final_dir);
-                }
-                Ok(_) => {
-                    let _ = fs::write(final_dir.join(".accessed"), "");
-                    progress(Phase::Done);
-                    return recording_at(final_dir, req.lang);
-                }
-                Err(_) => {}
+            if let Some(hit) = super::take_cached(&final_dir, req.lang) {
+                progress(Phase::Done);
+                return hit;
             }
         }
         let suffix = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -261,6 +257,7 @@ impl WarmContainer {
         fs::create_dir(&target)?;
         fs::write(target.join(req.lang.file_name()), &req.src)?;
         fs::write(self.ctl.join("stdin"), &req.stdin)?;
+        fs::write(self.ctl.join(req.lang.file_name()), &req.src)?;
         progress(Phase::Compiling);
         // An agent that died between runs (or mid-run, before reporting)
         // is restarted and the job sent again, once.
@@ -274,8 +271,6 @@ impl WarmContainer {
             if slot.is_none() {
                 *slot = Some(self.start_agent().map_err(fail)?);
             }
-            self.clear_scratch()?;
-            fs::write(self.scratch.join(req.lang.file_name()), &req.src)?;
             let agent = slot.as_mut().unwrap();
             let exec_start = asked.elapsed();
             let sent =
@@ -289,12 +284,22 @@ impl WarmContainer {
                     *slot = None;
                     retried = true;
                 }
+                // The guest could not open its shared files; the compiler
+                // never ran. The agent is fine, so just send the job again.
+                Watched::Ended(JobEnd::Done(code))
+                    if !retried
+                        && !cancel.is_cancelled()
+                        && (code == SHARE_LOST
+                            || code == 2 && !super::has_diagnostics(&self.scratch)) =>
+                {
+                    clean(&mut slot);
+                    retried = true;
+                }
                 Watched::Ended(JobEnd::AgentLost) => {
                     *slot = None;
                     if cancel.is_cancelled() {
                         break (exec_start, Watched::Cancelled);
                     }
-                    let _ = self.clear_scratch();
                     return Err(fail(RecordError::Recorder {
                         status: None,
                         stderr: "the recorder agent stopped".into(),
@@ -318,7 +323,7 @@ impl WarmContainer {
             Watched::Ended(JobEnd::AgentLost) => unreachable!("handled above"),
             Watched::LogBudget(code) => (code, false, true),
             Watched::WallTimeout(true) => {
-                self.clear_scratch()?;
+                clean(&mut slot);
                 let _ = fs::remove_dir_all(&target);
                 return Err(RecordError::SpeculativeTimeout);
             }
@@ -328,7 +333,7 @@ impl WarmContainer {
         // The guest can leave a large log or stdout file behind. Never
         // copy those to the cache for a run the user just cancelled.
         if cancel.is_cancelled() || matches!(ended, Watched::Cancelled) {
-            self.clear_scratch()?;
+            clean(&mut slot);
             let _ = fs::remove_dir_all(&target);
             return Err(RecordError::Cancelled);
         }
@@ -357,7 +362,7 @@ impl WarmContainer {
             asked.elapsed(),
             &parse_timings(&fs::read_to_string(target.join("timings")).unwrap_or_default()),
         );
-        self.clear_scratch()?;
+        clean(&mut slot);
         if cancel.is_cancelled() {
             let _ = fs::remove_dir_all(&target);
             return Err(RecordError::Cancelled);
@@ -365,8 +370,14 @@ impl WarmContainer {
         let code = status;
         let word = match code {
             _ if log_budget => "ok",
-            Some(0) => "ok",
-            Some(2) => "compile_error",
+            Some(0)
+                if ["run.tlog", "valgrind.log"]
+                    .iter()
+                    .all(|f| target.join(f).is_file()) =>
+            {
+                "ok"
+            }
+            Some(2) if super::has_diagnostics(&target) => "compile_error",
             None if wall_timeout => super::WALL_TIMEOUT_STATUS,
             _ => {
                 let stderr = fs::read_to_string(target.join("docker.stderr")).unwrap_or_default();
@@ -442,18 +453,6 @@ impl WarmContainer {
             }
         }
     }
-
-    fn clear_scratch(&self) -> std::io::Result<()> {
-        for entry in fs::read_dir(&self.scratch)? {
-            let path = entry?.path();
-            if fs::symlink_metadata(&path)?.is_dir() {
-                fs::remove_dir_all(path)?;
-            } else {
-                fs::remove_file(path)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 fn with_stages(
@@ -495,6 +494,26 @@ fn next_end(agent: &Agent, wait: Duration) -> Option<JobEnd> {
             Err(RecvTimeoutError::Disconnected) => return Some(JobEnd::AgentLost),
         }
     }
+}
+
+/// Has the agent empty the scratch directory. One that doesn't confirm is
+/// dropped; the next one empties it on start. The host never deletes there
+/// itself (see `agent.sh`).
+fn clean(slot: &mut Option<Agent>) {
+    let Some(agent) = slot else { return };
+    let sent = writeln!(agent.stdin, "clean").and_then(|_| agent.stdin.flush());
+    let until = Instant::now() + AGENT_SETTLE;
+    while sent.is_ok() {
+        match agent
+            .lines
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            Ok(line) if line == "cleaned" => return,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    *slot = None;
 }
 
 /// After a kill: the agent's report of the killed job, if it comes within
