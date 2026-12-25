@@ -288,6 +288,25 @@ fn key_eq(o: &StepRec, n: &StepRec, user: &HashSet<&str>) -> Option<bool> {
     Some(relaxed)
 }
 
+/// A Valgrind backtrace without the code address of each frame ("at
+/// 0x4C67468: raise (raise.c:26)"). The address says where the image's libc
+/// happens to be laid out and moves with every Ubuntu patch release; the
+/// function, file and line must still agree.
+fn sans_frame_addresses(error: &str) -> String {
+    let line = |l: &str| {
+        let body = l.trim_start();
+        let (word, rest) = body.split_once(" 0x")?;
+        let (addr, what) = rest.split_once(": ")?;
+        (matches!(word, "at" | "by") && addr.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| format!("{}{word} {what}", &l[..l.len() - body.len()]))
+    };
+    error
+        .split('\n')
+        .map(|l| line(l).unwrap_or_else(|| l.to_string()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The non-key fields an aligned pair must share.
 fn field_diffs(o: &StepRec, n: &StepRec, user: &HashSet<&str>) -> (Vec<String>, bool) {
     let mut d = Vec::new();
@@ -302,7 +321,8 @@ fn field_diffs(o: &StepRec, n: &StepRec, user: &HashSet<&str>) -> (Vec<String>, 
     if o.returns != n.returns {
         d.push(format!("returns {:?} -> {:?}", o.returns, n.returns));
     }
-    if o.error != n.error {
+    if o.error.as_deref().map(sans_frame_addresses) != n.error.as_deref().map(sans_frame_addresses)
+    {
         d.push(format!("error {:?} -> {:?}", o.error, n.error));
     }
     if o.label != n.label {
@@ -3104,4 +3124,29 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sans_frame_addresses as sans;
+
+    #[test]
+    fn only_backtrace_addresses_are_ignored() {
+        let msg = |addr: &str, f: &str| format!("signal 6\n   at {addr}: {f} (raise.c:26)");
+        assert_eq!(
+            sans(&msg("0x4C67468", "raise")),
+            sans(&msg("0x4C674A8", "raise"))
+        );
+        assert_ne!(
+            sans(&msg("0x4C67468", "raise")),
+            sans(&msg("0x4C67468", "abort"))
+        );
+        for kept in [
+            "Invalid read at 0x10: x",
+            " Address 0x4C4: is 0 bytes after",
+            "by hand",
+        ] {
+            assert_eq!(sans(kept), kept);
+        }
+    }
 }
