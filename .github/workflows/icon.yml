@@ -1,0 +1,41 @@
+name: App icon
+
+# Compiles AppIcon.icon, which needs full Xcode 26. Commit the artifact's
+# Assets.car and AppIcon.icns beside it.
+on:
+  workflow_dispatch:
+  push:
+    paths: ["crates/app/assets/icon/AppIcon.icon/**", ".github/workflows/icon.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  icon:
+    # Any Mac with Xcode 26 will do; the Intel ones are rarely short.
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile, and render each appearance for review
+        run: |
+          export DEVELOPER_DIR=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)/Contents/Developer
+          mkdir -p out/preview
+          xcrun actool crates/app/assets/icon/AppIcon.icon --compile out \
+            --app-icon AppIcon --include-all-app-icons --platform macosx \
+            --minimum-deployment-target 13.0 --target-device mac \
+            --output-partial-info-plist out/partial.plist --warnings --errors --notices
+          tool="$DEVELOPER_DIR/../Applications/Icon Composer.app/Contents/Executables/ictool"
+          for look in Default Dark TintedLight TintedDark ClearLight ClearDark; do
+            "$tool" crates/app/assets/icon/AppIcon.icon --export-image \
+              --output-file "out/preview/$look.png" --platform macOS --rendition "$look" \
+              --width 256 --height 256 --scale 2
+          done
+          cat out/partial.plist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icon
+          path: out
+          retention-days: 7

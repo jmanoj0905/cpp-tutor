@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img">
+  <title>CPP-TUTOR</title>
+  <rect width="1024" height="1024" fill="#ff6fae"/>
+  <path fill="#111111" transform="translate(512 512) scale(.86) translate(-512 -494)" d="M808 428.2A324 324 0 1 1 216 428.2L351.2 488.4A176 176 0 1 0 672.8 488.4ZM308 104h88v76h76v88h-76v76h-88v-76h-76v-88h76ZM628 104h88v76h76v88h-76v76h-88v-76h-76v-88h76Z"/>
+</svg>

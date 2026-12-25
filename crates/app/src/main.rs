@@ -55,6 +55,8 @@ fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: ViewportBuilder::default()
+            // Empty: keep the bundle's icon, not eframe's stock one.
+            .with_icon(IconData::default())
             .with_inner_size(size)
             .with_min_inner_size(if test { size } else { [740., 480.] })
             .with_resizable(!test)
