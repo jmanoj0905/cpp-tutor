@@ -9,11 +9,15 @@ use crate::{
 };
 use eframe::egui::*;
 use engine::{
-    analysis::calls::{final_label, node_state, CallTreeNode, NodeState},
+    analysis::calls::{final_label, node_state, CallTree, CallTreeNode, NodeState},
     Session,
 };
-use layout::tree::{layout_tree, node_width, Camera, Node, NODE_H};
-use std::collections::{HashMap, HashSet};
+use layout::tree::{layout_tree, node_width, Camera, Node, NodePos, NODE_H};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 pub struct State {
     pub camera: Camera,
@@ -25,6 +29,44 @@ pub struct State {
     /// The step the canvas last followed the current call for: the site
     /// follows on a step change only, never fighting a manual pan.
     pub(crate) tree_followed: Option<usize>,
+    placed: Option<Rc<Placed>>,
+}
+
+/// Where the nodes of one tree go: the same at every step.
+struct Placed {
+    /// Keeps the tree this is for from being taken for a later one.
+    root: Arc<CallTreeNode>,
+    /// By node id, like [`CallTree::nodes`].
+    pos: Vec<NodePos>,
+    parent: Vec<Option<usize>>,
+}
+
+impl Placed {
+    fn new(tree: &CallTree) -> Option<Placed> {
+        let roots: Vec<_> = tree.roots.iter().map(|n| layout_node(n)).collect();
+        let pos = layout_tree(&roots);
+        let mut parent = vec![None; tree.nodes.len()];
+        for n in &tree.nodes {
+            for c in &n.children {
+                parent[c.id] = Some(n.id);
+            }
+        }
+        Some(Placed {
+            root: tree.roots.first()?.clone(),
+            pos: tree.nodes.iter().map(|n| pos[&n.id]).collect(),
+            parent,
+        })
+    }
+}
+
+impl State {
+    fn placed(&mut self, tree: &CallTree) -> Option<Rc<Placed>> {
+        let root = tree.roots.first()?;
+        if !matches!(&self.placed, Some(p) if Arc::ptr_eq(&p.root, root)) {
+            self.placed = Placed::new(tree).map(Rc::new);
+        }
+        self.placed.clone()
+    }
 }
 impl Default for State {
     fn default() -> Self {
@@ -40,6 +82,7 @@ impl Default for State {
             expanded: HashSet::new(),
             followed: None,
             tree_followed: None,
+            placed: None,
         }
     }
 }
@@ -125,7 +168,7 @@ pub fn show(
         canvas(ui, s, step, state, rec);
     }
     if let Some(id) = state.selected {
-        if let Some(node) = s.call_tree().nodes.iter().find(|n| n.id == id) {
+        if let Some(node) = s.call_tree().nodes.get(id) {
             if node_detail::show(ui, area, s, node, state, rec) {
                 state.close_detail();
             }
@@ -151,8 +194,8 @@ fn canvas(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut Sc
     // The SVG's viewport is inside its 1px border.
     let view = area.shrink(1.);
     let tree = s.call_tree();
-    let roots: Vec<_> = tree.roots.iter().map(|n| layout_node(n)).collect();
-    let pos = layout_tree(&roots);
+    let placed = state.placed(tree);
+    let placed = placed.as_deref();
     let response = ui.interact(view, Id::new("call-tree-canvas"), Sense::click_and_drag());
     if response.dragged() {
         let d = response.drag_delta();
@@ -177,7 +220,7 @@ fn canvas(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut Sc
         .iter()
         .find(|n| node_state(n, step) == NodeState::Current);
     if let Some(n) = current.filter(|_| follow) {
-        if let Some(p) = pos.get(&n.id) {
+        if let Some(p) = placed.map(|p| p.pos[n.id]) {
             state.camera = state.camera.follow_if_offscreen(
                 layout::tree::Rect {
                     x: p.x - p.w / 2.,
@@ -196,25 +239,19 @@ fn canvas(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut Sc
     let cam = state.camera;
     let screen = |x: f32, y: f32| view.min + vec2((x - cam.x) * cam.zoom, (y - cam.y) * cam.zoom);
     let p = ui.painter().with_clip_rect(view.intersect(ui.clip_rect()));
-    let selected = state
-        .selected
-        .and_then(|id| tree.nodes.iter().find(|n| n.id == id));
+    let selected = state.selected.and_then(|id| tree.nodes.get(id));
     let mut clicked_node = None;
     let font = FontSpec::mono(12.);
     let ctx = ui.ctx().clone();
     // Pre-order, as the site renders: each node's edge in, then the node.
     for n in &tree.nodes {
-        let Some(at) = pos.get(&n.id) else { continue };
+        let Some(placed) = placed else { break };
+        let at = placed.pos[n.id];
         let st = node_state(n, step);
         let lit =
             selected.is_some_and(|sel| st == NodeState::Future && n.enter_step <= sel.enter_step);
         let look = node_look(st, selected.is_some_and(|x| x.id == n.id), lit);
-        let parent = tree
-            .nodes
-            .iter()
-            .find(|q| q.children.iter().any(|c| c.id == n.id))
-            .and_then(|q| pos.get(&q.id));
-        if let Some(pp) = parent {
+        if let Some(pp) = placed.parent[n.id].map(|id| placed.pos[id]) {
             let a = screen(pp.x, pp.y + NODE_H);
             let b = screen(at.x, at.y);
             let (w, c) = if st == NodeState::Current {
@@ -227,9 +264,11 @@ fn canvas(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut Sc
             } else {
                 1.
             };
-            let mut ep = p.clone();
-            ep.multiply_opacity(o);
-            ep.line_segment([a, b], Stroke::new(w * cam.zoom, c));
+            if view.intersects(Rect::from_two_pos(a, b).expand(w * cam.zoom)) {
+                let mut ep = p.clone();
+                ep.multiply_opacity(o);
+                ep.line_segment([a, b], Stroke::new(w * cam.zoom, c));
+            }
             // A vertical edge has no box to compare (the site's getBBox
             // is zero-wide and its capture drops it).
             if (a.x - b.x).abs() > 0.01 {

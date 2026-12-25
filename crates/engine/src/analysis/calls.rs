@@ -30,7 +30,8 @@ pub struct CallTreeNode {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CallTree {
     pub roots: Vec<Arc<CallTreeNode>>,
-    /// Preorder flattening of `roots`, used by virtualized views.
+    /// Preorder flattening of `roots`, used by virtualized views. A node's
+    /// id is its place here.
     pub nodes: Vec<Arc<CallTreeNode>>,
     pub has_recursion: bool,
 }
