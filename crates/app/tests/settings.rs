@@ -71,7 +71,7 @@ fn record_ahead_off_never_speculates() {
 fn run_limits_in_the_file_are_held_to_what_the_recorder_takes() {
     use cpp_tutor_app::settings::Settings;
     let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().limits();
-    assert_eq!(read("{}"), runner::Limits::default());
+    assert_eq!(read("{}"), runner::Limits::raised());
     let some = read(r#"{"maxSteps": 5000, "displayCap": 300}"#);
     assert_eq!((some.max_steps, some.display_cap), (5000, 300));
     let wild = read(r#"{"maxSteps": 4000000000, "displayCap": 0}"#);

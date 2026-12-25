@@ -270,8 +270,9 @@ impl Limits {
 
 /// What a run gets when nobody asks for anything else.
 impl Default for Limits {
+    /// What the app and the command line record with.
     fn default() -> Self {
-        Self::legacy()
+        Self::raised()
     }
 }
 

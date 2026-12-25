@@ -286,6 +286,12 @@ impl Automation {
             }
         }
         if !self.submitted {
+            if !matches!(self.mode, Mode::Bench(_)) {
+                // Compared with the site, which has the old limits.
+                let old = runner::Limits::legacy();
+                s.settings.max_steps = Some(old.max_steps);
+                s.settings.display_cap = Some(old.display_cap);
+            }
             let name = match &self.mode {
                 Mode::Shot { file, .. } => file,
                 Mode::Dump { .. } => &self.dump.as_ref().unwrap().case.fixture,
