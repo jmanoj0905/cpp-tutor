@@ -92,7 +92,7 @@ fn check(points: &[(i32, usize, u64)], end: u8, cap: u32, legacy: bool) {
         },
     );
     for (i, fs) in keys.iter().enumerate() {
-        builder.push(RawPoint::new(&t, i, fs));
+        builder.push(RawPoint::new(&t, i, (fs, 0)));
         if i == 1 && points[0] == (1, 1, 1) && points[1] == (1, 1, 1) {
             assert_eq!(builder.rows.len(), 1);
         }
@@ -177,7 +177,7 @@ fn distinct_visible_int_rejects_a_candidate_but_equal_int_still_needs_full_decod
         if t.step(raw).line == 6 {
             let keys = frame_keys_at(&t, &p.model, &p.syms, &sites, raw, &t.seek(raw));
             let mut b = StepBuilder::new("", Limits::legacy());
-            b.push(RawPoint::new(&t, raw, &keys));
+            b.push(RawPoint::new(&t, raw, (&keys, 0)));
             let (r, _) = b.finish_with(EndFacts::new(&t, None, false), |_| 0, |_, _| false);
             rows.push(r[0].clone());
         }
@@ -186,4 +186,63 @@ fn distinct_visible_int_rejects_a_candidate_but_equal_int_still_needs_full_decod
     let mut reject = stream::visible_difference(inp);
     assert!(rows.iter().any(|r| reject(r, last)));
     assert!(!reject(last, last));
+}
+
+#[test]
+fn a_runaway_recursion_ends_the_trace_with_its_reason() {
+    let mut w = LogWriter::new(Vec::new(), Arch::Arm64, 0, "x").unwrap();
+    let step = |i: usize| StepRec {
+        ip: i as u64,
+        fp: 1,
+        sp: 1,
+        line: 1 + (i % 2) as i32,
+        ret_reg: 0,
+        flags: 0,
+        lines: vec![],
+    };
+    let n = MAX_OPEN_CALLS + 50;
+    for i in 0..n {
+        w.step(&step(i)).unwrap();
+    }
+    w.end(139).unwrap();
+    let log = w.into_inner();
+    let t = Trace::index(&log).unwrap();
+    let keys: Vec<FrameKey> = (0..n)
+        .map(|d| FrameKey {
+            func: None,
+            name: if d == 0 { "main" } else { "down" },
+            line: 1 + (d % 2) as i32,
+            frame_id: FrameId {
+                depth: d as u16,
+                fp: (2 * n - d) as u64,
+            },
+        })
+        .collect();
+    let run = |limits| {
+        let mut b = StepBuilder::new("", limits);
+        for i in 0..n {
+            b.push(RawPoint::new(&t, i, (&keys[..=i], i)));
+        }
+        let capped = b.cap_reached();
+        let end = EndFacts::new(&t, Some("stack overflow"), false);
+        let (rows, label) = b.finish_with(end, |_| 0, |_, _| false);
+        (capped, rows, label)
+    };
+    let (capped, rows, label) = run(Limits::raised());
+    assert!(capped);
+    assert_eq!(label, Some(Label::TooDeep));
+    let last = &rows[rows.len() - 1];
+    assert_eq!(last.frames.len(), MAX_OPEN_CALLS);
+    assert_eq!((last.event, &last.error), (Event::Call, &None));
+    for r in rows.iter() {
+        assert!(r
+            .frames
+            .iter()
+            .map(|f| f.frame_id)
+            .eq(keys[..r.frames.len()].iter().map(|k| k.frame_id)));
+    }
+
+    let (capped, rows, label) = run(Limits::legacy());
+    assert!(!capped);
+    assert_eq!((rows.len(), label), (2000, Some(Label::TooLong)));
 }

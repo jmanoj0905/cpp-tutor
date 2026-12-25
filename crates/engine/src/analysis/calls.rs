@@ -82,10 +82,15 @@ pub fn build_call_tree(s: &Session) -> CallTree {
     let mut recursive = false;
     let mut arena = CellArena::default();
     let mut prev_event = None;
+    // `live` is exactly the previous row's frames.
+    let mut settled = false;
     for step in 0..s.rows() {
         let row = s.row(step);
         let frames = &row.frames;
-        let mut common = 0;
+        let mut common = match step.checked_sub(1) {
+            Some(prev) if settled => frames.shared(&s.row(prev).frames),
+            _ => 0,
+        };
         while common < frames.len() && common < live.len() {
             let draft = &drafts[live[common]];
             let frame = &frames[common];
@@ -125,9 +130,7 @@ pub fn build_call_tree(s: &Session) -> CallTree {
         }
         for (depth, frame) in frames.iter().enumerate().skip(common) {
             let name = base_name(&frame.name);
-            if live.iter().any(|&id| drafts[id].func_name == name) {
-                recursive = true;
-            }
+            recursive = recursive || live.iter().any(|&id| drafts[id].func_name == name);
             let id = drafts.len();
             drafts.push(Draft {
                 frame_id: frame.frame_id,
@@ -156,6 +159,7 @@ pub fn build_call_tree(s: &Session) -> CallTree {
             }
         }
         prev_event = Some(row.event);
+        settled = !glitch_absorbed;
     }
 
     // Drafts are in preorder. Popping them lets each completed child attach

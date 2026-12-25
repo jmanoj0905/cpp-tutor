@@ -1,4 +1,4 @@
-use engine::frames::{frame_keys_at, frames_at, CallSites};
+use engine::frames::{frame_keys_at, frames_at, CallSites, FrameWalk};
 use engine::program::{LoadError, Program};
 use engine::steps::FrameKey;
 use engine::{Access, LogRange, Trace, TraceBuilder};
@@ -110,6 +110,29 @@ fn data(name: &str) -> Vec<u8> {
     bytes
 }
 
+fn check_frames(t: &Trace, p: &Program, batch: &CallSites, stem: &str) {
+    let mut sites = CallSites::default();
+    let mut replay = t.forward();
+    let mut walk = FrameWalk::default();
+    let mut before = Vec::new();
+    for i in 0..t.len() {
+        sites.push(t.step(i).ip, &p.syms);
+        assert_eq!(sites.entry(i), batch.entry(i));
+        let mem = replay.advance(t).unwrap();
+        let keys = frame_keys_at(t, &p.model, &p.syms, &sites, i, mem);
+        let full = frames_at(t, &p.model, &p.syms, batch, i, &t.seek(i));
+        assert!(
+            keys.iter().copied().eq(full.iter().map(FrameKey::from)),
+            "{stem} step {i}"
+        );
+        let (frames, same) = walk.at(t, &p.model, &p.syms, &sites, i, mem);
+        assert_eq!(frames, &keys[..], "{stem} step {i}");
+        assert_eq!(frames[..same], before[..same], "{stem} step {i}");
+        before = frames.to_vec();
+    }
+    assert!(replay.advance(t).is_none());
+}
+
 #[test]
 fn frame_keys_match_unwind_at_every_raw_step() {
     let mut count = 0;
@@ -123,20 +146,7 @@ fn frame_keys_match_unwind_at_every_raw_step() {
         let p = Program::load(&exe, &log).unwrap();
         let t = p.trace(&log).unwrap();
         let batch = CallSites::build(&t, &p.syms);
-        let mut sites = CallSites::default();
-        let mut replay = t.forward();
-        for i in 0..t.len() {
-            sites.push(t.step(i).ip, &p.syms);
-            assert_eq!(sites.entry(i), batch.entry(i));
-            let mem = replay.advance(&t).unwrap();
-            let keys = frame_keys_at(&t, &p.model, &p.syms, &sites, i, mem);
-            let full = frames_at(&t, &p.model, &p.syms, &batch, i, &t.seek(i));
-            assert!(
-                keys.iter().copied().eq(full.iter().map(FrameKey::from)),
-                "{stem} step {i}"
-            );
-        }
-        assert!(replay.advance(&t).is_none());
+        check_frames(&t, &p, &batch, stem);
         count += 1;
     }
     assert!(count >= 14);
@@ -209,4 +219,54 @@ fn completed_cut_recording_uses_the_available_pie_sample() {
     let result = engine::Session::open(&rec);
     std::fs::remove_dir_all(rec.dir).unwrap();
     assert!(result.unwrap().rows() > 0);
+}
+
+/// Saved registers next to values that change, changed themselves, and
+/// frames that come back at the same address.
+#[test]
+#[ignore = "needs Docker"]
+fn frames_followed_from_step_to_step_match_a_full_unwind() {
+    let own = r#"
+        #include <algorithm>
+        #include <vector>
+        int deep(int n, int &out, int *first) {
+            int mine[2] = {n, n + 1};
+            if (!first) first = mine;
+            out += n;
+            first[0]++;
+            if (n == 0) return mine[0];
+            int a = deep(n - 1, out, first);
+            return a + deep(n / 3, mine[1], first);
+        }
+        int leaf(int x) { return x * 2; }
+        void smash(long *saved) {
+            long was = saved[0];
+            saved[0] = 8;
+            int x = leaf(1);
+            saved[0] = was;
+            x = leaf(x);
+        }
+        int over(int n) {
+            smash((long *)__builtin_frame_address(0));
+            return n;
+        }
+        int main() {
+            int total = 0;
+            deep(6, total, nullptr);
+            std::vector<int> v{3, 1, 2};
+            std::sort(v.begin(), v.end(), [](int a, int b) { return leaf(a) < leaf(b); });
+            for (int i = 0; i < 3; i++) total += leaf(leaf(i));
+            over(10);
+            return total;
+        }"#;
+    let rec = runner::record_compat(own, runner::Lang::Cpp, "").unwrap();
+    assert!(rec.compile_error.is_none(), "{:?}", rec.compile_error);
+    let (exe, log) = (
+        std::fs::read(&rec.exe).unwrap(),
+        std::fs::read(&rec.log).unwrap(),
+    );
+    let p = Program::load(&exe, &log).unwrap();
+    let t = p.trace(&log).unwrap();
+    assert!(t.len() > 300, "{}", t.len());
+    check_frames(&t, &p, &CallSites::build(&t, &p.syms), "own");
 }

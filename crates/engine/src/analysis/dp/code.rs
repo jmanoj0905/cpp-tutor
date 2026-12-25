@@ -60,16 +60,17 @@ impl<'a> ControlReads<'a> {
         let frames = &s.row(row).frames;
         // Frames below the top change only with the depth, or with a return
         // and a call between two rows.
-        let same = self
-            .stack
-            .iter()
-            .zip(frames.iter())
-            .take_while(|(a, b)| a.0 == b.frame_id)
-            .count();
+        let shared = match row.checked_sub(1) {
+            Some(prev) => frames.shared(&s.row(prev).frames),
+            None => 0,
+        };
+        let both = self.stack.len().min(frames.len());
+        let same = (shared..both)
+            .find(|&i| self.stack[i].0 != frames[i].frame_id)
+            .unwrap_or(both);
         self.stack.truncate(same);
-        let new = frames.iter().skip(same);
-        self.stack
-            .extend(new.map(|f| (f.frame_id, SmallVec::new())));
+        let new = (same..frames.len()).map(|i| (frames[i].frame_id, SmallVec::new()));
+        self.stack.extend(new);
         let line = s.row(row).line;
         if self.code.at(line).is_some_and(|l| l.1) {
             if let Some((_, lines)) = self.stack.last_mut() {

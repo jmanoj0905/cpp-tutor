@@ -117,12 +117,18 @@ pub struct StepRow<'a> {
     pub stdout_len: u32,
 }
 
+/// A trace at the raised limits ends when more calls than this are open:
+/// every step shows, and every analysis reads, all of them.
+pub const MAX_OPEN_CALLS: usize = 2_500;
+
 /// How the trace ends, when the step limits cut or label it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Label {
     /// `instruction_limit_reached`.
     TooLong,
     Stopped,
+    /// More calls were open at once than a step can show.
+    TooDeep,
     /// `infinite_loop_detected`.
     InfiniteLoop {
         line: i32,
@@ -132,7 +138,7 @@ pub enum Label {
 impl Label {
     pub fn event_name(self) -> &'static str {
         match self {
-            Label::TooLong | Label::Stopped => "instruction_limit_reached",
+            Label::TooLong | Label::Stopped | Label::TooDeep => "instruction_limit_reached",
             Label::InfiniteLoop { .. } => "infinite_loop_detected",
         }
     }
@@ -141,6 +147,10 @@ impl Label {
         match self {
             Label::TooLong => TOO_LONG_MSG.to_string(),
             Label::Stopped => "Stopped by you. Trace the steps recorded so far.".into(),
+            Label::TooDeep => format!(
+                "{MAX_OPEN_CALLS} calls are open at once here, the most we can trace. If you did \
+                 not expect that, a recursive call may never reach its base case."
+            ),
             Label::InfiniteLoop { line } => loop_msg(line),
         }
     }

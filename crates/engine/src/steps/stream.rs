@@ -1,15 +1,17 @@
 //! Each stage retains a row only if the next input to that stage can
 //! change it. Arbitrarily many raw points can disappear between stages.
-use super::{first_error, log_cut, returns_expr, to_signed32, Event, FrameKey, Label, SPIN_RUN};
+use super::{
+    first_error, log_cut, returns_expr, to_signed32, Event, FrameKey, Label, MAX_OPEN_CALLS,
+    SPIN_RUN,
+};
 use crate::blocks::Blocks;
 use crate::decode::{Inputs, StepDecoder};
-use crate::frames::{frame_keys_at, FrameId, UNKNOWN};
+use crate::frames::{FrameId, FrameWalk, UNKNOWN};
 use crate::fxhash::FxHashSet;
 use crate::model::{hash_memory, CellArena};
 use crate::session::{FrameSources, FrameStack, SessionFrameKey, SessionRow};
 use crate::Trace;
 use runner::Limits;
-use smallvec::SmallVec;
 use std::{collections::VecDeque, sync::Arc};
 
 pub(crate) struct RawPoint<'a> {
@@ -19,10 +21,12 @@ pub(crate) struct RawPoint<'a> {
     stdout_len: u32,
     error: Option<String>,
     frames: &'a [FrameKey<'a>],
+    /// This many outermost frames are the previous point's.
+    same: usize,
 }
 impl<'a> RawPoint<'a> {
     /// The following bucket must be closed, or already contain an error.
-    pub fn new(t: &Trace, i: usize, frames: &'a [FrameKey<'a>]) -> Self {
+    pub fn new(t: &Trace, i: usize, (frames, same): (&'a [FrameKey<'a>], usize)) -> Self {
         let step = t.step(i);
         Self {
             raw: i as u32,
@@ -31,6 +35,7 @@ impl<'a> RawPoint<'a> {
             stdout_len: t.stdout_len_at(i) as u32,
             error: first_error(t.events(i + 1)),
             frames,
+            same,
         }
     }
 }
@@ -64,7 +69,9 @@ pub(crate) struct StepBuilder {
     limits: Limits,
     returns: Vec<bool>,
     names: FxHashSet<Arc<str>>,
-    previous_ids: SmallVec<[FrameId; 16]>,
+    previous_ids: Vec<FrameId>,
+    /// `pending` holds the previous point's frames.
+    follows: bool,
     pending: Option<Pending>,
     suppress: bool,
     previous_event: Option<Event>,
@@ -78,6 +85,7 @@ pub(crate) struct StepBuilder {
     pub rows: Blocks<SessionRow>,
     error: bool,
     overflow: bool,
+    too_deep: bool,
 }
 
 impl StepBuilder {
@@ -90,7 +98,10 @@ impl StepBuilder {
     }
 
     pub fn cap_reached(&self) -> bool {
-        self.overflow && self.limits != Limits::legacy()
+        self.cut_deep() || self.overflow && self.limits != Limits::legacy()
+    }
+    fn cut_deep(&self) -> bool {
+        self.too_deep && self.limits != Limits::legacy()
     }
     pub fn done(&self) -> bool {
         self.error || self.cap_reached()
@@ -100,25 +111,38 @@ impl StepBuilder {
         if self.done() {
             return;
         }
+        let known = if std::mem::take(&mut self.follows) {
+            p.same
+        } else {
+            0
+        };
+        self.too_deep = p.frames.len() > MAX_OPEN_CALLS;
+        if self.done() {
+            return;
+        }
         self.error = p.error.is_some();
-        let Some((top, callers)) = p.frames.split_last() else {
+        let Some(top) = p.frames.last() else {
             return;
         };
-        if top.name == UNKNOWN || p.frames.iter().any(|f| f.frame_id.fp == 0) {
+        if top.name == UNKNOWN || p.frames[known..].iter().any(|f| f.frame_id.fp == 0) {
             return;
         }
         let ids = &mut self.previous_ids;
         let continuous = ids.is_empty()
             || (ids.len().abs_diff(p.frames.len()) <= 1
-                && ids.iter().zip(p.frames).all(|(a, b)| *a == b.frame_id));
-        ids.clear();
-        ids.extend(p.frames.iter().map(|f| f.frame_id));
+                && ids
+                    .iter()
+                    .zip(p.frames)
+                    .skip(known)
+                    .all(|(a, b)| *a == b.frame_id));
+        ids.truncate(known);
+        ids.extend(p.frames[known..].iter().map(|f| f.frame_id));
         if !continuous {
             return;
         }
 
         let names = &mut self.names;
-        let mut own = |f: &FrameKey| SessionFrameKey {
+        let own = |f: &FrameKey| SessionFrameKey {
             func: f.func,
             name: match names.get(f.name) {
                 Some(n) => n.clone(),
@@ -132,21 +156,20 @@ impl StepBuilder {
             line: f.line,
         };
         let prev = self.pending.take();
-        let shared = prev.as_ref().map(|x| &x.row.frames.callers).filter(|old| {
-            old.len() == callers.len()
-                && old.iter().zip(callers).all(|(a, b)| {
-                    a.frame_id == b.frame_id
-                        && a.func == b.func
-                        && a.line == b.line
-                        && &*a.name == b.name
+        let old = prev.as_ref().map(|x| &x.row.frames);
+        let same = old.map_or(0, |old| {
+            (known..old.len().min(p.frames.len()))
+                .find(|&i| {
+                    let (a, b) = (&old[i], &p.frames[i]);
+                    a.frame_id != b.frame_id
+                        || a.func != b.func
+                        || a.line != b.line
+                        || &*a.name != b.name
                 })
+                .unwrap_or(old.len().min(p.frames.len()))
         });
-        let frames = FrameStack {
-            callers: shared
-                .cloned()
-                .unwrap_or_else(|| callers.iter().map(&mut own).collect()),
-            top: own(top),
-        };
+        let mut own = own;
+        let frames = FrameStack::new(old, same, p.frames.len(), |i| own(&p.frames[i]));
         let mut row = SessionRow {
             raw: p.raw,
             line: p.line,
@@ -171,10 +194,7 @@ impl StepBuilder {
         if let Some(mut last) = prev {
             let a = &last.row.frames;
             let b = &row.frames;
-            let prefix = a
-                .iter()
-                .zip(b.iter())
-                .all(|(a, b)| a.frame_id == b.frame_id);
+            let prefix = (same..a.len().min(b.len())).all(|i| a[i].frame_id == b[i].frame_id);
             same_line = prefix && a.len() == b.len() && last.row.line == row.line;
             if a.len() == b.len() && a.top.frame_id == b.top.frame_id {
                 scalar |= last.scalar;
@@ -196,6 +216,7 @@ impl StepBuilder {
             same_line,
             scalar,
         });
+        self.follows = true;
     }
 
     fn classified(&mut self, mut p: Pending) {
@@ -219,7 +240,7 @@ impl StepBuilder {
         }
         let caller = self.caller.take();
         if r.event == Event::Return {
-            self.caller = r.frames.callers.last().map(|f| (f.frame_id, f.line));
+            self.caller = r.frames.caller().map(|f| (f.frame_id, f.line));
         }
         let top = &r.frames.top;
         if caller == Some((top.frame_id, top.line)) {
@@ -306,7 +327,7 @@ impl StepBuilder {
         mut different: impl FnMut(&SessionRow, &SessionRow) -> bool,
     ) -> (Blocks<SessionRow>, Option<Label>) {
         if let Some(mut p) = self.pending.take() {
-            if !self.error && !end.cut && !end.stopped {
+            if !self.error && !end.cut && !end.stopped && !self.cut_deep() {
                 if let Some(msg) = end.error {
                     p.row.event = Event::Exception;
                     p.row.error = Some(msg.into());
@@ -330,6 +351,9 @@ impl StepBuilder {
         }
         if end.stopped {
             return (self.rows, Some(Label::Stopped));
+        }
+        if self.cut_deep() && !self.overflow {
+            return (self.rows, Some(Label::TooDeep));
         }
         if self.cap_reached() || !(end.cut || end.max) {
             return (self.rows, self.overflow.then_some(Label::TooLong));
@@ -385,9 +409,10 @@ pub(crate) fn collect(
     let mut builder = StepBuilder::new(source, limits);
     let t = inp.trace;
     let mut replay = t.forward();
+    let mut walk = FrameWalk::default();
     if first_error(t.events(0)).is_none() {
         for i in 0..t.len() {
-            let keys = frame_keys_at(
+            let frames = walk.at(
                 t,
                 inp.model,
                 inp.syms,
@@ -395,7 +420,7 @@ pub(crate) fn collect(
                 i,
                 replay.advance(t).unwrap(),
             );
-            builder.push(RawPoint::new(t, i, &keys));
+            builder.push(RawPoint::new(t, i, frames));
             if builder.done() {
                 break;
             }

@@ -275,7 +275,11 @@ pub fn self_ref_before_write(
     let id = frame.frame_id;
     for j in (0..write_idx).rev() {
         let row = s.row(j);
-        if !row.frames.iter().any(|f| f.frame_id == id) {
+        if row
+            .frames
+            .get(id.depth.into())
+            .is_none_or(|f| f.frame_id != id)
+        {
             break;
         }
         let Some(top) = row.frames.last() else {

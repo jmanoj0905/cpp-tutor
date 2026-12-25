@@ -1,7 +1,7 @@
 //! A single consumer of monotonically growing private log lengths. No
 //! published version borrows the file, decoder, or state of the producer.
 use crate::decode::Inputs;
-use crate::frames::{frame_keys_at, CallSites};
+use crate::frames::{CallSites, FrameWalk};
 use crate::output::Output;
 use crate::program::{LoadError, LoaderState, Program};
 use crate::steps::stream::{EndFacts, RawPoint, StepBuilder};
@@ -52,10 +52,12 @@ impl State {
         } else {
             t.len().saturating_sub(1)
         };
+        // Starts over with each batch: it borrows the program.
+        let mut walk = FrameWalk::default();
         while self.next < end && !steps.done() {
             let i = self.next;
             self.sites.push(t.step(i).ip, &self.program.syms);
-            let keys = frame_keys_at(
+            let frames = walk.at(
                 t,
                 &self.program.model,
                 &self.program.syms,
@@ -63,7 +65,7 @@ impl State {
                 i,
                 self.replay.advance(t).unwrap(),
             );
-            steps.push(RawPoint::new(t, i, &keys));
+            steps.push(RawPoint::new(t, i, frames));
             self.next += 1;
         }
     }

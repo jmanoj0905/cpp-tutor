@@ -27,16 +27,76 @@ pub struct SessionFrameKey {
     pub line: i32,
 }
 
-/// The outer frames are commonly identical for an entire invocation.
+/// A row's frames, outermost first. The callers are kept in pieces that rows
+/// share: they are commonly identical for an entire invocation, and differ
+/// only at the inner end when the depth changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameStack {
-    pub(crate) callers: Arc<[SessionFrameKey]>,
+    /// Full pieces, but for the last.
+    callers: Arc<[Arc<[SessionFrameKey]>]>,
     pub(crate) top: SessionFrameKey,
 }
 
+const PIECE: usize = 64;
+
 impl FrameStack {
+    /// The stack of `len` frames whose first `same` are `prev`'s; `own`
+    /// makes the others.
+    pub(crate) fn new(
+        prev: Option<&FrameStack>,
+        same: usize,
+        len: usize,
+        mut own: impl FnMut(usize) -> SessionFrameKey,
+    ) -> Self {
+        let n = len - 1;
+        let same = same.min(n);
+        let callers = match prev {
+            Some(p) if same == n && p.len() == len => p.callers.clone(),
+            _ => (0..n.div_ceil(PIECE))
+                .map(|k| {
+                    let (lo, hi) = (k * PIECE, ((k + 1) * PIECE).min(n));
+                    let old = prev.filter(|_| lo < same);
+                    match old.and_then(|p| p.callers.get(k)) {
+                        Some(piece) if hi <= same && piece.len() == hi - lo => piece.clone(),
+                        _ => (lo..hi)
+                            .map(|i| match old {
+                                Some(p) if i < same => p[i].clone(),
+                                _ => own(i),
+                            })
+                            .collect(),
+                    }
+                })
+                .collect(),
+        };
+        FrameStack {
+            callers,
+            top: own(n),
+        }
+    }
+
+    /// The innermost caller.
+    pub(crate) fn caller(&self) -> Option<&SessionFrameKey> {
+        self.callers.last()?.last()
+    }
+
+    /// How many outermost frames are the same as `other`'s, as far as shared
+    /// storage tells: at least this many.
+    pub(crate) fn shared(&self, other: &FrameStack) -> usize {
+        if Arc::ptr_eq(&self.callers, &other.callers) {
+            return self.len() - 1;
+        }
+        self.callers
+            .iter()
+            .zip(other.callers.iter())
+            .take_while(|(a, b)| Arc::ptr_eq(a, b))
+            .map(|(a, _)| a.len())
+            .sum()
+    }
+
     pub fn len(&self) -> usize {
-        self.callers.len() + 1
+        self.callers
+            .split_last()
+            .map_or(1, |(last, full)| full.len() * PIECE + last.len() + 1)
     }
     pub fn is_empty(&self) -> bool {
         false
@@ -45,14 +105,14 @@ impl FrameStack {
         Some(&self.top)
     }
     pub fn get(&self, i: usize) -> Option<&SessionFrameKey> {
-        if i == self.callers.len() {
-            Some(&self.top)
-        } else {
-            self.callers.get(i)
+        match self.callers.get(i / PIECE).and_then(|p| p.get(i % PIECE)) {
+            None if i + 1 == self.len() => Some(&self.top),
+            caller => caller,
         }
     }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &SessionFrameKey> {
-        self.callers.iter().chain(std::iter::once(&self.top))
+        let callers = self.callers.iter().flat_map(|p| p.iter());
+        callers.chain(std::iter::once(&self.top))
     }
 }
 impl std::ops::Index<usize> for FrameStack {
@@ -450,13 +510,11 @@ impl Session {
         let same_frame =
             |x: &SessionFrameKey, y: &SessionFrameKey| x.frame_id == y.frame_id && x.func == y.func;
         let (x, y) = (&a.frames, &b.frames);
-        let callers = Arc::ptr_eq(&x.callers, &y.callers)
-            || x.callers.len() == y.callers.len()
-                && x.callers
-                    .iter()
-                    .zip(y.callers.iter())
-                    .all(|(x, y)| same_frame(x, y));
-        if !callers || !same_frame(&x.top, &y.top) {
+        if x.len() != y.len()
+            || !(x.shared(y)..x.len())
+                .rev()
+                .all(|i| same_frame(&x[i], &y[i]))
+        {
             return false;
         }
         let Some(func) = x.top.func else { return false };

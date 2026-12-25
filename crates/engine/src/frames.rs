@@ -76,7 +76,7 @@ use smallvec::SmallVec;
 use std::fmt;
 use std::sync::Arc;
 use tracelog::format::FLAG_RET;
-use tracelog::Arch;
+use tracelog::{Arch, LINE_SIZE};
 
 /// Hard cap on the frames of one step.
 pub const MAX_FRAMES: usize = 10_000;
@@ -406,6 +406,7 @@ impl RegNums {
 }
 
 /// The registers known for the frame being visited.
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Cursor {
     /// Lookup pc; 0 when unknown (an unrecorded caller).
     pc: u64,
@@ -486,6 +487,157 @@ impl CallSites {
     }
 }
 
+/// What a walk up the stack reports, innermost frame first.
+trait Walk<'a> {
+    fn frame(&mut self, key: FrameKey<'a>, regs: Regs);
+    /// Whether the frame at `cur` and all outside it are known: stop here.
+    fn known(&mut self, _cur: &Cursor) -> bool {
+        false
+    }
+    /// The walk went from the last reported frame to its caller through
+    /// `value` at `addr`.
+    fn followed(&mut self, _addr: u64, _value: u64) {}
+}
+
+struct Collect<F, T>(F, SmallVec<[T; 16]>);
+impl<'a, T, F: FnMut(FrameKey<'a>, Regs) -> T> Walk<'a> for Collect<F, T> {
+    fn frame(&mut self, key: FrameKey<'a>, regs: Regs) {
+        self.1.push((self.0)(key, regs));
+    }
+}
+
+/// [`frame_keys_at`] of one raw step after another. Only the frames whose
+/// registers or saved return path changed are walked again, so a step costs
+/// the same however deep the recursion.
+#[derive(Default)]
+pub struct FrameWalk<'a> {
+    /// Outermost first, like `at`.
+    keys: Vec<FrameKey<'a>>,
+    at: Vec<Cursor>,
+    /// The saved registers the walk went through: address, value, and the
+    /// index of the frame they led out of. Addresses fall.
+    saved: Vec<(u64, u64, u32)>,
+    next: usize,
+    /// The walk reached `main` in at most [`MAX_FRAMES`] frames.
+    complete: bool,
+    /// Frames `..valid` still hold at the step being walked.
+    valid: usize,
+    /// The part walked again, innermost first.
+    fresh: Vec<(FrameKey<'a>, Cursor)>,
+    fresh_saved: Vec<(u64, u64, u32)>,
+    pending: Option<Cursor>,
+    kept: usize,
+}
+
+impl<'a> Walk<'a> for FrameWalk<'a> {
+    fn frame(&mut self, key: FrameKey<'a>, _: Regs) {
+        let at = self.pending.take().unwrap();
+        self.fresh.push((key, at));
+    }
+    fn known(&mut self, cur: &Cursor) -> bool {
+        // Frame pointers fall from the outermost frame in.
+        let j = self.at[..self.valid].partition_point(|c| c.fp > cur.fp);
+        // The innermost frame's caller can come from the history, not memory.
+        if !cur.innermost && j < self.valid && self.at[j] == *cur {
+            self.kept = j + 1;
+            return true;
+        }
+        self.pending = Some(*cur);
+        false
+    }
+    fn followed(&mut self, addr: u64, value: u64) {
+        let i = self.fresh.len() as u32;
+        self.fresh_saved.push((addr, value, i));
+    }
+}
+
+impl<'a> FrameWalk<'a> {
+    /// The frames at `raw`, outermost first, and how many of the outermost
+    /// are the very ones of the previous call.
+    pub fn at(
+        &mut self,
+        trace: &Trace<'_>,
+        model: &'a DwarfModel,
+        syms: &'a Symbols,
+        sites: &CallSites,
+        raw: usize,
+        mem: &MemoryView<'_>,
+    ) -> (&[FrameKey<'a>], usize) {
+        self.valid = self.still_valid(trace, raw, mem);
+        self.next = raw + 1;
+        let mut ended = self.walk(trace, model, syms, sites, raw, mem);
+        if self.kept + self.fresh.len() > MAX_FRAMES {
+            // The frames cut off are the outermost.
+            self.valid = 0;
+            ended = self.walk(trace, model, syms, sites, raw, mem);
+        }
+
+        let kept = self.kept;
+        let total = kept + self.fresh.len();
+        self.keys.truncate(kept);
+        self.at.truncate(kept);
+        // The innermost kept frame's own way out is kept with it.
+        let from = self.saved.partition_point(|s| (s.2 as usize) < kept);
+        self.saved.truncate(from);
+        for (i, (mut key, at)) in self.fresh.drain(..).rev().enumerate() {
+            key.frame_id.depth = (kept + i) as u16;
+            self.keys.push(key);
+            self.at.push(at);
+        }
+        for (addr, value, i) in self.fresh_saved.drain(..).rev() {
+            self.saved.push((addr, value, (total - i as usize) as u32));
+        }
+        self.complete = ended
+            && self.saved[from.saturating_sub(1)..]
+                .windows(2)
+                .all(|w| w[0].0 > w[1].0)
+            && self.at[kept.saturating_sub(1)..]
+                .windows(2)
+                .all(|w| w[0].fp >= w[1].fp);
+        (&self.keys, kept)
+    }
+
+    fn walk(
+        &mut self,
+        trace: &Trace<'_>,
+        model: &'a DwarfModel,
+        syms: &'a Symbols,
+        sites: &CallSites,
+        raw: usize,
+        mem: &MemoryView<'_>,
+    ) -> bool {
+        self.kept = 0;
+        self.fresh.clear();
+        self.fresh_saved.clear();
+        unwind(trace, model, syms, sites, raw, mem, MAX_FRAMES, self)
+    }
+
+    /// How many of the outermost frames a walk at `raw` would find again,
+    /// were it to reach them.
+    fn still_valid(&self, trace: &Trace<'_>, raw: usize, mem: &MemoryView<'_>) -> usize {
+        let sp = trace.step(raw).sp;
+        let reach = |c: &Cursor| c.fp >= sp && c.fp - sp < MAX_STACK;
+        if !self.complete || raw != self.next || !self.at.first().is_some_and(reach) {
+            return 0;
+        }
+        let mut valid = self.at.len();
+        for &line in trace.dirty_lines(raw) {
+            // Saved registers with any byte in the line.
+            let end = line + LINE_SIZE as u64;
+            let lo = self.saved.partition_point(|s| s.0 >= end);
+            for &(addr, value, i) in &self.saved[lo..] {
+                if addr + 8 <= line {
+                    break;
+                }
+                if read_u64(mem, addr) != Some(value) {
+                    valid = valid.min(i as usize);
+                }
+            }
+        }
+        valid
+    }
+}
+
 /// Same outermost-first identities as frames_at, without evaluating locations.
 pub fn frame_keys_at<'a>(
     trace: &Trace<'_>,
@@ -495,9 +647,9 @@ pub fn frame_keys_at<'a>(
     raw: usize,
     mem: &MemoryView<'_>,
 ) -> SmallVec<[FrameKey<'a>; 16]> {
-    let mut out = unwind(trace, model, syms, sites, raw, mem, MAX_FRAMES, |key, _| {
-        key
-    });
+    let mut walk = Collect(|key, _| key, SmallVec::new());
+    unwind(trace, model, syms, sites, raw, mem, MAX_FRAMES, &mut walk);
+    let mut out = walk.1;
     out.reverse();
     for (d, key) in out.iter_mut().enumerate() {
         key.frame_id.depth = d as u16;
@@ -516,16 +668,9 @@ pub fn frames_at<'a>(
     step: usize,
     mem: &MemoryView,
 ) -> SmallVec<[Frame<'a>; 16]> {
-    let mut out = unwind(
-        trace,
-        model,
-        syms,
-        sites,
-        step,
-        mem,
-        MAX_FRAMES,
-        |key, regs| resolve(key, regs, model, mem),
-    );
+    let mut walk = Collect(|key, regs| resolve(key, regs, model, mem), SmallVec::new());
+    unwind(trace, model, syms, sites, step, mem, MAX_FRAMES, &mut walk);
+    let mut out = walk.1;
     out.reverse();
     for (d, f) in out.iter_mut().enumerate() {
         f.depth = d as u16;
@@ -546,10 +691,9 @@ pub(crate) fn innermost_at<'a>(
     mem: &MemoryView,
     depth: u16,
 ) -> Option<Frame<'a>> {
-    let mut frame = unwind(trace, model, syms, sites, step, mem, 1, |key, regs| {
-        resolve(key, regs, model, mem)
-    })
-    .pop()?;
+    let mut walk = Collect(|key, regs| resolve(key, regs, model, mem), SmallVec::new());
+    unwind(trace, model, syms, sites, step, mem, 1, &mut walk);
+    let mut frame = walk.1.pop()?;
     frame.depth = depth;
     frame.frame_id.depth = depth;
     Some(frame)
@@ -593,7 +737,9 @@ fn resolve<'a>(
 }
 
 /// Innermost first. The caller assigns depths once the stack size is known.
-fn unwind<'a, T>(
+/// Whether the walk ended at `main`, or at frames `walk` knows.
+#[allow(clippy::too_many_arguments)]
+fn unwind<'a>(
     trace: &Trace,
     model: &'a DwarfModel,
     syms: &'a Symbols,
@@ -601,12 +747,12 @@ fn unwind<'a, T>(
     step: usize,
     mem: &MemoryView,
     limit: usize,
-    mut make: impl FnMut(FrameKey<'a>, Regs) -> T,
-) -> SmallVec<[T; 16]> {
+    walk: &mut impl Walk<'a>,
+) -> bool {
     let s = trace.step(step);
     let rn = RegNums::of(trace.arch());
     let on_stack = |fp: u64| fp >= s.sp && fp - s.sp < MAX_STACK && fp.is_multiple_of(8);
-    let mut out: SmallVec<[T; 16]> = SmallVec::new();
+    let mut count = 0;
     let mut cur = Cursor {
         pc: s.ip,
         sp: Some(s.sp),
@@ -616,6 +762,9 @@ fn unwind<'a, T>(
     };
 
     loop {
+        if walk.known(&cur) {
+            return true;
+        }
         let pc = cur.pc;
         let name = if pc == 0 {
             UNKNOWN
@@ -676,8 +825,12 @@ fn unwind<'a, T>(
             fp: cur.fp,
             cfa,
         };
-        out.push(make(key, regs));
-        if out.len() == limit || name == "main" {
+        walk.frame(key, regs);
+        count += 1;
+        if name == "main" {
+            return true;
+        }
+        if count == limit {
             break;
         }
 
@@ -688,7 +841,10 @@ fn unwind<'a, T>(
                     Some((from, off)) if pc >= from => {
                         let slot = cfa.wrapping_add_signed(off);
                         match read_u64(mem, slot) {
-                            Some(v) if v > slot => v,
+                            Some(v) if v > slot => {
+                                walk.followed(slot, v);
+                                v
+                            }
                             _ => break,
                         }
                     }
@@ -696,8 +852,12 @@ fn unwind<'a, T>(
                 };
                 let ra = match f.ra_save {
                     Some((from, off)) if pc >= from => {
-                        match read_u64(mem, cfa.wrapping_add_signed(off)) {
-                            Some(v) => Some(v),
+                        let slot = cfa.wrapping_add_signed(off);
+                        match read_u64(mem, slot) {
+                            Some(v) => {
+                                walk.followed(slot, v);
+                                Some(v)
+                            }
                             None => break,
                         }
                     }
@@ -711,7 +871,11 @@ fn unwind<'a, T>(
                     break;
                 }
                 match (read_u64(mem, cur.fp), read_u64(mem, cur.fp + 8)) {
-                    (Some(fp), Some(ra)) if fp > cur.fp => (fp, Some(ra), None),
+                    (Some(next), Some(ra)) if next > cur.fp => {
+                        walk.followed(cur.fp, next);
+                        walk.followed(cur.fp + 8, ra);
+                        (next, Some(ra), None)
+                    }
                     _ => break,
                 }
             }
@@ -759,7 +923,7 @@ fn unwind<'a, T>(
         cur = next;
     }
 
-    out
+    false
 }
 
 /// The call site of the invocation running at `step`, from the history: the
