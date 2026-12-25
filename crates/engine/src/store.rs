@@ -1,5 +1,5 @@
 //! The trace store: steps as a struct-of-arrays, dirty-line deltas as
-//! offsets into the (borrowed, typically mmapped) log, an event arena with a
+//! offsets into a borrowed log or sealed ranges, an event arena with a
 //! per-step index, and a memory checkpoint every [`CHECKPOINT_EVERY`] steps.
 //!
 //! Step indexing. Raw steps are `0..len()`. `events(i)` are the records that
@@ -17,11 +17,14 @@
 //! seek would dominate them. `seek(i)` clones checkpoint `i / K` by
 //! reference and replays at most `K` steps into a page overlay.
 
+use crate::builder::Index;
 use crate::memory::{AllocMap, Mem, MemoryView, PageVec};
+use crate::segments::{Backing, Span};
 use std::fmt;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use tracelog::format::line_record_size;
-use tracelog::{Arch, LineIter, LogError, LogReader, Record};
+use tracelog::{Arch, LineIter, LogError, LogReader};
 
 pub const CHECKPOINT_EVERY: usize = 64;
 
@@ -71,12 +74,20 @@ pub struct Segment<'a> {
 pub enum IndexError {
     /// The header is unreadable; a cut or corrupt body is `truncated()` instead.
     Log(LogError),
+    NonContiguous,
+    HeaderMismatch,
+    TooLarge,
+    Corrupt(u64),
 }
 
 impl fmt::Display for IndexError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             IndexError::Log(e) => write!(f, "tracelog: {e}"),
+            Self::NonContiguous => f.write_str("non-contiguous log ranges"),
+            Self::HeaderMismatch => f.write_str("log header changed"),
+            Self::TooLarge => f.write_str("tracelog exceeds 32-bit offsets"),
+            Self::Corrupt(at) => write!(f, "corrupt tracelog at byte {at}"),
         }
     }
 }
@@ -87,41 +98,71 @@ impl From<LogError> for IndexError {
     }
 }
 
-struct Checkpoint {
-    pages: PageVec,
-    allocs: Arc<AllocMap>,
-    /// The first step not yet applied.
-    next: usize,
+pub(crate) const BLOCK: usize = 4096;
+
+pub(crate) struct Checkpoint {
+    pub pages: PageVec,
+    pub allocs: Arc<AllocMap>,
+    pub next: usize,
 }
 
-#[derive(yoke::Yokeable)]
+#[derive(Default, Clone)]
+pub(crate) struct Columns {
+    pub ip: Vec<u64>,
+    pub sp: Vec<u64>,
+    pub fp: Vec<u64>,
+    pub ret_reg: Vec<u64>,
+    pub line: Vec<i32>,
+    pub flags: Vec<u8>,
+    pub delta: Vec<u32>,
+    pub dirty: Vec<u64>,
+    // Absent when each step has exactly one dirty line, or no events, respectively.
+    pub dirty_end: Vec<u32>,
+    pub event_end: Vec<u32>,
+    pub stdout_base: u32,
+    pub stdout_ends: Vec<(u32, u32)>,
+}
+
+pub(crate) struct Block<'a> {
+    pub cols: Columns,
+    pub data: Backing<'a>,
+}
+
+impl Block<'_> {
+    fn event_end(&self, n: usize) -> usize {
+        if n == 0 || self.cols.event_end.is_empty() {
+            0
+        } else {
+            self.cols.event_end[n - 1] as usize
+        }
+    }
+    fn dirty(&self, i: usize) -> &[u64] {
+        let c = &self.cols;
+        if c.dirty_end.is_empty() {
+            return &c.dirty[i..i + 1];
+        }
+        let start = if i == 0 {
+            0
+        } else {
+            c.dirty_end[i - 1] as usize
+        };
+        &c.dirty[start..c.dirty_end[i] as usize]
+    }
+}
+
+#[derive(yoke::Yokeable, Clone)]
 pub struct Trace<'a> {
-    log: &'a [u8],
-    has_vbits: bool,
-    arch: Arch,
-    exe_path: &'a str,
-    load_base: u64,
-    // steps, struct-of-arrays
-    ip: Vec<u64>,
-    sp: Vec<u64>,
-    fp: Vec<u64>,
-    line: Vec<i32>,
-    ret_reg: Vec<u64>,
-    flags: Vec<u8>,
-    /// Byte offset of the step's line payload in `log`, and its line count.
-    delta_start: Vec<usize>,
-    dirty_start: Vec<usize>,
-    dirty: Vec<u64>,
-    /// `len() + 2` entries: events(i) = events[event_start[i]..event_start[i + 1]].
-    event_start: Vec<u32>,
-    events: Vec<Event<'a>>,
-    /// fd 1 bytes, joined; `stdout_end[i]` = length visible at step i.
-    stdout: Vec<u8>,
-    stdout_end: Vec<usize>,
-    checkpoints: Vec<Checkpoint>,
-    truncated: bool,
-    max_steps: bool,
-    exit_code: Option<i32>,
+    pub(crate) has_vbits: bool,
+    pub(crate) arch: Arch,
+    pub(crate) exe_path: Arc<str>,
+    pub(crate) load_base: u64,
+    pub(crate) len: usize,
+    pub(crate) blocks: Vec<Arc<Block<'a>>>,
+    pub(crate) checkpoints: Vec<Arc<Checkpoint>>,
+    pub(crate) stdout: OnceLock<Vec<u8>>,
+    pub(crate) truncated: bool,
+    pub(crate) max_steps: bool,
+    pub(crate) exit_code: Option<i32>,
 }
 
 impl<'a> Trace<'a> {
@@ -131,233 +172,163 @@ impl<'a> Trace<'a> {
 
     pub fn index_with_seed(log: &'a [u8], seed: &[Segment]) -> Result<Trace<'a>, IndexError> {
         let reader = LogReader::new(log)?;
-        let hdr = reader.header().clone();
-        // ~150 bytes per step is a rough floor; it only sizes the first allocation.
-        let guess = log.len() / 256;
-        let mut t = Trace {
-            log,
-            has_vbits: hdr.has_vbits(),
-            arch: hdr.arch,
-            exe_path: hdr.exe_path,
-            load_base: hdr.load_base,
-            ip: Vec::with_capacity(guess),
-            sp: Vec::with_capacity(guess),
-            fp: Vec::with_capacity(guess),
-            line: Vec::with_capacity(guess),
-            ret_reg: Vec::with_capacity(guess),
-            flags: Vec::with_capacity(guess),
-            delta_start: Vec::with_capacity(guess),
-            dirty_start: vec![0],
-            dirty: Vec::new(),
-            event_start: vec![0],
-            events: Vec::new(),
-            stdout: Vec::new(),
-            stdout_end: Vec::with_capacity(guess),
-            checkpoints: Vec::new(),
-            truncated: false,
-            max_steps: false,
-            exit_code: None,
-        };
-
-        let mut mem = Mem::new(&[], Arc::new(AllocMap::new()));
-        for s in seed {
-            mem.write_defined(s.addr, s.bytes);
+        u32::try_from(log.len()).map_err(|_| IndexError::TooLarge)?;
+        let mut index = Index::new(reader.header(), seed, Some(log));
+        let mut records = reader.records();
+        for record in records.by_ref() {
+            index.apply(record, None);
         }
-        t.checkpoint(&mem);
-
-        let log_base = log.as_ptr() as usize;
-        let mut it = reader.records();
-        for rec in it.by_ref() {
-            match rec {
-                Record::Step {
-                    ip,
-                    sp,
-                    fp,
-                    line,
-                    ret_reg,
-                    flags,
-                    n_lines,
-                    lines,
-                } => {
-                    for (addr, data, vbits) in
-                        LineIter::new(lines, n_lines).expect("validated STEP")
-                    {
-                        mem.write_line(addr, data, vbits);
-                        t.dirty.push(addr);
-                    }
-                    t.ip.push(ip);
-                    t.sp.push(sp);
-                    t.fp.push(fp);
-                    t.line.push(line);
-                    t.ret_reg.push(ret_reg);
-                    t.flags.push(flags);
-                    t.delta_start.push(lines.as_ptr() as usize - log_base);
-                    t.dirty_start.push(t.dirty.len());
-                    t.event_start.push(t.events.len() as u32);
-                    t.stdout_end.push(t.stdout.len());
-                    if t.ip.len() == 1 {
-                        // Replace the seed checkpoint (see the module docs).
-                        t.checkpoints.clear();
-                        t.checkpoint(&mem);
-                    } else if t.ip.len().is_multiple_of(CHECKPOINT_EVERY) {
-                        t.checkpoint(&mem);
-                    }
-                }
-                Record::Alloc { addr, size, kind } => {
-                    mem.alloc(addr, size, kind);
-                    t.events.push(Event::Alloc { addr, size, kind });
-                }
-                Record::Free { addr, kind } => {
-                    mem.free(addr);
-                    t.events.push(Event::Free { addr, kind });
-                }
-                Record::Error {
-                    kind,
-                    size,
-                    addr,
-                    message,
-                } => t.events.push(Event::Error {
-                    kind,
-                    size,
-                    addr,
-                    message,
-                }),
-                Record::Stdout { fd, bytes } => {
-                    if fd == 1 {
-                        t.stdout.extend_from_slice(bytes);
-                    }
-                    t.events.push(Event::Stdout { fd, bytes });
-                }
-                Record::MaxSteps => t.max_steps = true,
-                Record::End { exit_code } => t.exit_code = Some(exit_code),
-            }
-        }
-        // close the virtual end step
-        t.event_start.push(t.events.len() as u32);
-        t.stdout_end.push(t.stdout.len());
-        t.truncated = it.truncated();
-        debug_assert_eq!(t.checkpoints.len(), t.len() / CHECKPOINT_EVERY + 1);
-        Ok(t)
+        Ok(index.finish(records.truncated()))
     }
 
-    fn checkpoint(&mut self, mem: &Mem) {
-        let (pages, allocs) = mem.snapshot();
-        let next = if self.checkpoints.is_empty() {
-            self.ip.len().min(1)
-        } else {
-            self.ip.len()
-        };
-        self.checkpoints.push(Checkpoint {
-            pages,
-            allocs,
-            next,
-        });
-    }
-
-    /// Number of raw (complete) steps.
     pub fn len(&self) -> usize {
-        self.ip.len()
+        self.len
     }
-
     pub fn is_empty(&self) -> bool {
-        self.ip.is_empty()
+        self.len == 0
     }
-
     pub fn arch(&self) -> Arch {
         self.arch
     }
-
-    /// The header's runtime base of the main executable (PIE load bias; 0
-    /// for a non-PIE, or when the recorder could not find the mapping).
     pub fn load_base(&self) -> u64 {
         self.load_base
     }
-
-    pub fn exe_path(&self) -> &'a str {
-        self.exe_path
+    pub fn exe_path(&self) -> &str {
+        &self.exe_path
     }
 
-    /// Panics if `i >= len()`.
     pub fn step(&self, i: usize) -> StepInfo {
+        let c = &self.blocks[i / BLOCK].cols;
+        let j = i % BLOCK;
         StepInfo {
-            ip: self.ip[i],
-            sp: self.sp[i],
-            fp: self.fp[i],
-            line: self.line[i],
-            ret_reg: self.ret_reg[i],
-            flags: self.flags[i],
+            ip: c.ip[j],
+            sp: c.sp[j],
+            fp: c.fp[j],
+            line: c.line[j],
+            ret_reg: c.ret_reg[j],
+            flags: c.flags[j],
         }
     }
 
-    /// Events attached before step `i`; `i == len()` gives the trailing events.
-    pub fn events(&self, i: usize) -> &[Event<'a>] {
-        &self.events[self.event_start[i] as usize..self.event_start[i + 1] as usize]
+    /// Events attached before step i, including the virtual end at len().
+    pub fn events(&self, i: usize) -> &[Event<'_>] {
+        assert!(i <= self.len);
+        let b = &self.blocks[i / BLOCK];
+        let all = &b.data.get().events;
+        let j = i % BLOCK;
+        let end = if i == self.len {
+            all.len()
+        } else {
+            b.event_end(j + 1)
+        };
+        &all[b.event_end(j)..end]
     }
-
-    /// Cache-line base addresses written at one raw step.
-    pub fn dirty_lines(&self, raw: usize) -> &[u64] {
-        &self.dirty[self.dirty_start[raw]..self.dirty_start[raw + 1]]
+    pub fn trailing_events(&self) -> &[Event<'_>] {
+        self.events(self.len)
+    }
+    pub fn dirty_lines(&self, i: usize) -> &[u64] {
+        self.blocks[i / BLOCK].dirty(i % BLOCK)
     }
 
     /// Heap lifetime events after a and up to and including b.
-    pub fn allocations_between(&self, a: usize, b: usize) -> impl Iterator<Item = &Event<'a>> {
-        let start = self.event_start[a + 1] as usize;
-        let end = self.event_start[b + 1] as usize;
-        self.events[start..end]
-            .iter()
+    pub fn allocations_between(&self, a: usize, b: usize) -> impl Iterator<Item = &Event<'_>> {
+        assert!(a <= b && b <= self.len);
+        let start = a + 1;
+        (start / BLOCK..=b / BLOCK)
+            .flat_map(move |k| {
+                let block = &self.blocks[k];
+                let events = &block.data.get().events;
+                let lo = if a == self.len {
+                    events.len()
+                } else {
+                    block.event_end(start.saturating_sub(k * BLOCK))
+                };
+                let hi = if b == self.len || k < b / BLOCK {
+                    events.len()
+                } else {
+                    block.event_end(b % BLOCK + 1)
+                };
+                &events[lo..hi]
+            })
             .filter(|e| matches!(e, Event::Alloc { .. } | Event::Free { .. }))
     }
 
-    /// Records after the last STEP (and before END, if any).
-    pub fn trailing_events(&self) -> &[Event<'a>] {
-        self.events(self.len())
+    pub fn stdout_len_at(&self, i: usize) -> usize {
+        assert!(i <= self.len);
+        let c = &self.blocks[i / BLOCK].cols;
+        let n = c
+            .stdout_ends
+            .partition_point(|&(step, _)| step as usize <= i % BLOCK);
+        if n == 0 {
+            c.stdout_base as usize
+        } else {
+            c.stdout_ends[n - 1].1 as usize
+        }
     }
 
-    /// The joined fd-1 output written up to and including step `i`'s events
-    /// (`i == len()` gives all of it).
+    /// Contiguous compatibility view. Live consumers can use stdout_len_at
+    /// and the original event slices without joining the historical output.
     pub fn stdout_at(&self, i: usize) -> &[u8] {
-        &self.stdout[..self.stdout_end[i]]
+        let end = self.stdout_len_at(i);
+        if end == 0 {
+            return &[];
+        }
+        let out = self.stdout.get_or_init(|| {
+            let mut out = Vec::with_capacity(self.stdout_len_at(self.len));
+            for b in &self.blocks {
+                for e in &b.data.get().events {
+                    if let Event::Stdout { fd: 1, bytes } = e {
+                        out.extend_from_slice(bytes);
+                    }
+                }
+            }
+            out
+        });
+        &out[..end]
     }
 
-    /// The log ended on a partial or corrupt record (watchdog kill, crash).
     pub fn truncated(&self) -> bool {
         self.truncated
     }
-
     pub fn max_steps_exceeded(&self) -> bool {
         self.max_steps
     }
-
-    /// From END; `None` when the run hit MAX_STEPS or was killed.
     pub fn exit_code(&self) -> Option<i32> {
         self.exit_code
     }
 
-    /// Memory as of step `i` (its events and dirty lines applied). `i ==
-    /// len()` is the virtual end step. Panics if `i > len()`.
+    pub(crate) fn replay(&self, i: usize, mem: &mut Mem<'_>) {
+        for e in self.events(i) {
+            match *e {
+                Event::Alloc { addr, size, kind } => mem.alloc(addr, size, kind),
+                Event::Free { addr, .. } => mem.free(addr),
+                _ => {}
+            }
+        }
+        if i == self.len {
+            return;
+        }
+        let b = &self.blocks[i / BLOCK];
+        let count = b.dirty(i % BLOCK).len();
+        if count == 0 {
+            return;
+        }
+        let bytes = b.data.get().slice(Span {
+            start: b.cols.delta[i % BLOCK],
+            len: (count * line_record_size(self.has_vbits)) as u32,
+        });
+        for (addr, data, vbits) in LineIter::new(bytes, count as u32).expect("indexed STEP") {
+            mem.write_line(addr, data, vbits);
+        }
+    }
+
+    /// Memory after step i. At len(), includes the trailing events.
     pub fn seek(&self, i: usize) -> MemoryView<'_> {
-        assert!(i <= self.len(), "seek({i}) past end step {}", self.len());
-        let c = i / CHECKPOINT_EVERY;
-        let cp = &self.checkpoints[c];
+        assert!(i <= self.len);
+        let cp = &self.checkpoints[i / CHECKPOINT_EVERY];
         let mut mem = Mem::new(&cp.pages, cp.allocs.clone());
         for s in cp.next..=i {
-            for e in self.events(s) {
-                match *e {
-                    Event::Alloc { addr, size, kind } => mem.alloc(addr, size, kind),
-                    Event::Free { addr, .. } => mem.free(addr),
-                    _ => {}
-                }
-            }
-            if s < self.len() {
-                let start = self.delta_start[s];
-                let count = self.dirty_lines(s).len();
-                let end = start + count * line_record_size(self.has_vbits);
-                let lines =
-                    LineIter::new(&self.log[start..end], count as u32).expect("indexed STEP");
-                for (addr, data, vbits) in lines {
-                    mem.write_line(addr, data, vbits);
-                }
-            }
+            self.replay(s, &mut mem);
         }
         MemoryView {
             mem,

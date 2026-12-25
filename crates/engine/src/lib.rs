@@ -1,6 +1,10 @@
 //! cpp-tutor engine: turns a tracelog recording into per-step memory views.
 
 pub mod analysis;
+mod builder;
+mod segments;
+pub use builder::{FeedStats, TraceBuilder};
+pub use segments::LogRange;
 pub mod decode;
 pub mod diff;
 pub mod dwarf;
