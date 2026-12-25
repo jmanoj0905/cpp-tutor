@@ -66,6 +66,8 @@ fn verify(keyed_scan: bool) {
             );
         }
     };
+    let own = record_compat(include_str!("oracle/scopes.cpp"), Lang::Cpp, "").unwrap();
+    check("scopes.cpp", &Session::open(&own).unwrap());
     let n = corpus(&root.join("tests/fixtures"), true, &mut check)
         + corpus(&root.join("tests/equivalence"), false, &mut check);
     assert!(n >= 76, "only {n} runnable cases");

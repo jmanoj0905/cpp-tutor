@@ -1,5 +1,6 @@
-use super::model::{array_env, int_env};
-use super::{eval_index_expr, match_bracket, subscript_occurrences, Coord, DpCandidate};
+use super::expr::{eval_with, Names};
+use super::model::Scope;
+use super::{match_bracket, subscript_occurrences, Coord, DpCandidate};
 use crate::model::{Cell, VisualMemory};
 use crate::session::Session;
 use serde::{Deserialize, Serialize};
@@ -112,10 +113,9 @@ pub fn explain_write(
     let statements = super::reassemble_statements(&lines);
     let text = super::statement_at_exec_line(&lines, &statements, s.row(prev).line);
     let (assign, raw_rhs) = split_assignment(&text, &candidate.name)?;
-    let env = int_env(s, prev);
     let mut prev_arena = crate::model::CellArena::default();
     let prev_mem = s.model_at(prev, &mut prev_arena);
-    let arrays = array_env(&prev_mem, s, prev);
+    let names = Scope(&prev_mem);
     let mut at_arena = crate::model::CellArena::default();
     let at_mem = s.model_at(write_step, &mut at_arena);
     let written = written_value(candidate, coord, &at_mem);
@@ -123,11 +123,11 @@ pub fn explain_write(
     let operands = parts
         .iter()
         .map(|part| DpOperand {
-            text: resolve_subscripts(part, &candidate.name, &env, &arrays),
-            value: eval_index_expr(part, &env, &arrays),
+            text: resolve_subscripts(part, &candidate.name, &names),
+            value: eval_with(part, &names),
         })
         .collect::<Vec<_>>();
-    let rhs = resolve_subscripts(&raw_rhs, &candidate.name, &env, &arrays);
+    let rhs = resolve_subscripts(&raw_rhs, &candidate.name, &names);
     let base_case = subscript_occurrences(&raw_rhs, &candidate.name).is_empty()
         && operands.iter().all(|o| o.value.is_some());
     let lhs = keyed_lhs(candidate, coord).unwrap_or_else(|| {
@@ -214,12 +214,7 @@ fn leaf_at<'a>(mut cell: &'a Cell, coord: &[i64], mem: &'a VisualMemory) -> Opti
     Some(cell)
 }
 
-fn resolve_subscripts(
-    text: &str,
-    name: &str,
-    env: &HashMapEnv,
-    arrays: &super::ArrayEnv,
-) -> String {
+fn resolve_subscripts(text: &str, name: &str, names: &dyn Names) -> String {
     let mut out = String::new();
     let mut pos = 0;
     while pos < text.len() {
@@ -259,7 +254,7 @@ fn resolve_subscripts(
                 break;
             };
             let expr = text[chain_pos + 1..close].trim();
-            let value = eval_index_expr(expr, env, arrays)
+            let value = eval_with(expr, names)
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| expr.to_owned());
             out.push('[');
@@ -276,7 +271,6 @@ fn resolve_subscripts(
     }
     out
 }
-type HashMapEnv = std::collections::HashMap<String, i64>;
 
 fn find_call(src: &str) -> Option<(String, &str)> {
     for (i, _) in src.match_indices(|c: char| c.is_ascii_alphabetic() || c == '_') {
@@ -370,9 +364,10 @@ mod tests {
 
     #[test]
     fn substituted_statement_keeps_the_source_spacing() {
-        let env: HashMapEnv = [("i".into(), 3), ("j".into(), 2)].into();
+        let env: std::collections::HashMap<String, i64> = [("i".into(), 3), ("j".into(), 2)].into();
         let arrays = super::super::ArrayEnv::new();
-        let r = |text| resolve_subscripts(text, "dp", &env, &arrays);
+        let names = super::super::expr::Maps(&env, &arrays);
+        let r = |text| resolve_subscripts(text, "dp", &names);
         assert_eq!(r("dp[i-3] + 1"), "dp[0] + 1");
         assert_eq!(r("dp[i][j] * dp[j]"), "dp[3][2] * dp[2]");
         assert_eq!(r("dp[i] [j] + 1"), "dp[3][2] + 1");

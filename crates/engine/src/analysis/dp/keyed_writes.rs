@@ -1,10 +1,11 @@
-use crate::analysis::dp::{
-    count_subscripts, keyed_read, self_ref_before_write, statement_at_exec_line, DpWrite,
-    TrackedTable,
-};
+use super::code::{Code, ControlReads};
+use super::writes::add;
+use crate::analysis::dp::{count_subscripts, keyed_read, DpWrite, TrackedTable};
+use crate::fxhash::FxHashMap;
 use crate::model::{Cell, Kind, VisualMemory};
 use crate::session::Session;
-use std::collections::{HashMap, HashSet};
+use crate::stream::{Change, ModelStream, SLOTS};
+use std::collections::HashMap;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeyedTrack {
     pub base: TrackedTable,
@@ -36,34 +37,74 @@ fn ordered_pairs(cell: &Cell, mem: &VisualMemory) -> Vec<(String, String)> {
     }
     out
 }
+/// What was last compared under a map's id.
+struct Compared {
+    /// The slot, the row of its full decode, and which map there.
+    from: (usize, usize, usize),
+    values: FxHashMap<String, String>,
+}
 pub fn collect_keyed_writes(
     s: &Session,
     lines: &[String],
     statements: &[String],
 ) -> HashMap<String, KeyedTrack> {
-    let mut tracked = HashMap::new();
-    let (mut last, mut seen) = (HashMap::<String, String>::new(), HashSet::new());
-    let mut arena = crate::model::CellArena::default();
-    let mut watch = super::delta::Watch::default();
+    let code = Code::new(lines, statements);
+    let mut control = ControlReads::new(&code, keyed_read);
+    let mut twice: HashMap<(i32, String), bool> = HashMap::new();
+    let mut tracked: HashMap<String, KeyedTrack> = HashMap::new();
+    // First position of each key of each map.
+    let mut positions: HashMap<String, FxHashMap<String, usize>> = HashMap::new();
+    let mut last: HashMap<String, Compared> = HashMap::new();
+    // A followed row changes no map: every byte of one counts as shape.
+    let mut maps: [Vec<MapSnapshot>; SLOTS] = Default::default();
+    let mut made = [0; SLOTS];
+    let mut stream = ModelStream::new(s);
+    let mut slot = None;
     for step in 0..s.rows() {
-        if watch.read_changes(s, step, &mut HashMap::new()) {
+        let whole = stream.advance_to(step) == Change::Whole;
+        let now = stream.slot();
+        if whole {
+            maps[now].clear();
+            made[now] = step;
+            let mem = stream.model();
+            for root in roots(mem) {
+                find_maps(root, mem, &mut maps[now])
+            }
+        } else if slot == Some(now) {
             continue;
         }
-        let mem = s.model_at(step, &mut arena);
-        watch.refresh(&mem, None);
-        let mut cells = Vec::new();
-        for root in roots(&mem) {
-            find_maps(root, &mem, &mut cells)
-        }
-        for (id, name, values) in cells {
-            let was_seen = seen.contains(&id);
-            seen.insert(id.clone());
+        slot = Some(now);
+        // Two maps with one id: compare them all, in order.
+        for (at, (id, name, values)) in maps[now].iter().enumerate() {
+            let from = (now, made[now], at);
             let mut changed = Vec::new();
-            for (k, v) in values {
-                let composite = format!("{id}::{k}");
-                let prev = last.insert(composite, v.clone());
-                if (prev.is_some() || was_seen) && prev.as_deref() != Some(&v) {
-                    changed.push((k, v));
+            match last.get_mut(id) {
+                Some(old) if old.from == from => continue,
+                Some(old) => {
+                    old.from = from;
+                    for (k, v) in values {
+                        if old.values.get(k) != Some(v) {
+                            old.values.insert(k.clone(), v.clone());
+                            changed.push(k);
+                        }
+                    }
+                }
+                None => {
+                    // A key shown twice changes as it is read.
+                    let mut first = FxHashMap::default();
+                    for (k, v) in values {
+                        if first
+                            .insert(k.clone(), v.clone())
+                            .is_some_and(|old| old != *v)
+                        {
+                            changed.push(k);
+                        }
+                    }
+                    let first = Compared {
+                        from,
+                        values: first,
+                    };
+                    last.insert(id.clone(), first);
                 }
             }
             if changed.is_empty() {
@@ -78,11 +119,17 @@ pub fn collect_keyed_writes(
                 },
                 key_order: vec![],
             });
-            for (k, _) in changed {
-                if !entry.key_order.contains(&k) {
-                    entry.key_order.push(k.clone())
-                }
-                let key_i = entry.key_order.iter().position(|x| x == &k).unwrap();
+            let positions = positions.entry(id.clone()).or_default();
+            for k in changed {
+                let key_i = match positions.get(k) {
+                    Some(&i) => i,
+                    None => {
+                        let i = entry.key_order.len();
+                        entry.key_order.push(k.clone());
+                        positions.insert(k.clone(), i);
+                        i
+                    }
+                };
                 entry.base.writes.push(DpWrite {
                     step,
                     coord: vec![key_i as i64],
@@ -91,23 +138,22 @@ pub fn collect_keyed_writes(
             entry.base.max_dims = vec![entry.key_order.len()];
             entry.base.write_steps.insert(step);
             let idx = step.saturating_sub(1);
-            let line = s.row(idx).line;
-            let text = statement_at_exec_line(lines, statements, line);
-            let self_ref = count_subscripts(&text, &name) >= 2
-                || self_ref_before_write(s, idx, lines, statements, &name, keyed_read);
+            let row = s.row(idx);
+            let self_ref = *twice
+                .entry((row.line, name.clone()))
+                .or_insert_with(|| count_subscripts(code.text(row.line), name) >= 2)
+                || control.before_write(s, idx, name);
             if self_ref {
                 entry.base.self_ref_steps.insert(step);
             }
-            let row = s.row(idx);
             entry.base.write_depths.insert(row.frames.len());
             if let Some(f) = row.frames.last() {
-                entry.base.write_funcs.insert(f.name.to_string());
+                add(&mut entry.base.write_funcs, &f.name);
                 if self_ref {
-                    entry.base.self_ref_funcs.insert(f.name.to_string());
+                    add(&mut entry.base.self_ref_funcs, &f.name);
                 }
             }
         }
-        arena = mem.into_arena();
     }
     for track in tracked.values_mut() {
         track.base.key_order.clone_from(&track.key_order);

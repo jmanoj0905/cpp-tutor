@@ -93,6 +93,15 @@ pub fn programs(mut f: impl FnMut(&str, &Session)) {
             }
         }
     }
+    let own = include_str!("scopes.cpp");
+    let rec = record_compat(own, Lang::Cpp, "").unwrap();
+    assert!(rec.compile_error.is_none(), "{:?}", rec.compile_error);
+    let session = Session::open(&rec).unwrap();
+    // It runs to its end.
+    let last = session.row(session.rows() - 1);
+    let lines = own.lines().count() as i32;
+    assert!(last.line >= lines - 1, "stopped at line {}", last.line);
+    f("scopes.cpp", &session);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
     let mut n = 0;
     walk(&root.join("fixtures"), &mut n, &mut f);

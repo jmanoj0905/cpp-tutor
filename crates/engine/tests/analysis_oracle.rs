@@ -1,6 +1,8 @@
 //! The whole-trace analyses against their frozen full-decode versions.
 #[path = "oracle/corpus.rs"]
 mod corpus;
+#[path = "oracle/dp.rs"]
+mod dp;
 #[path = "oracle/graph.rs"]
 mod graph;
 #[path = "oracle/shapes.rs"]
@@ -18,6 +20,20 @@ fn compare(name: &str, s: &Session) {
     assert_eq!(new.confirmed, old.confirmed, "{name}");
     let new = analysis::graph::History::build(s).facts();
     assert_eq!(new, graph::facts(s), "{name}");
+    let a = s.dp();
+    for c in a.tables.keys().filter_map(|id| a.promote(id)) {
+        let at = format!("{name} {}", c.cell_id);
+        assert_eq!(*a.read_steps(s, &c), dp::collect_read_steps(s, &c), "{at}");
+        assert_eq!(*a.cone(s, &c), dp::build_cone(s, &c), "{at}");
+        // Every step of a short run, a spread of a long one.
+        for step in (0..s.rows()).step_by(s.rows() / 200 + 1) {
+            assert_eq!(
+                a.dp_view(s, &c, step),
+                dp::build_dp_view(s, &c, step),
+                "{at} {step}"
+            );
+        }
+    }
 }
 
 #[test]

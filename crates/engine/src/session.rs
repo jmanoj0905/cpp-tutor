@@ -473,10 +473,6 @@ impl Session {
             && (first.ip == next.ip || vars(first.ip).eq(vars(next.ip)))
     }
 
-    pub(crate) fn same_scope(&self, i: usize) -> bool {
-        self.same_scope_between(i - 1, i)
-    }
-
     pub fn source(&self) -> &str {
         &self.source
     }

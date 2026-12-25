@@ -17,6 +17,7 @@
 //! (`every_streamed_model_equals_its_full_decode`).
 
 use crate::decode::{stack_floor, StepDecoder};
+use crate::fxhash::FxHashSet;
 use crate::model::{Addr, CellArena, CellRange, Kind, VisualMemory};
 use crate::reads::ReadLog;
 use crate::session::{Session, SessionRow};
@@ -96,6 +97,15 @@ impl<'s> ModelStream<'s> {
     /// about a slot's cells holds until the slot's next [`Change::Whole`].
     pub fn slot(&self) -> usize {
         self.current
+    }
+
+    /// The cells [`Change::Values`] can name for this slot. None for a call
+    /// or a return, which the next row cannot follow.
+    pub fn numbers(&mut self) -> FxHashSet<u32> {
+        match &mut self.slots[self.current].log {
+            Some(log) => log.get_mut().number_cells().collect(),
+            None => FxHashSet::default(),
+        }
     }
 
     /// Rows decoded in full so far.

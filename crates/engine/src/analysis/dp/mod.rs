@@ -1,6 +1,6 @@
 //! Dynamic-programming table discovery and views.
+mod code;
 mod cone;
-mod delta;
 mod detect;
 mod expr;
 mod keyed_table;
@@ -21,7 +21,7 @@ pub use keyed_table::{project_keys, KeyedProjection};
 pub use keyed_writes::{collect_keyed_writes, project_pairs, KeyedTrack};
 pub use model::{
     build_dp_view, collect_read_steps, fill_order, read_counts, DpCellView, DpRead, DpTableView,
-    ReadSteps,
+    ReadSteps, WriteIndex,
 };
 pub use provenance::{
     explain_write, pick_winner, split_assignment, split_operands, DpOperand, DpProvenance,
@@ -31,6 +31,7 @@ pub use read_set::{
     Coord,
 };
 pub use statements::{reassemble_statements, statement_at_exec_line};
+use writes::returns_own_subscript;
 pub use writes::{
     collect_writes, is_control_statement, keyed_read, self_ref_before_write, subscript_read,
     DpWrite, ReadMatcher, TrackedTable,
@@ -47,6 +48,8 @@ pub struct DpAnalysis {
     pub candidates: Vec<DpCandidate>,
     read_steps: Mutex<HashMap<String, Arc<ReadSteps>>>,
     cones: Mutex<HashMap<String, Arc<DpCone>>>,
+    promoted: Mutex<HashMap<String, Option<DpCandidate>>>,
+    indexes: Mutex<HashMap<String, Arc<WriteIndex>>>,
 }
 impl DpAnalysis {
     pub fn build(s: &Session) -> Self {
@@ -62,23 +65,35 @@ impl DpAnalysis {
                 .cmp(&b.writes.first().map(|w| w.step))
                 .then_with(|| a.cell_id.cmp(&b.cell_id))
         });
-        let read_steps = Mutex::new(HashMap::new());
-        let cones = Mutex::new(HashMap::new());
         Self {
             tables,
             candidates,
-            read_steps,
-            cones,
+            ..Default::default()
         }
     }
     pub fn dp_candidates(&self) -> &[DpCandidate] {
         &self.candidates
     }
     pub fn promote(&self, cell_id: &str) -> Option<DpCandidate> {
-        promote_to_dp(&self.tables, cell_id)
+        let mut cache = self.promoted.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(known) = cache.get(cell_id) {
+            return known.clone();
+        }
+        let found = promote_to_dp(&self.tables, cell_id);
+        if self.tables.contains_key(cell_id) {
+            cache.insert(cell_id.to_owned(), found.clone());
+        }
+        found
     }
     pub fn dp_view(&self, s: &Session, candidate: &DpCandidate, step: usize) -> DpTableView {
-        build_dp_view(s, candidate, step)
+        let index = {
+            let mut cache = self.indexes.lock().unwrap_or_else(|e| e.into_inner());
+            cache
+                .entry(candidate.cell_id.clone())
+                .or_insert_with(|| Arc::new(WriteIndex::new(candidate)))
+                .clone()
+        };
+        model::view_with(s, candidate, &index, step)
     }
     pub fn read_steps(&self, s: &Session, candidate: &DpCandidate) -> Arc<ReadSteps> {
         let mut cache = self.read_steps.lock().unwrap_or_else(|e| e.into_inner());

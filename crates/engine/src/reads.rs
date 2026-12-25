@@ -203,6 +203,14 @@ impl ReadLog {
         self.lines.get(&line).copied()
     }
 
+    /// The cells that show a number, once sealed.
+    pub fn number_cells(&self) -> impl Iterator<Item = u32> + '_ {
+        self.entries.iter().flat_map(|e| {
+            let slot = |i: u32| (i != 0).then(|| &self.numbers[i as usize - 1]);
+            std::iter::successors(slot(e.first), move |s| slot(s.next)).map(|s| s.cell)
+        })
+    }
+
     /// Lines read.
     pub fn len(&self) -> u32 {
         self.entries.len() as u32

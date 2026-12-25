@@ -1,4 +1,4 @@
-use crate::analysis::dp::expr::{eval_index_expr, ArrayEnv};
+use crate::analysis::dp::expr::{eval_with, ArrayEnv, Maps, Names};
 use std::collections::HashMap;
 pub type Coord = Vec<i64>;
 
@@ -56,13 +56,14 @@ pub fn resolve_occurrences(
     env: &HashMap<String, i64>,
     arrays: &ArrayEnv,
 ) -> Vec<Coord> {
-    subscript_occurrences(text, name)
-        .into_iter()
-        .filter_map(|idx| {
-            idx.iter()
-                .map(|e| eval_index_expr(e, env, arrays))
-                .collect()
-        })
+    coordinates(&subscript_occurrences(text, name), &Maps(env, arrays))
+}
+
+/// The occurrences ([`subscript_occurrences`]) whose every index has a value.
+pub(super) fn coordinates(occurrences: &[Vec<String>], names: &dyn Names) -> Vec<Coord> {
+    occurrences
+        .iter()
+        .filter_map(|idx| idx.iter().map(|e| eval_with(e, names)).collect())
         .collect()
 }
 

@@ -4,6 +4,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 pub const MIN_WRITE_STEPS: usize = 2;
 pub const MIN_SELF_REF_STEPS: usize = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,9 +20,10 @@ pub struct DpCandidate {
     pub name: String,
     pub dims: Vec<usize>,
     pub mode: DpMode,
-    pub writes: Vec<DpWrite>,
+    /// In step order.
+    pub writes: Arc<Vec<DpWrite>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub keyed: Option<KeyedInfo>,
+    pub keyed: Option<Arc<KeyedInfo>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,10 +75,10 @@ pub fn score_candidate(t: &TrackedTable) -> Option<DpCandidate> {
         (
             p.dims.clone(),
             w,
-            Some(KeyedInfo {
+            Some(Arc::new(KeyedInfo {
                 projection: p,
                 key_order: t.key_order.clone(),
-            }),
+            })),
         )
     } else {
         (t.max_dims.clone(), t.writes.clone(), None)
@@ -86,7 +88,7 @@ pub fn score_candidate(t: &TrackedTable) -> Option<DpCandidate> {
         name: t.name.clone(),
         dims,
         mode,
-        writes,
+        writes: Arc::new(writes),
         keyed,
     })
 }
@@ -106,7 +108,7 @@ pub fn promote_to_dp(tables: &HashMap<String, TrackedTable>, cell_id: &str) -> O
             name: t.name.clone(),
             dims: t.max_dims.clone(),
             mode,
-            writes: t.writes.clone(),
+            writes: Arc::new(t.writes.clone()),
             keyed: None,
         }
     });
@@ -117,23 +119,24 @@ pub fn promote_to_dp(tables: &HashMap<String, TrackedTable>, cell_id: &str) -> O
             name: c.name,
             dims: p.dims.clone(),
             mode: c.mode,
-            writes: t
-                .writes
-                .iter()
-                .map(|w| DpWrite {
-                    step: w.step,
-                    coord: t
-                        .key_order
-                        .get(w.coord[0] as usize)
-                        .and_then(|k| p.coord_of_key.get(k))
-                        .cloned()
-                        .unwrap_or_else(|| w.coord.clone()),
-                })
-                .collect(),
-            keyed: Some(KeyedInfo {
+            writes: Arc::new(
+                t.writes
+                    .iter()
+                    .map(|w| DpWrite {
+                        step: w.step,
+                        coord: t
+                            .key_order
+                            .get(w.coord[0] as usize)
+                            .and_then(|k| p.coord_of_key.get(k))
+                            .cloned()
+                            .unwrap_or_else(|| w.coord.clone()),
+                    })
+                    .collect(),
+            ),
+            keyed: Some(Arc::new(KeyedInfo {
                 projection: p,
                 key_order: t.key_order.clone(),
-            }),
+            })),
         };
     }
     Some(c)
