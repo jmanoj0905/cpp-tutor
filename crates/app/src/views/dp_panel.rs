@@ -311,6 +311,9 @@ pub fn prepare(
                     String::new()
                 } else if let Some(o) = &order {
                     o.get(&k).map(usize::to_string).unwrap_or_default()
+                } else if matches!(v.value.as_str(), "<UNINITIALIZED>" | "<UNALLOCATED>") {
+                    // As wide as four cells. The detail has it in full.
+                    "?".into()
                 } else {
                     v.value.clone()
                 },

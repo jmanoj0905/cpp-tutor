@@ -1088,6 +1088,26 @@ mod traced {
         assert!(find(&nodes, "heap.shapes-off").is_none());
     }
 
+    #[test]
+    #[ignore = "requires a recording"]
+    fn dp_cells_without_a_value_yet_fit_their_box() {
+        if !docker() {
+            return;
+        }
+        let mut app = App::open("dp/climb-bottomup");
+        for at in [0, 2] {
+            app.s.player.goto(at);
+            let nodes = app.settle();
+            for k in 0..7 {
+                let n = node(&nodes, &format!("frame[0:main]/dp/[{k}]"));
+                assert_eq!(n.text.as_deref(), Some("?"), "step {at} [{k}]");
+            }
+        }
+        let nodes = app.click("frame[0:main]/dp/[0]");
+        let detail = node(&nodes, "frame[0:main]/dp/detail").text.clone();
+        assert!(detail.unwrap().contains("<UNINITIALIZED>"));
+    }
+
     /// `MemoryCell` → `DpTablePanel`: a promoted table draws in place of its
     /// cell, its cells 36px squares shaded `color-mix(yellow heat·55%,
     /// panel)` by the desktop's own write steps, unwritten ones at 0.3; a
