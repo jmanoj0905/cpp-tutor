@@ -101,15 +101,6 @@ pub fn run(repo: &Path, files: &[PathBuf], limits: Limits) -> Result<String, Str
             eprintln!("{name}: {what} {took:.0} ms, {} MB", rss());
             took
         };
-        if std::env::var_os("SCALE_DECODE").is_some() {
-            timed("decode", &|| {
-                let mut m = engine::stream::ModelStream::new(&s);
-                for i in 0..s.rows() {
-                    m.advance_to(i);
-                }
-                eprintln!("{} of {} decoded", m.decoded(), s.rows());
-            });
-        }
         let calls = timed("calls", &|| {
             s.call_tree();
         });
