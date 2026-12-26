@@ -60,6 +60,7 @@ pub enum Type {
     /// const / volatile / restrict.
     Qual {
         target: TypeId,
+        is_const: bool,
     },
     /// `void`, and anything the model does not represent (function types).
     Void,

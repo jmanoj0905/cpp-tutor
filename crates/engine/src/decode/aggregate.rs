@@ -302,6 +302,7 @@ fn multi(
         cx.begin(at, nm);
         let p = cx.push_prefix(nm);
         let sub = multi(cx, rest, base, es, elem, next);
+        cx.arena.cell_mut(at).sequence_end = base + *next * es;
         cx.pop_prefix(p);
         // rawValue: the row's flat slice of leaf encodings.
         let mk = cx.arena.mark();

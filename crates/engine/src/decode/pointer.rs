@@ -32,14 +32,33 @@ fn spelling(model: &DwarfModel, ty: TypeId, depth: u8) -> String {
     if depth == 32 {
         return "?".into();
     }
+    // `const` of a pointer follows it; of anything else it comes first.
+    let (mut constant, mut inner) = (false, ty);
+    while let Type::Qual { target, is_const } = model.ty(inner) {
+        constant |= is_const;
+        inner = *target;
+    }
     let core = model.strip_typedefs(ty);
-    match model.ty(core) {
-        Type::Pointer { target, .. } => format!("{}*", spelling(model, *target, depth + 1)),
-        Type::Reference { target, rvalue } => format!(
-            "{}{}",
-            spelling(model, *target, depth + 1),
-            if *rvalue { "&&" } else { "&" }
-        ),
+    let pointer = |target: TypeId, sign: &str| {
+        let to = spelling(model, target, depth + 1);
+        // `int (*)[3]`: the sign goes before the bounds.
+        match to.split_once('[') {
+            Some((elem, dims))
+                if matches!(model.ty(model.strip_typedefs(target)), Type::Array { .. }) =>
+            {
+                format!("{elem} ({sign})[{dims}")
+            }
+            _ => format!("{to}{sign}"),
+        }
+    };
+    let name = match model.ty(core) {
+        Type::Pointer { target, .. } => {
+            let p = pointer(*target, "*");
+            return if constant { format!("{p} const") } else { p };
+        }
+        Type::Reference { target, rvalue } => {
+            return pointer(*target, if *rvalue { "&&" } else { "&" })
+        }
         Type::Array { elem, dims } => {
             let mut s = spelling(model, *elem, depth + 1);
             for d in dims {
@@ -48,11 +67,18 @@ fn spelling(model: &DwarfModel, ty: TypeId, depth: u8) -> String {
             s
         }
         _ => {
-            let t = model.type_name(ty).trim_start_matches("std::");
             let mut label = String::new();
-            super::stl::write_short_type(&mut label, &super::stl::pretty_type(t));
+            super::stl::write_short_type(
+                &mut label,
+                &super::stl::pretty_type(model.type_name(inner)),
+            );
             label
         }
+    };
+    if constant {
+        format!("const {name}")
+    } else {
+        name
     }
 }
 
@@ -120,7 +146,15 @@ impl Decoder for PointerDecoder {
                 // A node container's erased node pointer reads its block as
                 // the derived node (see `stl::node`).
                 let (target, ov) = super::stl::node::redirect(cx, target);
-                cx.claim_heap(a, target, ov);
+                let plain = matches!(
+                    cx.model.ty(cx.model.strip_typedefs(target)),
+                    Type::Base { .. } | Type::Enum { .. } | Type::Void
+                );
+                if plain && cx.st.variable == at && cx.collects_heap() {
+                    cx.st.plain_claims.push((a, target));
+                } else {
+                    cx.claim_heap(a, target, ov);
+                }
             }
         }
     }

@@ -5,7 +5,7 @@ use crate::{
     theme::{css_text, dots, Theme},
 };
 use eframe::egui::{self, Color32, CursorIcon, Id, Pos2, Rect as ERect, Sense, Stroke, Vec2};
-use engine::model::{Addr, Kind, PointerState, VisualMemory};
+use engine::model::{Addr, Kind, VisualMemory};
 use layout::{
     Border, Chip, MemoryLayout, Rect, BADGE_PX, CAPTION_PX, CHIP_PX, DATA_PX, TITLE_PX,
     TITLE_SPACING, TYPE_PX,
@@ -227,7 +227,7 @@ pub fn paint_with(
             }
             if empty {
                 let mut r = at(layout.stack.title_rect);
-                let text = "Nothing on the heap yet";
+                let text = layout.heap_note.as_str();
                 r.min.x = r.max.x - layout::advance(text) * TITLE_PX * k;
                 let font = FontSpec::mono(TITLE_PX * k);
                 css_text(
@@ -779,11 +779,7 @@ pub fn paint_with(
                 let full = layout.value(b);
                 let vr = at(b.value_rect);
                 let reference = cell.kind == Kind::Reference;
-                let unknown = matches!(
-                    cell.pointer,
-                    PointerState::Unknown | PointerState::Freed { .. }
-                ) || (cell.pointer == PointerState::None
-                    && cell.unresolved == Some(true));
+                let unknown = layout::bad_pointer(cell);
                 let color = if pending(mem, cell) {
                     Theme::GUTTER
                 } else if unknown {

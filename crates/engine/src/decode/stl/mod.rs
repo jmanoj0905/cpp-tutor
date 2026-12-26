@@ -45,6 +45,7 @@
 pub mod adaptor;
 pub mod contiguous;
 pub mod hash;
+pub mod iterator;
 pub mod list;
 pub mod node;
 pub mod pointerlike;
@@ -840,30 +841,63 @@ fn tokens(b: &[u8], mut j: usize, toks: &[&str]) -> Option<usize> {
     Some(j)
 }
 
-/// Append the learner-facing spelling without repeating a nested
-/// sequence's default allocator. Keep explicit custom policies intact.
-pub fn write_short_type(out: &mut String, mut ty: &str) {
-    let mut close = 0;
-    while let Some((k @ ("vector" | "list" | "deque" | "priority_queue"), _)) =
-        ty.trim_start_matches("std::").split_once('<')
-    {
-        let alloc = template_arg(ty, 1);
-        let elem = template_arg(ty, 0);
-        if !ty.ends_with('>')
-            || elem.is_empty()
-            || (!alloc.is_empty() && !alloc.starts_with("std::allocator<"))
-        {
-            break;
+/// Appends the learner-facing spelling: no `std::`, and none of the
+/// arguments a container fills in by itself (its allocator, order, hash and
+/// buffer). A custom policy stays.
+pub fn write_short_type(out: &mut String, ty: &str) {
+    let ty = ty.trim();
+    let mut head = ty;
+    for scope in ["std::", "__cxx11::"] {
+        head = head.strip_prefix(scope).unwrap_or(head);
+    }
+    let (Some(open), true) = (head.find('<'), head.ends_with('>')) else {
+        out.push_str(head);
+        return;
+    };
+    let name = head[..open].trim_end();
+    // `A<B>::C<D>` is not one template.
+    let mut depth = 0;
+    let whole = head.char_indices().skip(open).all(|(i, c)| {
+        depth += match c {
+            '<' => 1,
+            '>' => -1,
+            _ => 0,
+        };
+        depth > 0 || i + 1 == head.len()
+    });
+    if !whole || name.contains(char::is_whitespace) {
+        out.push_str(head);
+        return;
+    }
+    let args = top_level_template_args(head);
+    out.push_str(name);
+    out.push('<');
+    for (i, arg) in args.iter().enumerate() {
+        let arg = arg.trim();
+        let plain = arg.trim_start_matches("std::");
+        let filled_in = i > 0
+            && ([
+                "allocator<",
+                "less<",
+                "hash<",
+                "equal_to<",
+                "char_traits<",
+                "default_delete<",
+            ]
+            .iter()
+            .any(|d| plain.starts_with(d))
+                || (matches!(name, "priority_queue" | "queue" | "stack")
+                    && i == 1
+                    && ["vector<", "deque<"].iter().any(|d| plain.starts_with(d))));
+        if filled_in {
+            continue;
         }
-        out.push_str(k);
-        out.push('<');
-        close += 1;
-        ty = elem;
+        if i > 0 {
+            out.push_str(", ");
+        }
+        write_short_type(out, arg);
     }
-    out.push_str(ty.strip_prefix("std::").unwrap_or(ty));
-    for _ in 0..close {
-        out.push('>');
-    }
+    out.push('>');
 }
 
 /// `prettyType`: every `std::__cxx11::basic_string<char, std::char_traits

@@ -26,6 +26,8 @@ pub struct TrackedTable {
     pub write_funcs: HashSet<String>,
     pub self_ref_funcs: HashSet<String>,
     pub keyed: bool,
+    /// Some write computes its entry from another entry of the table.
+    pub from_other_key: bool,
     pub key_order: Vec<String>,
 }
 pub type ReadMatcher = fn(&str, &str) -> bool;

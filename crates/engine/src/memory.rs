@@ -69,6 +69,12 @@ pub struct Allocation {
 }
 
 impl Allocation {
+    /// The pool libstdc++ keeps for throwing when memory runs out (arm64
+    /// and amd64 sizes): made before `main`, not the program's.
+    fn runtime_pool(&self) -> bool {
+        self.kind == 0 && matches!(self.size, 73728 | 72704)
+    }
+
     /// Exclusive end; a zero-size block still owns its base address.
     fn end(&self) -> u64 {
         self.base.saturating_add(self.size.max(1))
@@ -76,7 +82,27 @@ impl Allocation {
 }
 
 /// Non-overlapping, keyed by base.
-pub(crate) type AllocMap = BTreeMap<u64, Allocation>;
+#[derive(Debug, Default, Clone)]
+pub(crate) struct AllocMap {
+    map: BTreeMap<u64, Allocation>,
+    /// Live blocks now, and blocks ever made: counted as they come, so a
+    /// step never walks the map for them.
+    live: u32,
+    made: u32,
+}
+
+impl AllocMap {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl std::ops::Deref for AllocMap {
+    type Target = BTreeMap<u64, Allocation>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
 
 /// Sorted by page number.
 pub(crate) type PageVec = Vec<(u64, Arc<Page>)>;
@@ -291,9 +317,19 @@ impl<'b> Mem<'b> {
             if x.end() <= a.base {
                 break;
             }
-            allocs.remove(&k);
+            if allocs
+                .map
+                .remove(&k)
+                .is_some_and(|x| x.live && !x.runtime_pool())
+            {
+                allocs.live -= 1;
+            }
         }
-        allocs.insert(addr, a);
+        allocs.map.insert(addr, a);
+        if !a.runtime_pool() {
+            allocs.live += 1;
+            allocs.made += 1;
+        }
         self.for_existing(addr, addr.saturating_add(size), |p, from, to| {
             p.vbits[from..to].fill(0);
             p.set_mapped(from, to, true);
@@ -309,7 +345,11 @@ impl<'b> Mem<'b> {
         if !a.live {
             return;
         }
-        let block = Arc::make_mut(&mut self.allocs).get_mut(&addr).unwrap();
+        let allocs = Arc::make_mut(&mut self.allocs);
+        if !a.runtime_pool() {
+            allocs.live -= 1;
+        }
+        let block = allocs.map.get_mut(&addr).unwrap();
         block.live = false;
         block.freed_raw = Some(raw);
         self.for_existing(a.base, a.base.saturating_add(a.size), |p, from, to| {
@@ -493,6 +533,11 @@ impl<'t> MemoryView<'t> {
             (true, true) => Init::Partial,
             (false, true) => Init::Undefined,
         }
+    }
+
+    /// Live blocks now, and blocks ever made.
+    pub fn allocation_counts(&self) -> (u32, u32) {
+        (self.mem.allocs.live, self.mem.allocs.made)
     }
 
     /// The allocation (live or dead) whose range contains `addr`.

@@ -507,6 +507,7 @@ pub fn string(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
             source,
             kind: Kind::Scalar,
             address: src.address,
+            type_id: src.type_id,
             ty: Some(char_s),
             display_value: dv,
             raw: match src.raw {
@@ -524,6 +525,7 @@ pub fn string(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
         cx.st.consumed.insert(b);
     }
     set_container(cx, at, "string", r, Some(n), Some(char_s), dv);
+    cx.arena.cell_mut(at).sequence_end = p + u64::from(n);
     true
 }
 

@@ -13,6 +13,7 @@ pub mod json;
 mod live;
 pub mod memory;
 pub mod model;
+pub mod names;
 mod output;
 pub mod program;
 mod reads;

@@ -278,7 +278,7 @@ pub fn redirect(cx: &DecodeCx, target: TypeId) -> (TypeId, Option<NodeOv>) {
 }
 
 /// `pg_is_self_or_base`: `base` is `derived` or a transitive base class.
-fn is_self_or_base(m: &DwarfModel, derived: TypeId, base: TypeId, depth: u32) -> bool {
+pub(crate) fn is_self_or_base(m: &DwarfModel, derived: TypeId, base: TypeId, depth: u32) -> bool {
     if derived == base {
         return true;
     }

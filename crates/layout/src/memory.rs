@@ -459,6 +459,9 @@ pub struct MemoryLayout {
     parents: HashMap<u32, u32>,
     pub destinations: HashMap<u32, u32>,
     pub addresses: Vec<(u32, Rect)>,
+    /// What the pane says where the heap would be, when nothing of it is
+    /// drawn on its own.
+    pub heap_note: String,
     /// Row label for each continuation of a wide rectangular matrix.
     pub row_labels: Vec<(u32, usize, Rect)>,
     pub vertical: HashSet<u32>,
@@ -577,12 +580,35 @@ fn plain(s: &str) -> &str {
         _ => s,
     }
 }
-fn function(s: &str) -> &str {
-    s.split_once('(')
-        .map_or(s, |(name, _)| name)
-        .split_whitespace()
-        .last()
-        .unwrap_or(s)
+/// `function()` for the frame `f` was decoded from.
+fn function(m: &VisualMemory, f: &engine::model::VisualFrame) -> String {
+    engine::names::call(m.cells.get(f.name), "")
+}
+/// Why the heap has nothing of its own to draw.
+fn heap_note(h: engine::model::HeapUse) -> String {
+    match (h.ever, h.live, h.live.saturating_sub(h.inlined)) {
+        (false, ..) => "Nothing on the heap yet".into(),
+        (_, 0, _) => "Everything on the heap was freed".into(),
+        (_, _, 0) => "Heap data is shown inside its containers".into(),
+        (_, _, 1) => "1 heap block that no variable here points to".into(),
+        (_, _, n) => format!("{n} heap blocks that no variable here points to"),
+    }
+}
+/// Whether a pointer leads nowhere it may be used: drawn in red.
+pub fn bad_pointer(c: &Cell) -> bool {
+    match c.pointer {
+        PointerState::Freed { .. } | PointerState::Unknown => true,
+        // No typed resolution ran.
+        PointerState::None => c.unresolved == Some(true),
+        _ => false,
+    }
+}
+fn article(noun: &str) -> &'static str {
+    if noun.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    }
 }
 fn value(out: &mut String, m: &VisualMemory, c: &Cell, step: &dyn Fn(u32) -> Option<usize>) {
     let dv = m.cells.get(c.display_value);
@@ -601,6 +627,10 @@ fn value(out: &mut String, m: &VisualMemory, c: &Cell, step: &dyn Fn(u32) -> Opt
             }
             PointerState::OnePast => out.push_str(" one past the end"),
             PointerState::Unknown => out.push_str(" unknown"),
+            PointerState::Unnamed if !c.detail.is_empty() => {
+                out.push(' ');
+                out.push_str(m.cells.get(c.detail));
+            }
             _ => {}
         }
     } else if c.kind == Kind::Reference {
@@ -680,8 +710,7 @@ impl MemoryLayout {
     }
     pub fn frame_name(m: &VisualMemory, fi: usize) -> String {
         let f = m.frames[fi];
-        let mut name = function(m.cells.get(f.name)).to_owned();
-        name.push('(');
+        let mut name = String::new();
         for (j, c) in m
             .cells
             .cells(f.cells)
@@ -694,50 +723,80 @@ impl MemoryLayout {
             }
             name.push_str(m.cells.get(c.name));
         }
-        name.push(')');
-        name
+        engine::names::call(m.cells.get(f.name), &name)
     }
-    pub fn target_name(&self, m: &VisualMemory, mut i: u32) -> String {
-        let mut suffix = String::new();
-        while let Some(&parent) = self.parents.get(&i) {
-            let c = m.cells.cell(i);
-            let name = m.cells.get(c.name);
-            if name.starts_with('[') {
-                suffix.insert_str(0, name)
-            } else if name.is_empty() {
-                suffix.insert_str(
-                    0,
-                    &format!("[{}]", i - m.cells.cell(parent).children.unwrap().start),
-                )
-            } else {
-                suffix.insert_str(0, name);
-                suffix.insert(0, '.')
-            }
-            i = parent;
+    /// What a pointer at cell `i` points to, as the program would name it:
+    /// `nums[2] in main()`, `last[5]`, `next of a Node on the heap`.
+    pub fn target_name(&self, m: &VisualMemory, i: u32) -> String {
+        let mut path = vec![i];
+        while let Some(&p) = self.parents.get(path.last().unwrap()) {
+            path.push(p);
         }
-        let root = m.cells.cell(i);
+        path.reverse();
+        let root = m.cells.cell(path[0]);
         let name = m.cells.get(root.name);
-        if root.source == Source::Heap && name.starts_with("0x") {
-            let t = m
-                .cells
-                .cell(root.children.filter(|k| k.len > 0).map_or(i, |r| r.start))
-                .ty
-                .map(|s| m.cells.get(s))
-                .unwrap_or("object");
-            return format!(
-                "{} {t} on the heap",
-                if t.starts_with(['a', 'e', 'i', 'o', 'u']) {
-                    "an"
-                } else {
-                    "a"
+        let heap = root.source == Source::Heap && name.starts_with("0x");
+        let mut label = if heap { String::new() } else { name.to_owned() };
+        for w in path.windows(2) {
+            let (parent, c) = (m.cells.cell(w[0]), m.cells.cell(w[1]));
+            let name = m.cells.get(c.name);
+            let kind = container(m, parent);
+            let shown = |c: &Cell| plain(m.cells.get(c.display_value)).to_owned();
+            if heap && w[0] == path[0] && parent.length == Some(1) {
+                // `new T` is not an array to the program.
+            } else if kind.ends_with("map") {
+                let key = kids(c).map(|r| shown(m.cells.cell(r.start)));
+                let _ = write!(label, "[{}]", key.unwrap_or_default());
+            } else if kind.ends_with("set") {
+                label = format!("{} in {label}", shown(c));
+            } else if name == "<anon_field>" || name.starts_with("<anon_field>#") {
+                // A base class: its members are the object's own.
+            } else if name == "value" && self.is_map_entry(m, w[0]) {
+            } else if name == "key" && self.is_map_entry(m, w[0]) {
+                label.push_str(" (its key)");
+            } else if name.starts_with('[') {
+                label.push_str(name);
+            } else if name.is_empty() {
+                let _ = write!(label, "[{}]", w[1] - parent.children.unwrap().start);
+            } else {
+                if !label.is_empty() {
+                    label.push('.');
                 }
-            );
+                label.push_str(name);
+            }
         }
-        let mut label = format!("{name}{suffix}");
-        if let Some(f) = self.frame_of.get(&i).and_then(|fi| m.frames.get(*fi)) {
-            let _ = write!(label, " in {}()", function(m.cells.get(f.name)));
+        if heap {
+            let t = self.heap_type(m, root);
+            if !label.is_empty() {
+                label.push_str(" of ");
+            }
+            let _ = write!(label, "{} {t} on the heap", article(&t));
+        } else if let Some(f) = self.frame_of.get(&path[0]).and_then(|f| m.frames.get(*f)) {
+            let _ = write!(label, " in {}", function(m, f));
         }
         label
+    }
+    fn is_map_entry(&self, m: &VisualMemory, i: u32) -> bool {
+        self.parents
+            .get(&i)
+            .is_some_and(|&p| container(m, m.cells.cell(p)).ends_with("map"))
+    }
+    /// The type of heap block `root`: `Node`, `int[3]`.
+    fn heap_type(&self, m: &VisualMemory, root: &Cell) -> String {
+        let first = kids(root).map(|r| m.cells.cell(r.start));
+        let c = first.unwrap_or(root);
+        let mut t = String::new();
+        if !c.pointer_type.is_empty() {
+            t.push_str(m.cells.get(c.pointer_type));
+        } else {
+            let ty = c.ty.map_or("object", |s| m.cells.get(s));
+            let ty = engine::decode::stl::pretty_type(ty);
+            engine::decode::stl::write_short_type(&mut t, &ty);
+        }
+        if let Some(n) = root.length.filter(|&n| n > 1) {
+            let _ = write!(t, "[{n}]");
+        }
+        t
     }
 }
 impl Engine<'_, '_> {
@@ -773,13 +832,32 @@ impl Engine<'_, '_> {
         if c.is_reference && matches!(c.pointer, PointerState::Target(_)) {
             let target = self.out.target_name(self.m, self.out.destinations[&i]);
             let _ = write!(self.out.text, "refers to {target}");
-            if (self.opts.address)(i) {
-                if let Some(Addr::Num(t)) = c.target_address {
-                    let _ = write!(self.out.text, " {t:#x}");
-                }
+        } else if c.is_reference && c.pointer == PointerState::Unnamed {
+            let ty = self.m.cells.get(c.pointer_type).trim_end_matches('&');
+            let ty = ty.strip_prefix("const ").unwrap_or(ty);
+            let _ = write!(self.out.text, "refers to an unnamed {ty}");
+            if !c.detail.is_empty() && kids(c).is_none() {
+                let _ = write!(self.out.text, ", {}", plain(self.m.cells.get(c.detail)));
             }
         } else {
             value(&mut self.out.text, self.m, c, self.opts.event_step);
+            if let Some(owner) = c.end_of {
+                let owner = self.out.target_name(self.m, owner);
+                self.out.text.push_str(match c.pointer {
+                    PointerState::OnePast => " of ",
+                    // One address, two readings: say both.
+                    _ => ", also the end of ",
+                });
+                self.out.text.push_str(&owner);
+            }
+        }
+        if c.is_reference
+            && matches!(c.pointer, PointerState::Target(_) | PointerState::Unnamed)
+            && (self.opts.address)(i)
+        {
+            if let Some(Addr::Num(t)) = c.target_address {
+                let _ = write!(self.out.text, " {t:#x}");
+            }
         }
         (start, self.out.text.len())
     }
@@ -819,8 +897,9 @@ impl Engine<'_, '_> {
         };
         let pad = 8. * k;
         let cy = y + 4. * k;
-        let has_port =
-            c.kind == Kind::Reference && !self.no_ports && c.pointer != PointerState::OnePast;
+        let has_port = c.kind == Kind::Reference
+            && !self.no_ports
+            && !matches!(c.pointer, PointerState::OnePast | PointerState::Unnamed);
         let left = x + pad + if has_port && ctx.heap { 14. * k } else { 0. };
         let mut right = x + w - pad - if has_port && !ctx.heap { 14. * k } else { 0. };
         let port = has_port.then(|| {
@@ -837,12 +916,7 @@ impl Engine<'_, '_> {
         });
         if let Some(p) = port {
             self.out.ports.insert(i, p);
-            if c.unresolved == Some(true)
-                || matches!(
-                    c.pointer,
-                    PointerState::Freed { .. } | PointerState::Unknown
-                )
-            {
+            if bad_pointer(c) {
                 self.out.unresolved.push((i, p));
             }
             if (self.opts.changed)(i) {
@@ -1869,6 +1943,9 @@ pub fn layout_memory(
     // `.panes`: the stack pane (its share, with a dotted right border),
     // the 6 px divider, the heap pane.
     let empty = m.heap.len == 0 && opts.shapes.is_empty() && opts.shapes_off.is_empty();
+    if empty {
+        e.out.heap_note = heap_note(m.heap_use);
+    }
     let width = if empty {
         viewport_w.max(px(230.))
     } else {

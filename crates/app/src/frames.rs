@@ -106,11 +106,21 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     let page = view.caller_page.min(top.saturating_sub(2) / PAGE);
     let end = top - page * PAGE;
     let callers = end.saturating_sub(PAGE).max(1)..end;
-    let mut model = session.memory_page(key.step, callers.clone(), &mut arena);
+    let mut model = session.memory_page(key.step, callers.clone(), &[], &mut arena);
     let prev = key
         .step
         .checked_sub(1)
-        .map(|i| session.memory_page(i, callers.clone(), &mut spare));
+        // The same frames as now: one that is only missing from the page
+        // before would read as new.
+        .map(|i| session.memory_page(i, callers.clone(), &model.depths, &mut spare));
+    // Callers outside the page that a pointer brought in are not skipped.
+    let depths = std::mem::take(&mut model.depths);
+    let drawn = |r: std::ops::Range<usize>| {
+        depths
+            .iter()
+            .filter(|&&d| r.contains(&(d as usize)))
+            .count()
+    };
     let changes = changed(prev.as_ref(), &model);
     if let Some(m) = prev {
         spare = m.into_arena()
@@ -295,7 +305,10 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
         &MemoryOptions {
             split: view.split.unwrap_or(0.5),
             page,
-            skipped: (top - end, callers.start - 1),
+            skipped: (
+                top - end - drawn(end..top),
+                callers.start - 1 - drawn(1..callers.start),
+            ),
             caller_open: &|i| view.callers.contains(model.cells.get(model.frames[i].id)),
             address: &|i| view.addresses.contains(id(i)),
             event_step: &|raw| session.event_step(raw),
