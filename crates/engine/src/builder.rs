@@ -141,7 +141,7 @@ impl<'a> Index<'a> {
                 events.push(Pending::Alloc(addr, size, kind));
             }
             Record::Free { addr, kind } => {
-                self.mem.free(addr);
+                self.mem.free(addr, self.trace.len as u32);
                 events.push(Pending::Free(addr, kind));
             }
             Record::Error {

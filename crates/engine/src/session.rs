@@ -474,6 +474,12 @@ impl Session {
         self.rows[i].error.as_deref()
     }
 
+    /// First displayed row whose memory includes the event.
+    pub fn event_step(&self, raw: u32) -> Option<usize> {
+        let i = self.rows.partition_point(|r| r.raw < raw);
+        (i < self.rows()).then_some(i)
+    }
+
     /// Decode one row into the caller's reusable arena.
     pub fn model_at(&self, i: usize, arena: &mut CellArena) -> VisualMemory {
         self.decode_with(

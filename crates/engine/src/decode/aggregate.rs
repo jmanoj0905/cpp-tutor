@@ -195,6 +195,7 @@ impl Decoder for ArrayDecoder {
         };
         let es = cx.elem_size(elem);
         cx.begin(at, name);
+        cx.arena.cell_mut(at).sequence_end = addr.saturating_add(total.saturating_mul(es));
         let p = cx.push_prefix(name);
         if dims.len() < 2 {
             let kids = cx.arena.alloc(total as u32);

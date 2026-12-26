@@ -110,6 +110,7 @@ pub fn vector(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
     };
     let fresh = cx.st.consumed.insert(s);
     let finish = find_pointer(cx.arena, at, "_M_finish");
+    cx.arena.cell_mut(at).sequence_end = finish.unwrap_or_default();
     let elems = kids(cx.arena, buf);
     let size = vector_size(cx, start, finish, elems);
     let (r, raw) = elements_for(
@@ -375,6 +376,7 @@ pub fn deque(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
     let Some(r) = r else {
         return false;
     };
+    cx.arena.cell_mut(at).sequence_end = f_cur;
     let dv = sized_label(cx, "deque", inf.elem, r.len as u64);
     set_container(cx, at, "deque", r, Some(r.len), Some(inf.elem), dv);
     true
@@ -383,7 +385,10 @@ pub fn deque(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
 // ----------------------------------------------------------------- array --
 
 pub fn array(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
-    let elems = find_member(cx.arena, at, "_M_elems").map(|e| kids(cx.arena, e));
+    let elems = find_member(cx.arena, at, "_M_elems").map(|e| {
+        cx.arena.cell_mut(at).sequence_end = cx.arena.cell(e).sequence_end;
+        kids(cx.arena, e)
+    });
     let Some(r) = elems.filter(|r| r.len > 0) else {
         return false;
     };

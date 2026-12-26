@@ -22,8 +22,41 @@ pub struct PointerDecoder;
 /// The target type of a pointer or reference type (after typedefs).
 pub fn target_of(m: &DwarfModel, ty: TypeId) -> Option<TypeId> {
     match m.ty(m.strip_typedefs(ty)) {
-        Type::Pointer { target, .. } | Type::Reference { target } => Some(*target),
+        Type::Pointer { target, .. } | Type::Reference { target, .. } => Some(*target),
         _ => None,
+    }
+}
+
+/// Built once per declared type and arena, even for a large array of pointers.
+fn spelling(model: &DwarfModel, ty: TypeId, depth: u8) -> String {
+    if depth == 32 {
+        return "?".into();
+    }
+    let core = model.strip_typedefs(ty);
+    match model.ty(core) {
+        Type::Pointer { target, .. } => format!("{}*", spelling(model, *target, depth + 1)),
+        Type::Reference { target, rvalue } => format!(
+            "{}{}",
+            spelling(model, *target, depth + 1),
+            if *rvalue { "&&" } else { "&" }
+        ),
+        Type::Array { elem, dims } => {
+            let mut s = spelling(model, *elem, depth + 1);
+            for d in dims {
+                s.push_str(&format!("[{d}]"));
+            }
+            s
+        }
+        _ => {
+            let t = model.type_name(ty).trim_start_matches("std::");
+            match t.split_once('<') {
+                Some((k @ ("vector" | "deque" | "list"), _)) => format!(
+                    "{k}<{}>",
+                    super::stl::pretty_type(super::stl::template_arg(t, 0))
+                ),
+                _ => super::stl::pretty_type(t),
+            }
+        }
     }
 }
 
@@ -36,10 +69,21 @@ impl Decoder for PointerDecoder {
         let target = target_of(cx.model, ty).unwrap_or(TypeId::VOID);
         cx.begin(at, name);
         let (ty_s, ty_q) = cx.type_strs(ty, "pointer");
+        let shown = *cx
+            .st
+            .pointer_names
+            .entry(ty)
+            .or_insert_with(|| cx.arena.intern(&spelling(cx.model, ty, 0)));
+        let is_reference = matches!(
+            cx.model.ty(cx.model.strip_typedefs(ty)),
+            Type::Reference { .. }
+        );
         {
             let c = cx.arena.cell_mut(at);
             c.address = Some(Addr::Num(addr));
             c.ty = Some(ty_s);
+            c.pointer_type = shown;
+            c.is_reference = is_reference;
         }
         let mut b = [0u8; 8];
         let v = match cx.check(addr, &mut b) {
@@ -69,6 +113,7 @@ impl Decoder for PointerDecoder {
             c.display_value = dv;
             if v == 0 {
                 c.kind = Kind::Scalar;
+                c.pointer = crate::model::PointerState::Null;
             } else {
                 c.kind = Kind::Reference;
                 c.target_address = Some(Addr::Num(v));
@@ -138,6 +183,9 @@ pub(crate) fn decode_block(cx: &mut DecodeCx, a: Allocation, target: TypeId) {
     cx.leave_prefix(saved_prefix);
     cx.source = saved_source;
     super::aggregate::finish_array(cx, at, a.base, kids, None);
+    if a.live && n > 0 {
+        cx.arena.cell_mut(at).sequence_end = a.base.saturating_add(n * es);
+    }
     cx.st.heap.push((a.base, at));
     cx.st.heap_ix.insert(a.base, (at, target));
 }

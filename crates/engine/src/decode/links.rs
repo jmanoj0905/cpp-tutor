@@ -329,3 +329,69 @@ fn name_structured_bindings(a: &mut CellArena, cells: CellRange, walk: &mut Vec<
         }
     }
 }
+
+/// Index only addresses held by a visible pointer. Objects, first fields
+/// and first elements can all start at the same byte. Resolve each pointer
+/// independently by its pointee type; never round down to a nearby cell.
+pub(super) fn resolve_typed(
+    vm: &mut VisualMemory,
+    st: &mut Scratch,
+    model: &crate::dwarf::DwarfModel,
+    mem: &MemoryView,
+) {
+    use crate::{dwarf::TypeId, model::PointerState as State};
+    if st.refs.is_empty() {
+        return;
+    }
+    let rs = roots(vm);
+    let a = &mut vm.cells;
+    let (map, typed, ends) = (&mut st.addr_map, &mut st.typed, &mut st.ends);
+    typed.clear();
+    ends.clear();
+    map.clear();
+    for &i in &st.refs {
+        if let Some(Addr::Num(t)) = a.cell(i).target_address {
+            map.insert(t, UNSEEN);
+        }
+    }
+    for r in rs {
+        preorder(a, r, &mut st.walk, |a, j| {
+            let c = a.cell(j);
+            if c.sequence_end != 0 && map.contains_key(&c.sequence_end) {
+                ends.insert(c.sequence_end);
+            }
+            let Some(addr) = num_addr(c) else { return };
+            let Some(slot) = map.get_mut(&addr) else {
+                return;
+            };
+            if *slot == UNSEEN || a.cell(*slot).kind == Kind::Array {
+                *slot = j
+            }
+            if c.type_id != 0 {
+                typed.entry((addr, c.type_id)).or_insert(j);
+            }
+        });
+    }
+    for &i in &st.refs {
+        let c = a.cell(i);
+        let Some(Addr::Num(t)) = c.target_address else {
+            continue;
+        };
+        let want = super::pointer::target_of(model, TypeId(c.type_id))
+            .map(|id| model.strip_typedefs(id).0);
+        let exact = want.and_then(|ty| typed.get(&(t, ty)).copied());
+        let fallback = map.get(&t).copied().filter(|&j| j != UNSEEN);
+        let state = if let Some(raw) = mem.allocation_at(t).and_then(|a| a.freed_raw) {
+            State::Freed { raw }
+        } else if let Some(j) = exact {
+            State::Target(j)
+        } else if ends.contains(&t) {
+            State::OnePast
+        } else if let Some(j) = fallback {
+            State::Target(j)
+        } else {
+            State::Unknown
+        };
+        a.cell_mut(i).pointer = state;
+    }
+}

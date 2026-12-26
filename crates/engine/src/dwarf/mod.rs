@@ -596,6 +596,7 @@ impl<'d, 'a> Builder<'d, 'a> {
                 size: size.unwrap_or(8),
             },
             gimli::DW_TAG_reference_type | gimli::DW_TAG_rvalue_reference_type => Type::Reference {
+                rvalue: tag == gimli::DW_TAG_rvalue_reference_type,
                 target: self.type_attr(unit, die)?,
             },
             gimli::DW_TAG_const_type

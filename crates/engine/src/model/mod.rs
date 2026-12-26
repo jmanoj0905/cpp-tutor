@@ -166,6 +166,21 @@ impl CellRange {
     }
 }
 
+/// Typed resolution for the memory view. Kept separate from the legacy
+/// export, where even a dead allocation can have a historical target id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerState {
+    #[default]
+    None,
+    Null,
+    Unknown,
+    Freed {
+        raw: u32,
+    },
+    OnePast,
+    Target(u32),
+}
+
 /// `NormalizedCell`, without `charViewToggle` / `charViewGroup`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Cell {
@@ -191,6 +206,14 @@ pub struct Cell {
     pub placeholders: Option<bool>,
     pub note: Option<Str>,
     pub internal: Option<bool>,
+    pub is_param: bool,
+    pub is_reference: bool,
+    /// Interned spelling including *, & or &&.
+    pub pointer_type: Str,
+    pub pointer: PointerState,
+    /// Decoder-only type identity and the exact logical end of a sequence.
+    pub type_id: u32,
+    pub sequence_end: u64,
 }
 
 /// `NormalizedFrame`.

@@ -64,6 +64,8 @@ pub struct Allocation {
     /// FORMAT.md ALLOC kind: 0 malloc, 1 new, 2 new[], 3 realloc.
     pub kind: u8,
     pub live: bool,
+    /// Raw step whose events include the first successful free.
+    pub freed_raw: Option<u32>,
 }
 
 impl Allocation {
@@ -281,6 +283,7 @@ impl<'b> Mem<'b> {
             size,
             kind,
             live: true,
+            freed_raw: None,
         };
         let allocs = Arc::make_mut(&mut self.allocs);
         // Drop anything the new block overlaps (normally only dead blocks).
@@ -299,14 +302,16 @@ impl<'b> Mem<'b> {
 
     /// FREE: the block at `addr` dies and its range becomes unmapped. A free
     /// of an unknown or already dead block is ignored.
-    pub(crate) fn free(&mut self, addr: u64) {
+    pub(crate) fn free(&mut self, addr: u64, raw: u32) {
         let Some(a) = self.allocs.get(&addr).copied() else {
             return;
         };
         if !a.live {
             return;
         }
-        Arc::make_mut(&mut self.allocs).get_mut(&addr).unwrap().live = false;
+        let block = Arc::make_mut(&mut self.allocs).get_mut(&addr).unwrap();
+        block.live = false;
+        block.freed_raw = Some(raw);
         self.for_existing(a.base, a.base.saturating_add(a.size), |p, from, to| {
             p.set_mapped(from, to, false);
         });

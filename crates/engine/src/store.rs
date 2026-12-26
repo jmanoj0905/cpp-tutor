@@ -308,7 +308,7 @@ impl<'a> Trace<'a> {
         for e in self.events(i) {
             match *e {
                 Event::Alloc { addr, size, kind } => mem.alloc(addr, size, kind),
-                Event::Free { addr, .. } => mem.free(addr),
+                Event::Free { addr, .. } => mem.free(addr, i as u32),
                 _ => {}
             }
         }

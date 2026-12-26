@@ -185,6 +185,9 @@ pub struct Scratch {
     /// the arena of generation `names_gen`.
     type_names: Vec<Option<(Str, Str)>>,
     names_gen: u64,
+    pointer_names: FxHashMap<TypeId, Str>,
+    typed: FxHashMap<(u64, u32), u32>,
+    ends: FxHashSet<u64>,
     /// Target address → cell id, for link resolution (see `links`).
     pub(crate) addr_map: FxHashMap<u64, CellId>,
     /// The visible reference cells this step, pre-order (see `links`).
@@ -230,6 +233,7 @@ impl<'a, 't> DecodeCx<'a, 't> {
             Some(i) => reg.get(i).decode(self, at, addr, ty, name),
             None => self.summary(at, name),
         }
+        self.arena.cell_mut(at).type_id = self.model.strip_typedefs(ty).0;
     }
 
     fn decoder_for(&mut self, ty: TypeId) -> Option<usize> {
@@ -239,6 +243,7 @@ impl<'a, 't> DecodeCx<'a, 't> {
             self.st.stl.clear();
             self.st.node_fam.clear();
             self.st.type_names.clear();
+            self.st.pointer_names.clear();
             self.st.dispatch_key = key;
         }
         let i = ty.0 as usize;
@@ -344,6 +349,7 @@ impl<'a, 't> DecodeCx<'a, 't> {
         let g = self.arena.generation();
         if self.st.names_gen != g {
             self.st.type_names.clear();
+            self.st.pointer_names.clear();
             self.st.names_gen = g;
         }
         let i = ty.0 as usize;
@@ -952,6 +958,7 @@ impl StepDecoder {
             cells: a,
         };
         links::finish(&mut vm, st);
+        links::resolve_typed(&mut vm, st, model, mem);
         if let Some((src, m2, _)) = &other {
             // The callee's pointers do not bring blocks on screen yet.
             for k in 0..n {
@@ -1082,6 +1089,21 @@ fn decode_frame<'a, 't>(
         } else {
             cx.set_prefix(fid);
         }
+        // GCC's DWARF 2 represents both reference kinds with the same
+        // tag. The demangled parameter list retains && on this recorder.
+        let mut depth = 0i32;
+        let mut params = frame
+            .and_then(|f| f.name.split_once('('))
+            .and_then(|(_, s)| s.rsplit_once(')'))
+            .map_or("", |(s, _)| s)
+            .split(|ch| {
+                match ch {
+                    '(' | '<' | '[' => depth += 1,
+                    ')' | '>' | ']' => depth -= 1,
+                    _ => {}
+                }
+                ch == ',' && depth == 0
+            });
         for (j, &(s, e, vi, _)) in labels.iter().enumerate() {
             let label = &names_buf[s as usize..e as usize];
             let Some(v) = frame.and_then(|f| f.vars.get(vi)) else {
@@ -1089,6 +1111,19 @@ fn decode_frame<'a, 't>(
             };
             let at = range.start + j as u32;
             cx.decode(at, v.addr.unwrap_or(0), v.var.ty, label);
+            cx.arena.cell_mut(at).is_param = v.var.is_param && !v.var.is_artificial;
+            if cx.arena.cell(at).is_param
+                && params.next().is_some_and(|p| p.trim_end().ends_with("&&"))
+            {
+                let cell = cx.arena.cell(at);
+                if cell.is_reference && !cx.arena.get(cell.pointer_type).ends_with("&&") {
+                    let name = cell.pointer_type;
+                    let mark = cx.arena.mark();
+                    cx.arena.push_copy(name);
+                    cx.arena.push("&");
+                    cx.arena.cell_mut(at).pointer_type = cx.arena.since(mark);
+                }
+            }
             cx.drain_deferred();
             if is_internal(label) {
                 cx.arena.cell_mut(at).internal = Some(true);

@@ -1,0 +1,135 @@
+//! End-to-end checks against gcc and the recorder, including addresses that
+//! coincide (an array and its first element, an object and its first field).
+use engine::{
+    model::{CellArena, VisualMemory},
+    Session,
+};
+use runner::{CancelToken, Lang, RecordRequest, WarmContainer};
+fn record(src: &str) -> Session {
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let warm = WarmContainer::start().unwrap();
+    let req = RecordRequest {
+        src: src.into(),
+        lang: Lang::from_path(std::path::Path::new("main.cpp")),
+        stdin: String::new(),
+        limits: runner::Limits::raised(),
+    };
+    let rec = warm.record(&req, &CancelToken::new(), &|_| {}).unwrap();
+    assert!(rec.compile_error.is_none(), "{:?}", rec.compile_error);
+    Session::open(&rec).unwrap()
+}
+fn local(m: &VisualMemory, name: &str) -> u32 {
+    m.frames
+        .last()
+        .unwrap()
+        .cells
+        .indices()
+        .map(|j| j as u32)
+        .find(|&j| m.cells.get(m.cells.cell(j).name) == name)
+        .unwrap_or_else(|| panic!("missing {name}"))
+}
+fn at(s: &Session, marker: &str) -> VisualMemory {
+    let line = s.source().lines().position(|l| l.contains(marker)).unwrap() + 1;
+    let i = (0..s.rows())
+        .find(|&i| s.row(i).line == line as i32)
+        .unwrap();
+    s.model_at(i, &mut CellArena::default())
+}
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn exact_pointer_targets_and_lifetimes() {
+    let s = record(
+        r#"#include <vector>
+#include <array>
+#include <deque>
+struct Node { int a,b; Node *next; };
+int inspect(std::vector<int>& nums, int&& r) {
+    int a[4]={1,2,3,4};
+    int *first=a, *inside=a+2, *end=a+4;
+    Node n{1,2,nullptr};
+    Node *node=&n, **next=&node->next;
+    int *f=&n.a, *g=&n.b;
+    int *p=&nums[3];
+    auto it=nums.begin()+1;
+    auto last=nums.end();
+    int *dead=new int(7), *nil=nullptr, *unset, *wild=(int*)0xabc;
+    delete dead;
+    unset = inside; // CHECK
+    return *unset;
+}
+int main(){
+    std::vector<int> v{10,20,30,40};
+    return inspect(v,42);
+}"#,
+    );
+    let m = at(&s, "// CHECK");
+    let c = |name: &str| m.cells.cell(local(&m, name));
+    use engine::model::PointerState::*;
+    let kids = |i| m.cells.cell(i).children.unwrap().start;
+    let a = kids(local(&m, "a"));
+    let n = local(&m, "n");
+    let v = m.frames[0].cells.start;
+    for (name, j) in [
+        ("first", a),
+        ("inside", a + 2),
+        ("node", n),
+        ("next", kids(n) + 2),
+        ("f", kids(n)),
+        ("g", kids(n) + 1),
+        ("nums", v),
+        ("p", kids(v) + 3),
+        ("it", kids(v) + 1),
+    ] {
+        assert_eq!(c(name).pointer, Target(j), "{name} {:?}", c(name));
+        assert_eq!(c(name).target_address, m.cells.cell(j).address);
+    }
+    assert!(c("nums").is_reference && !c("p").is_reference);
+    assert_eq!(m.cells.get(c("nums").pointer_type), "vector<int>&");
+    assert_eq!(m.cells.get(c("r").pointer_type), "int&&");
+    assert_eq!(c("end").pointer, OnePast);
+    assert_eq!(c("last").pointer, OnePast);
+    assert_eq!(c("wild").pointer, Unknown);
+    assert_eq!(c("nil").pointer, Null);
+    assert_eq!(m.cells.get(c("unset").display_value), "<UNINITIALIZED>");
+    let Freed { raw } = c("dead").pointer else {
+        panic!("missing free")
+    };
+    let step = s.event_step(raw).unwrap();
+    assert!(s.row(step).raw >= raw && s.row(step - 1).raw < raw);
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn indexes_survive_deque_front_offset_and_nested_rows() {
+    let s = record(
+        r#"#include <deque>
+#include <vector>
+#include <array>
+int main(){
+ std::deque<int> d{1,2,3,4};
+ d.pop_front();
+ d.push_front(9);
+ d.push_front(8);
+ std::vector<std::array<int,3>> rows{{1,2,3},{4,5,6}};
+ int *p=&d[3], *q=&rows[1][2], *z=&rows[0][0];
+ return *q; // CHECK
+}"#,
+    );
+    let m = at(&s, "// CHECK");
+    let kids = |i| m.cells.cell(i).children.unwrap().start;
+    let rows = kids(local(&m, "rows"));
+    for (name, parent, index, expected) in [
+        ("p", local(&m, "d"), 3, "3"),
+        ("q", rows + 1, 2, "6"),
+        ("z", rows, 0, "1"),
+    ] {
+        let j = kids(parent) + index;
+        let c = m.cells.cell(j);
+        assert_eq!(m.cells.get(c.name), format!("[{index}]"));
+        assert_eq!(m.cells.get(c.display_value), expected);
+        assert_eq!(
+            m.cells.cell(local(&m, name)).pointer,
+            engine::model::PointerState::Target(j)
+        );
+    }
+}

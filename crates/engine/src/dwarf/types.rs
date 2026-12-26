@@ -33,6 +33,7 @@ pub enum Type {
     /// lvalue or rvalue reference.
     Reference {
         target: TypeId,
+        rvalue: bool,
     },
     /// struct, class or union. `fields` indexes the model's field table; a
     /// base class is a field named `<anon_field>` at its offset.
