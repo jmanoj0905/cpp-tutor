@@ -301,8 +301,8 @@ fn references_pointers_and_captures_lead_to_the_right_thing() {
     assert_eq!(p.hover(at, "return pr.a"), "pr.a = 1");
     assert_eq!(p.hover(at, "last.a"), "last.a = 2");
     assert_eq!(p.hover(at, "up->a"), "up->a = 5");
-    // What a typedef hides is not guessed at.
-    assert_eq!(p.hover(at, "Ref alias"), "");
+    // A typedef hides that this is a reference from the source alone.
+    assert_eq!(p.hover(at, "Ref alias"), "alias = 5");
     for t in ["int t = base + *q;", "int t = base + *q + ip"] {
         let inside = p.step(t, 0) + 1;
         let code = t.trim_end_matches(" + ip").trim_end_matches(';');
@@ -406,4 +406,167 @@ fn the_tip_shows_by_the_name_under_the_pointer() {
     assert_eq!(s.player.index, step);
     let nodes = frame(&mut s, vec![Event::PointerMoved(at + vec2(0.6 * px, 0.))]);
     assert!(!nodes.iter().any(|n| n.id.starts_with("code.value[")));
+}
+
+const NAMES: &str = r#"#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <vector>
+int tally = 100;
+int cnt2 = 4;
+int member_x = 77;
+int cap = 777;
+int deep = 6;
+int calls = 50;
+int plainly = 9;
+namespace NS { int val = 77; int deep = 5; int f() { return deep; } }
+enum class Color { red, blue };
+struct Other { int plainly = 1; };
+struct Base { int tally = 1; int fee() {
+        int got = tally;
+        return got + 1;
+    }
+};
+struct Sol : Base {
+    static int cnt2;
+    int member_x;
+    int cap = 3;
+    Sol() : member_x(0) { member_x = 8; }
+    int own() { return tally + cap + plainly; }
+    int more() { return cnt2 + 1; }
+    int lam() {
+        auto f = [this](int q) { return q + cap; };
+        return f(1);
+    }
+};
+int Sol::cnt2 = 40;
+int counted() {
+    static int calls = 0;
+    calls++;
+    return calls;
+}
+struct Bits { unsigned a : 3; int b : 5; };
+int main() {
+    int max = 3, swap = 2, red = 5, val = 6;
+    int g = std::max(1, 2) + NS::val + (int)Color::red;
+    std::swap(max, swap);
+    std::string digits = "33";
+    std::vector<int> cnt(128, 0);
+    cnt[3] = 555;
+    int i = 0;
+    cnt[digits[i]]++;
+    int8_t i8 = 51;
+    uint8_t u8 = 51;
+    cnt[i8]++;
+    cnt[u8]++;
+    cnt[digits[1] - '0']++;
+    int n = 0x41424344;
+    char* cp = (char*)&n;
+    int arr[3] = {1, 2, 3};
+    char* ca = (char*)arr;
+    float half = 1.0f;
+    int* asint = (int*)&half;
+    long* wide = (long*)arr;
+    int* same = arr;
+    g += cp[0] + ca[1] + asint[0] + (wide[1] > 0) + same[1];
+    std::string text = "abc";
+    const char* c_str = text.c_str();
+    g += c_str[1];
+    Bits bits{1, -5};
+    g += bits.a + bits.b;
+    int len = 3;
+    int vla[len];
+    vla[0] = 1;
+    Sol s;
+    g += s.fee() + s.own() + s.more() + s.lam() + NS::f() + counted() + plainly;
+    return g > max + swap + red + val + vla[0];
+}
+"#;
+
+/// A name is the variable the program means by it, or nothing.
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn names_that_mean_something_else_have_no_value() {
+    let p = Program::new(NAMES);
+    let g = p.step("int g =", 0);
+    for code in ["std::max", "+ NS::val", "Color::red", "std::swap"] {
+        let step = if code == "std::swap" { g + 1 } else { g };
+        assert_eq!(p.hover(step, code), "", "{code}");
+    }
+    let f = p.step("namespace NS", 0);
+    assert_eq!(p.hover(f, "int f() { return deep"), "");
+    // Members hide globals, wherever they come from.
+    let base = p.step("int got = tally", 0);
+    assert_eq!(p.hover(base, "int got = tally"), "tally = 1");
+    let own = p.step("int own()", 0);
+    assert_eq!(p.hover(own, "return tally + cap"), "cap = 3");
+    // Another class's member is not in the way.
+    assert_eq!(p.hover(own, "+ cap + plainly"), "plainly = 9");
+    for (at, code) in [
+        ("int more()", "return cnt2"),
+        ("auto f = [this]", "q + cap"),
+        ("Sol() :", "{ member_x"),
+    ] {
+        let said = p.hover(p.step(at, 0), code);
+        for global in ["= 4", "= 77", "= 777"] {
+            assert!(!said.ends_with(global), "{code}: {said}");
+        }
+    }
+    // A static of this function, not the global.
+    assert_eq!(
+        p.hover(p.step("return calls;", 0), "return calls"),
+        "calls = 1"
+    );
+}
+
+/// An index is the number the program computes, and a pointer steps by what
+/// it points to.
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn elements_are_the_ones_the_program_reads() {
+    let p = Program::new(NAMES);
+    let at = p.step("cnt[digits[i]]++", 0);
+    let bracket = |code: &str| NAMES.find(code).unwrap();
+    let said = |step, code: &str| p.at(step, bracket(code));
+    assert_eq!(
+        said(at, "digits[i]]++"),
+        "digits = \"33\" | digits[i] = '3' | cnt[digits[i]] = 0"
+    );
+    assert!(said(p.step("cnt[i8]++", 0), "i8]++").ends_with("cnt[i8] = 1"));
+    let u = said(p.step("cnt[u8]++", 0), "u8]++");
+    assert_eq!(u, "u8 = 51 | cnt[u8] = 2");
+    let zero = said(p.step("cnt[digits[1] - '0']++", 0), "digits[1] - '0'");
+    assert!(zero.ends_with("cnt[digits[1] - '0'] = 555"), "{zero}");
+
+    let g = p.step("g += cp[0]", 0);
+    for (code, wrong) in [
+        ("cp[0] +", "cp[0]"),
+        ("ca[1] +", "ca[1]"),
+        ("asint[0] +", "asint[0]"),
+        ("wide[1] >", "wide[1]"),
+    ] {
+        let said = said(g, code);
+        assert!(!said.contains(wrong), "{said}");
+    }
+    assert!(said(g, "same[1];").ends_with("same[1] = 2"));
+    let c = said(p.step("g += c_str", 0), "c_str[1];");
+    assert!(c.ends_with("c_str[1] = 'b'"), "{c}");
+    let b = p.step("g += bits.a", 0);
+    assert_eq!(p.hover(b, "+= bits.a"), "bits.a = 1");
+    assert_eq!(p.hover(b, "+ bits.b"), "bits.b = -5");
+    // How long it is was not recorded.
+    assert_eq!(p.hover(p.step("Sol s;", 0), "int vla"), "");
+}
+
+/// An object is gone once its function is on its last line.
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn a_destroyed_object_has_no_value() {
+    let p = Program::new(
+        "#include <vector>\nvoid f() {\n    std::vector<int> gone{1, 2};\n    int kept = gone[0];\n    kept++;\n}\nint main() {\n    f();\n}\n",
+    );
+    assert_eq!(p.hover(p.step("kept++", 0), "int> gone"), "gone = [1, 2]");
+    let end = p.step("kept++", 0) + 1;
+    assert_eq!(p.hover(end, "int> gone"), "");
+    assert_eq!(p.hover(end, "int kept"), "kept = 2");
 }

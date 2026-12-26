@@ -590,6 +590,14 @@ pub fn push_json_str(out: &mut String, v: &str) {
     out.push('"');
 }
 
+/// What a pointer or reference type leads to.
+pub(crate) fn pointee_type(m: &DwarfModel, ty: TypeId) -> Option<TypeId> {
+    pointer::target_of(m, ty)
+}
+pub(crate) fn is_self_or_base(m: &DwarfModel, derived: TypeId, base: TypeId) -> bool {
+    stl::node::is_self_or_base(m, derived, base, 0)
+}
+
 /// Appends JavaScript's `String(v)` (`Number.prototype.toString`) of a
 /// finite `v`; also its `JSON.stringify` form.
 pub fn push_js_number(out: &mut String, v: f64) {

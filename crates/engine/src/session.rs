@@ -574,6 +574,22 @@ impl Session {
         )
     }
 
+    /// Whether what `pointer` (or reference) is declared to lead to is the
+    /// type of `target`, or a base class of it.
+    pub fn points_to(&self, pointer: &crate::model::Cell, target: &crate::model::Cell) -> bool {
+        use crate::{decode, dwarf::TypeId};
+        let model = &self.program.model;
+        let want = match pointer.pointee {
+            0 => decode::pointee_type(model, TypeId(pointer.type_id)),
+            t => Some(TypeId(t)),
+        };
+        target.type_id != 0
+            && want.is_some_and(|w| {
+                let is = TypeId(target.type_id);
+                decode::is_self_or_base(model, is, model.strip_typedefs(w))
+            })
+    }
+
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
     }

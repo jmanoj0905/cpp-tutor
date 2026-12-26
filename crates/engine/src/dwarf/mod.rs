@@ -728,6 +728,13 @@ impl<'d, 'a> Builder<'d, 'a> {
                         (Some(n @ 1..=64), Some(from)) => {
                             (from / 8, Some(((from % 8) as u8, n as u8)))
                         }
+                        // DWARF 4 counts from the top of the `int` it is in.
+                        (Some(n @ 1..=64), None) => {
+                            let top = number(gimli::DW_AT_bit_offset)?.unwrap_or(0);
+                            let unit = number(gimli::DW_AT_byte_size)?.unwrap_or(4) * 8;
+                            let from = offset * 8 + unit.saturating_sub(top + n);
+                            (from / 8, Some(((from % 8) as u8, n as u8)))
+                        }
                         _ => (offset, None),
                     };
                     fields.push(Field {

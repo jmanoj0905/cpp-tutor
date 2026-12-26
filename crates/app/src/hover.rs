@@ -144,9 +144,16 @@ pub fn values(lang: Lang, src: &str, at: usize, session: &Session, step: usize) 
     let memory = session.model_at(step, &mut CellArena::default());
     let scope = Scope {
         code,
-        m: Memory::new(&memory, &source),
+        m: Memory::new(session, &memory, &source),
         depth: Cell::new(0),
     };
+    // `std::max` is not the `max` declared here.
+    if node
+        .parent()
+        .is_some_and(|p| p.kind() == "qualified_identifier")
+    {
+        return vec![];
+    }
     if node.kind() == "field_identifier" {
         node = match node.parent() {
             Some(p) if p.kind() == "field_expression" => p,
@@ -156,7 +163,7 @@ pub fn values(lang: Lang, src: &str, at: usize, session: &Session, step: usize) 
     let mut out = vec![];
     loop {
         let value = scope.eval(node);
-        if let Some(v) = &value {
+        if let Some(v) = value {
             let text = src[node.byte_range()].split_whitespace();
             let text = text.collect::<Vec<_>>().join(" ");
             let value = scope.m.text(v);
@@ -189,6 +196,29 @@ fn function_of(mut n: Node) -> Option<Node> {
         n = n.parent()?
     }
     Some(n)
+}
+fn is_class(n: Node) -> bool {
+    let kinds = ["class_specifier", "struct_specifier", "union_specifier"];
+    kinds.contains(&n.kind()) && n.child_by_field_name("body").is_some()
+}
+/// Whether the class declares a member variable `name` itself.
+fn has_member(class: Node, name: &str, src: &str) -> bool {
+    let mut left = class
+        .child_by_field_name("body")
+        .into_iter()
+        .collect::<Vec<_>>();
+    while let Some(n) = left.pop() {
+        if n.kind() == "field_identifier" && &src[n.byte_range()] == name {
+            return true;
+        }
+        // Not what its functions use, nor another class's members.
+        if n.kind() != "function_definition"
+            && !(is_class(n) && n.child_by_field_name("name").is_some())
+        {
+            each(n, &mut |c| left.push(c))
+        }
+    }
+    false
 }
 fn first_line(n: Node) -> usize {
     n.start_position().row + 1
@@ -244,7 +274,6 @@ struct Decl<'t> {
     whole: Node<'t>,
     /// The scope that holds it.
     scope: Node<'t>,
-    ty: Option<Node<'t>>,
     reference: bool,
     /// How many `*` and `[]` it has.
     pointers: u8,
@@ -290,7 +319,6 @@ fn declaration<'t>(n: Node<'t>, scope: Node<'t>, src: &str, out: &mut Vec<Decl<'
         name: n,
         whole: n,
         scope,
-        ty: n.child_by_field_name("type"),
         reference: false,
         pointers: 0,
         arrays: 0,
@@ -372,19 +400,6 @@ fn capture(lambda: Node, name: &str, src: &str) -> Option<Capture> {
         }
     }
     all
-}
-
-/// A cell, and the type its declaration says it points to.
-#[derive(Clone, Copy)]
-struct Value<'a> {
-    cell: u32,
-    points_to: Option<&'a str>,
-}
-fn plain<'a>(cell: u32) -> Value<'a> {
-    Value {
-        cell,
-        points_to: None,
-    }
 }
 
 /// The source as one frame runs it.
@@ -495,6 +510,89 @@ impl<'t, 'a> Source<'t, 'a> {
                 .before
                 .is_some_and(|b| b >= first && b <= last_line(d.scope))
     }
+    /// The objects of the function may be destroyed: it is returning, or on
+    /// the line of its last brace.
+    fn leaving(&self) -> bool {
+        let line = self.src.split('\n').nth(self.run.line - 1);
+        self.run.returning
+            || last_line(self.function) == self.run.line
+                && line.is_some_and(|l| l.trim_start().starts_with('}'))
+    }
+    /// Whether `name`, which is no local, is the global of that name: no
+    /// member of this class or one it could come from, and no other variable
+    /// of a namespace, has it too.
+    fn is_global(&self, name: &str) -> bool {
+        let mut root = self.function;
+        let mut within = vec![];
+        while let Some(p) = root.parent() {
+            if let Some(n) = p.child_by_field_name("name").filter(|_| is_class(p)) {
+                within.push(self.text(n))
+            }
+            root = p
+        }
+        // `int Sol::run()` says its class itself.
+        let mut d = self.function.child_by_field_name("declarator");
+        while let Some(n) = d {
+            if let Some(scope) = n.child_by_field_name("scope") {
+                within.push(self.text(scope))
+            }
+            d = n
+                .child_by_field_name("declarator")
+                .or_else(|| {
+                    (0..n.named_child_count()).find_map(|i| {
+                        n.named_child(i)
+                            .filter(|c| c.kind().ends_with("declarator"))
+                    })
+                })
+                .or_else(|| {
+                    let name = n.child_by_field_name("name");
+                    name.filter(|c| c.kind() == "qualified_identifier")
+                });
+        }
+        let (mut classes, mut variables) = (vec![], 0);
+        let mut left = vec![root];
+        while let Some(n) = left.pop() {
+            if is_class(n) {
+                classes.push(n)
+            }
+            if n.kind() == "declaration" {
+                let mut out = vec![];
+                declaration(n, root, self.src, &mut out);
+                variables += out.iter().filter(|d| self.text(d.name) == name).count()
+            }
+            if n.kind() != "function_definition" {
+                each(n, &mut |c| left.push(c))
+            }
+        }
+        // The classes this one's members can come from.
+        let mut i = 0;
+        while i < within.len() {
+            let of = within[i];
+            for c in &classes {
+                let named = c.child_by_field_name("name").map(|n| self.text(n));
+                if named.is_none_or(|n| n != of) {
+                    continue;
+                }
+                each(*c, &mut |b| {
+                    if b.kind() == "base_class_clause" {
+                        for w in self
+                            .text(b)
+                            .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        {
+                            if !w.is_empty() && !within.contains(&w) {
+                                within.push(w)
+                            }
+                        }
+                    }
+                });
+                if has_member(*c, name, self.src) {
+                    return false;
+                }
+            }
+            i += 1
+        }
+        variables <= 1
+    }
     /// Whether the variable the model shows as `name` holds its value.
     fn trusted(&self, name: &str) -> bool {
         name == "this" || matches!(self.live(name), Ok(Some(d)) if self.has_run(&d))
@@ -511,7 +609,7 @@ impl<'t, 'a> Scope<'t, 'a> {
     fn text(&self, n: Node) -> &'a str {
         self.code.text(n)
     }
-    fn variable(&self, n: Node<'t>) -> Option<Value<'a>> {
+    fn variable(&self, n: Node<'t>) -> Option<u32> {
         let name = self.text(n);
         let Some((d, captured)) = self.code.declared_for(n, name) else {
             // Not a local: this object's, or a global. A cell of that name
@@ -522,26 +620,20 @@ impl<'t, 'a> Scope<'t, 'a> {
             if self.code.function.kind() == "function_definition" {
                 if let Some(this) = self.m.local("this") {
                     if let Some(c) = self.m.arrow(this, name) {
-                        return Some(plain(c));
+                        return Some(c);
                     }
                 }
             }
-            return self.m.global(name).map(plain);
-        };
-        let points_to = match d.pointers + d.arrays {
-            0 => None,
-            1 => d.ty.map(|t| self.text(t)),
-            _ => Some("pointer"),
+            return self.code.is_global(name).then(|| self.m.global(name))?;
         };
         if captured {
             let cell = self.m.local(name)?;
             // By reference, the closure holds where the variable is.
-            let cell = match capture(self.code.function, name, self.code.src)? {
-                Capture::Copy => cell,
-                Capture::Reference if d.pointers > 0 => self.m.pointer_at(cell)?,
-                Capture::Reference => self.referent(cell, &d)?,
+            return match capture(self.code.function, name, self.code.src)? {
+                Capture::Copy => Some(cell),
+                Capture::Reference if d.pointers > 0 => self.m.pointer_at(cell),
+                Capture::Reference => self.referent(cell, &d),
             };
-            return Some(Value { cell, points_to });
         }
         if self.code.live(name).ok()?.map(|l| l.name.id()) != Some(d.name.id())
             || !self.code.has_run(&d)
@@ -549,14 +641,14 @@ impl<'t, 'a> Scope<'t, 'a> {
             return None;
         }
         if d.fixed {
-            return self.m.global(name).map(|cell| Value { cell, points_to });
+            return self.m.static_local(name);
         }
         let cell = self.m.local(name)?;
         let object = |i| {
             let c = self.m.cell(i);
             c.container_kind.is_some() || !(c.kind == Kind::Scalar || self.m.is_pointer(c))
         };
-        if self.code.run.returning && !d.reference && object(cell) {
+        if self.code.leaving() && !d.reference && object(cell) {
             return None;
         }
         if d.binding {
@@ -568,54 +660,41 @@ impl<'t, 'a> Scope<'t, 'a> {
                 cell.is_some_and(|i| self.m.is_pointer(self.m.cell(i)))
             };
             return if all.iter().all(pointer) {
-                self.m.part_of_pair(cell).map(plain)
+                self.m.part_of_pair(cell)
             } else {
-                Some(plain(cell))
+                Some(cell)
             };
         }
-        if d.reference {
-            return self
-                .referent(cell, &d)
-                .map(|cell| Value { cell, points_to });
+        if d.reference || self.m.cell(cell).is_reference {
+            return self.referent(cell, &d);
         }
-        let auto =
-            d.ty.is_some_and(|t| t.kind() == "placeholder_type_specifier");
-        // Something with a name of its own that turns out to be a pointer
-        // may as well be a reference.
-        if self.m.is_plain_pointer(cell) && points_to.is_none() && !auto {
-            return None;
-        }
-        Some(Value { cell, points_to })
+        Some(cell)
     }
     /// What a reference declared as `d` refers to.
     fn referent(&self, cell: u32, d: &Decl<'t>) -> Option<u32> {
         if d.pointers > 0 {
             return self.m.pointer_at(cell);
         }
+        if let Some(one) = self.m.typed(cell) {
+            return Some(one);
+        }
         let at = self.m.at_target(cell)?;
-        let auto =
-            d.ty.is_none_or(|t| t.kind() == "placeholder_type_specifier");
         if d.arrays > 0 {
             return only(
                 at.into_iter()
                     .filter(|&i| self.m.cell(i).kind == Kind::Array),
             );
         }
-        if auto {
-            if let [one] = at[..] {
-                return Some(one);
-            }
-            // A part of what it was bound to.
-            let (of, element) = origin(d)?;
-            let of = self.eval(of).map(|v| v.cell);
-            let part = |i: &u32| of.is_some() && self.m.holder(*i) == of;
-            let part = only(at.iter().copied().filter(part));
-            let named = |i: &u32| element && self.m.name(*i).starts_with('[');
-            return part.or_else(|| only(at.into_iter().filter(named)));
-        }
-        self.m.of_type(at, self.text(d.ty?))
+        // A row of a table, whose type is not known: a part of what it was
+        // bound to.
+        let (of, element) = origin(d)?;
+        let of = self.eval(of);
+        let row = |i: &u32| self.m.cell(*i).type_id == 0;
+        let part = |i: &u32| row(i) && of.is_some() && self.m.holder(*i) == of;
+        let named = |i: &u32| row(i) && element && self.m.name(*i).starts_with('[');
+        only(at.iter().copied().filter(part)).or_else(|| only(at.into_iter().filter(named)))
     }
-    fn eval(&self, n: Node<'t>) -> Option<Value<'a>> {
+    fn eval(&self, n: Node<'t>) -> Option<u32> {
         match n.kind() {
             "identifier" => {
                 let depth = self.depth.get();
@@ -627,9 +706,7 @@ impl<'t, 'a> Scope<'t, 'a> {
                 self.depth.set(depth);
                 found
             }
-            "this" if self.code.function.kind() == "function_definition" => {
-                self.m.local("this").map(plain)
-            }
+            "this" if self.code.function.kind() == "function_definition" => self.m.local("this"),
             "parenthesized_expression" => self.eval(n.named_child(0)?),
             "field_expression" => {
                 let of = self.eval(n.child_by_field_name("argument")?)?;
@@ -640,9 +717,9 @@ impl<'t, 'a> Scope<'t, 'a> {
                 let field = self.text(field);
                 let arrow = self.text(n.child_by_field_name("operator")?) == "->";
                 if arrow {
-                    self.m.arrow(of.cell, field).map(plain)
+                    self.m.arrow(of, field)
                 } else {
-                    self.m.member(of.cell, field).map(plain)
+                    self.m.member(of, field)
                 }
             }
             "subscript_expression" => {
@@ -653,7 +730,7 @@ impl<'t, 'a> Scope<'t, 'a> {
                     None => n.child_by_field_name("index")?,
                 };
                 let i = self.integer(index)?;
-                self.m.element(of.cell, i, of.points_to).map(plain)
+                self.m.element(of, i)
             }
             _ => None,
         }
@@ -665,6 +742,7 @@ impl<'t, 'a> Scope<'t, 'a> {
                 // `010` is eight.
                 (text == "0" || !text.starts_with('0')).then(|| text.parse().ok())?
             }
+            "char_literal" => code_of(self.text(n)),
             "parenthesized_expression" => self.integer(n.named_child(0)?),
             "binary_expression" => {
                 let a = self.integer(n.child_by_field_name("left")?)?;
@@ -676,11 +754,33 @@ impl<'t, 'a> Scope<'t, 'a> {
                 }
             }
             _ => {
-                let c = self.m.cell(self.eval(n)?.cell);
+                let c = self.m.cell(self.eval(n)?);
                 let whole = c.kind == Kind::Scalar && !self.m.is_pointer(c);
-                whole.then(|| self.m.get(c.display_value).parse().ok())?
+                let value = self.m.get(c.display_value);
+                match c.ty.filter(|_| whole).map(|t| self.m.get(t))? {
+                    // Shown as what it looks like, not as its number.
+                    ty if ty.contains("char") || ty.contains("int8_t") => code_of(value),
+                    _ => value.parse().ok(),
+                }
             }
         }
+    }
+}
+
+/// The number of a character shown as `x`, `'x'` or `120`.
+fn code_of(shown: &str) -> Option<i64> {
+    let mut chars = shown.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        // An unsigned byte shows as its number, whatever it looks like.
+        return c.is_ascii().then_some(c as i64);
+    }
+    match shown.trim_matches('\'') {
+        "\\0" => Some(0),
+        "\\t" => Some(9),
+        "\\n" => Some(10),
+        "\\r" => Some(13),
+        one if one.len() == 1 => Some(one.as_bytes()[0] as i64),
+        number => number.parse().ok(),
     }
 }
 
@@ -702,28 +802,21 @@ fn only<T>(mut i: impl Iterator<Item = T>) -> Option<T> {
     let one = i.next()?;
     i.next().is_none().then_some(one)
 }
-/// `std::vector<int>` as `vector`.
-fn short_type(ty: &str) -> &str {
-    let ty = ty
-        .trim_start_matches("const ")
-        .trim_start_matches("struct ");
-    let ty = ty.split('<').next().unwrap_or(ty);
-    ty.rsplit("::").next().unwrap_or(ty).trim()
-}
-const NUMBERS: &[&str] = &[
-    "int", "char", "bool", "float", "double", "long", "short", "unsigned", "signed", "size_t",
-];
-
 /// A step's memory, with what its cells do not say: who holds whom.
 struct Memory<'a> {
     vm: &'a VisualMemory,
+    session: &'a Session,
     /// The source as the frame at a depth runs it.
     source: Box<dyn Fn(usize) -> Option<Source<'a, 'a>> + 'a>,
     /// Every cell shown, holders first, and who holds it.
     cells: Vec<(u32, Option<u32>)>,
 }
 impl<'a> Memory<'a> {
-    fn new(vm: &'a VisualMemory, source: impl Fn(usize) -> Option<Source<'a, 'a>> + 'a) -> Self {
+    fn new(
+        session: &'a Session,
+        vm: &'a VisualMemory,
+        source: impl Fn(usize) -> Option<Source<'a, 'a>> + 'a,
+    ) -> Self {
         let mut left: Vec<(u32, Option<u32>)> = vec![];
         let roots = |r: engine::model::CellRange| {
             r.indices()
@@ -745,6 +838,7 @@ impl<'a> Memory<'a> {
         }
         Self {
             vm,
+            session,
             source: Box::new(source),
             cells,
         }
@@ -770,6 +864,17 @@ impl<'a> Memory<'a> {
     }
     fn global(&self, name: &str) -> Option<u32> {
         self.named(self.vm.globals, name)
+    }
+    /// A `static` of a function. The model names it with its address.
+    fn static_local(&self, name: &str) -> Option<u32> {
+        let own = |i: &u32| {
+            let rest = self.name(*i).strip_prefix(name);
+            rest.is_some_and(|r| r.starts_with(" (static"))
+        };
+        let frame = self.vm.frames.last()?.cells;
+        let mut all = frame.indices().chain(self.vm.globals.indices());
+        only(all.by_ref().map(|i| i as u32).filter(own))
+            .or_else(|| self.global(name).filter(|_| all.next().is_none()))
     }
     fn is_pointer(&self, c: &Shown) -> bool {
         c.kind == Kind::Reference || c.ty.is_some_and(|t| self.get(t) == "pointer")
@@ -844,32 +949,15 @@ impl<'a> Memory<'a> {
             .unwrap_or(name);
         name.starts_with('<') || (self.source)(depth).is_some_and(|s| s.trusted(name))
     }
-    fn of_type(&self, at: Vec<u32>, ty: &str) -> Option<u32> {
-        let ty = short_type(ty);
-        let number = NUMBERS.contains(&ty.split(' ').next().unwrap_or(ty));
-        if let [one] = at[..] {
-            return Some(one);
-        }
-        only(at.into_iter().filter(|&i| {
-            let c = self.cell(i);
-            if number {
-                c.kind == Kind::Scalar && !self.is_pointer(c)
-            } else {
-                c.ty.is_some_and(|t| short_type(self.get(t)) == ty)
-            }
-        }))
-    }
-    /// The one thing a pointer leads to: a pointer goes to an element, not
-    /// to the array, and its declared type picks among what starts there.
-    fn pointee(&self, pointer: u32, ty: Option<&str>) -> Option<u32> {
-        let mut at = self.at_target(pointer)?;
-        at.retain(|&i| self.cell(i).kind != Kind::Array);
-        match (ty.filter(|t| *t != "auto"), &at[..]) {
-            (_, []) => None,
-            (_, [one]) => Some(*one),
-            (Some(ty), _) => self.of_type(at, ty),
-            (None, _) => None,
-        }
+    /// What a pointer or a reference leads to, by its own type: what is there
+    /// can start with other things, or be read as something it is not.
+    fn typed(&self, pointer: u32) -> Option<u32> {
+        let at = self.at_target(pointer)?;
+        let is = |i: &u32| {
+            self.session
+                .points_to(self.cell(pointer), self.vm.cells.cell(*i))
+        };
+        only(at.into_iter().filter(is))
     }
     fn pointer_at(&self, reference: u32) -> Option<u32> {
         let at = self.at_target(reference)?;
@@ -902,9 +990,12 @@ impl<'a> Memory<'a> {
     }
     fn arrow(&self, pointer: u32, name: &str) -> Option<u32> {
         let at = self.at_target(pointer)?;
-        only(at.into_iter().filter_map(|i| self.member(i, name)))
+        // An object and the base it starts with have the same member.
+        let mut found: Vec<_> = at.iter().filter_map(|&i| self.member(i, name)).collect();
+        found.dedup();
+        only(found.into_iter())
     }
-    fn element(&self, of: u32, i: i64, ty: Option<&str>) -> Option<u32> {
+    fn element(&self, of: u32, i: i64) -> Option<u32> {
         let c = self.cell(of);
         let inside = |of: u32, i: i64| {
             let children = self.cell(of).children?;
@@ -916,7 +1007,7 @@ impl<'a> Memory<'a> {
         if !self.is_plain_pointer(of) {
             return None;
         }
-        let one = self.pointee(of, ty)?;
+        let one = self.typed(of)?;
         let by = self.holder(one);
         let row = by.filter(|&by| {
             self.cell(by).kind == Kind::Array || self.kind_is(by, &["vector", "array", "string"])
@@ -935,8 +1026,8 @@ impl<'a> Memory<'a> {
         }
     }
 
-    fn text(&self, v: &Value) -> String {
-        cut(&self.show(v.cell, v.points_to, 0), 120)
+    fn text(&self, i: u32) -> String {
+        cut(&self.show(i, 0), 120)
     }
     /// `name: value` for each member, a base class's among them.
     fn members(&self, of: u32, depth: u32, out: &mut Vec<String>) {
@@ -951,24 +1042,28 @@ impl<'a> Memory<'a> {
             // What a lambda captured, under its own name.
             let lambda = c.ty.is_some_and(|t| self.get(t) == "<anonymous>");
             let own = name.strip_prefix("__").filter(|_| lambda);
-            let value = self.show(i, None, depth + 1);
+            let value = self.show(i, depth + 1);
             out.push(format!("{}: {value}", own.unwrap_or(name)))
         }
     }
     /// A cell in a few words, what it holds down to `depth` 2.
-    fn show(&self, i: u32, ty: Option<&str>, depth: u32) -> String {
+    fn show(&self, i: u32, depth: u32) -> String {
         let c = self.cell(i);
         let value = self.get(c.display_value);
         if value.starts_with("<UN") {
             return "not set yet".into();
+        }
+        // Its length is not known.
+        if c.kind == Kind::Array && c.children.is_none_or(|r| r.len == 0) {
+            return UNKNOWN.into();
         }
         if self.is_pointer(c) {
             let address = value.rsplit("-> ").next().unwrap_or(value);
             if address == "0x0" {
                 return "null".into();
             }
-            return match self.pointee(i, ty) {
-                Some(to) if depth == 0 => format!("{address} \u{2192} {}", self.show(to, None, 1)),
+            return match self.typed(i) {
+                Some(to) if depth == 0 => format!("{address} \u{2192} {}", self.show(to, 1)),
                 _ => address.into(),
             };
         }
@@ -1004,7 +1099,7 @@ impl<'a> Memory<'a> {
         if list {
             let shown: Vec<_> = children()
                 .take(12)
-                .map(|k| self.show(k, None, depth + 1))
+                .map(|k| self.show(k, depth + 1))
                 .collect();
             let all = c.length.map_or(children().count(), |n| n as usize);
             let more = if all > shown.len() {
@@ -1016,9 +1111,9 @@ impl<'a> Memory<'a> {
         }
         if c.kind == Kind::Struct {
             if let Some(at) = only(children()).filter(|&k| self.name(k).starts_with("_M_")) {
-                return match self.pointee(at, None) {
+                return match self.typed(at) {
                     Some(to) if self.name(at) == "_M_current" && depth == 0 => {
-                        format!("iterator \u{2192} {}", self.show(to, None, 1))
+                        format!("iterator \u{2192} {}", self.show(to, 1))
                     }
                     _ => "iterator".into(),
                 };
