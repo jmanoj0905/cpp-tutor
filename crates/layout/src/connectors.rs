@@ -144,78 +144,114 @@ impl Edge {
         self.ctrl[2].x -= dx;
     }
 }
-pub fn edges(l: &MemoryLayout, links: &[Link], scroll: Point) -> Vec<Edge> {
+/// Reserve a track per arrow until eight fit. Denser rows subdivide the
+/// same band instead of reusing a track or displacing the values.
+pub(crate) fn band(n: usize, k: f32) -> f32 {
+    (12. + 6. * n.saturating_sub(1).min(7) as f32) * k
+}
+fn spread(index: usize, count: usize, available: f32, spacing: f32) -> f32 {
+    let last = count.saturating_sub(1) as f32;
+    (index as f32 - last / 2.) * spacing.min(available / last.max(1.))
+}
+
+fn route(l: &MemoryLayout, edges: &mut [Edge]) {
     let k = l.k;
+    let mut order: Vec<_> = (0..edges.len()).collect();
+    // A channel is shared in space only by routes on opposite sides
+    // of the divider. Within a side each vertical segment owns its x.
+    order.sort_unstable_by(|&a, &b| edges[a].from.y.total_cmp(&edges[b].from.y).then(a.cmp(&b)));
+    let mut occupied = engine::fxhash::FxHashSet::default();
+    let n = edges.len();
+    for (rank, &i) in order.iter().enumerate() {
+        let e = &mut edges[i];
+        let side = if e.from.x >= l.heap.rect.left {
+            1.
+        } else {
+            -1.
+        };
+        let x = l.stack.rect.right
+            + side
+                * (5. * k
+                    + rank as f32 * (6. * k).min(28. * k / n.saturating_sub(1).max(1) as f32));
+        e.ctrl[0] = Point { x, y: e.from.y };
+        occupied.insert(e.from.y.to_bits());
+    }
+    // Approach the nearest tile first, then pass below its tip to
+    // reach the next tile. Group by geometry, since several logical
+    // targets may have the same folded disclosure or shape node.
+    let vertical = |e: &Edge| l.vertical.contains(&e.to_cell.unwrap());
+    let distance = |e: &Edge| (e.to.x - l.stack.rect.right).abs();
+    order.sort_unstable_by(|&i, &j| {
+        let (a, b) = (&edges[i], &edges[j]);
+        vertical(a)
+            .cmp(&vertical(b))
+            .then(a.to.y.total_cmp(&b.to.y))
+            .then(distance(a).total_cmp(&distance(b)))
+            .then(a.to.x.total_cmp(&b.to.x))
+            .then(i.cmp(&j))
+    });
+    let mut row_start = 0;
+    while row_start < order.len() {
+        let first = &edges[order[row_start]];
+        let mut next = row_start + 1;
+        while next < order.len() {
+            let e = &edges[order[next]];
+            if vertical(first) != vertical(e) || first.to.y != e.to.y {
+                break;
+            }
+            next += 1;
+        }
+        let row = &order[row_start..next];
+        row_start = next;
+        let mut start = 0;
+        while start < row.len() {
+            let tip = edges[row[start]].to;
+            let mut end = start + 1;
+            while end < row.len() && edges[row[end]].to == tip {
+                end += 1;
+            }
+            for rank in start..end {
+                let e = &mut edges[row[rank]];
+                let r = l.targets[&e.to_cell.unwrap()];
+                let lane = e.ctrl[0].x;
+                let tile = vertical(e);
+                let mut y = if tile {
+                    e.to.x += spread(rank - start, end - start, r.width() * 0.78, 9. * k);
+                    tip.y
+                        + 9. * k
+                        + rank as f32
+                            * (6. * k).min(42. * k / row.len().saturating_sub(1).max(1) as f32)
+                } else {
+                    tip.y + spread(rank, row.len(), r.height() * 0.75, 8. * k)
+                };
+                // A source port on the opposite pane can have this exact
+                // ordinate. Keep both horizontal segments distinct.
+                while !occupied.insert(y.to_bits()) {
+                    y = (y + 2. * k).max(y.next_up());
+                }
+                e.ctrl[1] = Point { x: lane, y };
+                if tile {
+                    e.ctrl[2] = Point { x: e.to.x, y };
+                } else {
+                    e.to.y = y;
+                    e.ctrl[2] = Point {
+                        x: e.to.x + (lane - e.to.x).clamp(-7. * k, 7. * k),
+                        y,
+                    };
+                }
+            }
+            start = end;
+        }
+    }
+}
+pub fn edges(l: &MemoryLayout, links: &[Link], scroll: Point) -> Vec<Edge> {
     let mut out = Vec::with_capacity(l.ports.len());
-    let back = Point {
-        x: -scroll.x,
-        y: -scroll.y,
-    };
-    let mut add = |i: u32, r: Rect, target: Option<u32>| {
-        let heap = r.left >= l.heap.rect.left;
-        let from = if heap {
+    let source = |r: Rect| {
+        if r.left >= l.heap.rect.left {
             target_point(r)
         } else {
             source_point(r)
-        };
-        let sign = if heap { -1. } else { 1. };
-        let lane = l.stack.rect.right - sign * (6. + (i % 5) as f32 * 3.) * k;
-        let mut to = Point {
-            x: from.x + sign * UNRESOLVED_STUB * k,
-            y: from.y,
-        };
-        let mut via = to;
-        if let Some(j) = target {
-            let Some(&r) = l.targets.get(&j) else { return };
-            if l.vertical.contains(&j) {
-                to = Point {
-                    x: (r.left + r.right) * 0.5,
-                    y: r.bottom,
-                };
-                via = Point {
-                    x: to.x,
-                    y: to.y + 9. * k,
-                };
-            } else {
-                to = if r.left >= l.heap.rect.left {
-                    target_point(r)
-                } else {
-                    source_point(r)
-                };
-                via = Point {
-                    x: to.x
-                        + if r.left >= l.heap.rect.left {
-                            -7. * k
-                        } else {
-                            7. * k
-                        },
-                    y: to.y,
-                };
-            }
         }
-        let shift = |p: Point| Point {
-            x: p.x + back.x,
-            y: p.y + back.y,
-        };
-        let ctrl = if target.is_none() {
-            [from, from, from]
-        } else {
-            [
-                Point { x: lane, y: from.y },
-                Point { x: lane, y: via.y },
-                via,
-            ]
-        };
-        out.push(Edge {
-            from: shift(from),
-            to: shift(to),
-            ctrl: ctrl.map(shift),
-            resolved: target.is_some(),
-            from_cell: i,
-            to_cell: target,
-            inactive: l.dimmed(i),
-            changed: l.changed.contains(&i),
-        });
     };
     for link in links {
         let Some(&i) = l.id_to_cell.get(&link.from_id) else {
@@ -224,12 +260,58 @@ pub fn edges(l: &MemoryLayout, links: &[Link], scroll: Point) -> Vec<Edge> {
         let (Some(&r), Some(&j)) = (l.ports.get(&i), l.destinations.get(&i)) else {
             continue;
         };
-        if l.id_to_cell.get(&link.to_id).is_some() {
-            add(i, r, Some(j));
+        if !l.id_to_cell.contains_key(&link.to_id) {
+            continue;
         }
+        let Some(&dest) = l.targets.get(&j) else {
+            continue;
+        };
+        let to = if l.vertical.contains(&j) {
+            Point {
+                x: (dest.left + dest.right) * 0.5,
+                y: dest.bottom,
+            }
+        } else {
+            source(dest)
+        };
+        out.push(Edge {
+            from: source(r),
+            to,
+            ctrl: [Point::default(); 3],
+            resolved: true,
+            from_cell: i,
+            to_cell: Some(j),
+            inactive: l.dimmed(i),
+            changed: l.changed.contains(&i),
+        });
     }
+    route(l, &mut out);
     for &(i, r) in &l.unresolved {
-        add(i, r, None);
+        let from = source(r);
+        let sign = if r.left >= l.heap.rect.left { -1. } else { 1. };
+        let to = Point {
+            x: from.x + sign * UNRESOLVED_STUB * l.k,
+            y: from.y,
+        };
+        out.push(Edge {
+            from,
+            to,
+            ctrl: [from; 3],
+            resolved: false,
+            from_cell: i,
+            to_cell: None,
+            inactive: l.dimmed(i),
+            changed: l.changed.contains(&i),
+        });
+    }
+    for e in &mut out {
+        for p in [&mut e.from, &mut e.to]
+            .into_iter()
+            .chain(e.ctrl.iter_mut())
+        {
+            p.x -= scroll.x;
+            p.y -= scroll.y;
+        }
     }
     out
 }

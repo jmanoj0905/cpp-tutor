@@ -96,23 +96,19 @@ fn every_visible_link_has_a_port_and_target() {
                 assert_eq!(source.target_address, model.cells.cell(j).address);
                 assert_eq!(edge.to_cell, Some(j));
                 let r = geometry.targets[&j];
+                // Several references can meet the same border. Each has
+                // its own point on the edge of the exact addressed cell.
                 if geometry.vertical.contains(&j) {
-                    assert_eq!(
-                        edge.to,
-                        Point {
-                            x: (r.left + r.right) * 0.5,
-                            y: r.bottom
-                        }
-                    );
+                    assert_eq!(edge.to.y, r.bottom);
+                    assert!(r.left < edge.to.x && edge.to.x < r.right);
                 } else {
-                    assert_eq!(
-                        edge.to,
-                        if r.left >= geometry.heap.rect.left {
-                            layout::target_point(r)
-                        } else {
-                            layout::source_point(r)
-                        }
-                    );
+                    let side = if r.left >= geometry.heap.rect.left {
+                        r.left
+                    } else {
+                        r.right
+                    };
+                    assert_eq!(edge.to.x, side);
+                    assert!(r.top < edge.to.y && edge.to.y < r.bottom);
                 }
                 for p in edge.points() {
                     assert!(

@@ -75,3 +75,127 @@ fn ten_thousand_values() {
     times.sort();
     eprintln!("10k layout median {:?}", times[7]);
 }
+
+fn assert_distinct_lanes(arrows: &[layout::Edge]) {
+    for (n, a) in arrows.iter().enumerate() {
+        for b in &arrows[..n] {
+            for pair in a.points().windows(2) {
+                for other in b.points().windows(2) {
+                    let (p, q, r, s) = (pair[0], pair[1], other[0], other[1]);
+                    let overlap = |a: f32, b: f32, c: f32, d: f32| {
+                        a.min(b).max(c.min(d)) < a.max(b).min(c.max(d))
+                    };
+                    assert!(
+                        !(p.x == q.x && r.x == s.x && p.x == r.x && overlap(p.y, q.y, r.y, s.y)
+                            || p.y == q.y
+                                && r.y == s.y
+                                && p.y == r.y
+                                && overlap(p.x, q.x, r.x, s.x)),
+                        "shared segment from {} and {}: {pair:?} and {other:?}",
+                        a.from_cell,
+                        b.from_cell
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn independent_channels_for_stack_heap_tiles_and_diagrams() {
+    use engine::model::PointerState;
+    use layout::{Rect, ShapeSpec};
+    for kind in ["heap", "stack", "tiles", "shape"] {
+        for count in [8, 13] {
+            let mut m = VisualMemory::default();
+            let stack = m.cells.alloc(
+                count
+                    + if kind == "stack" {
+                        count
+                    } else {
+                        u32::from(kind == "tiles")
+                    },
+            );
+            m.globals = stack;
+            let start = if kind == "stack" {
+                count
+            } else {
+                m.cells.alloc(count).start
+            };
+            let targets = CellRange { start, len: count };
+            if kind == "tiles" {
+                let id = m.cells.str("a");
+                let c = m.cells.cell_mut(count);
+                c.id = id;
+                c.kind = Kind::Array;
+                c.children = Some(targets);
+            } else if kind != "stack" {
+                m.heap = targets;
+            }
+            let mut nodes = Vec::new();
+            for i in 0..count {
+                let id = m.cells.fmt(format_args!("item{i}"));
+                m.cells.cell_mut(start + i).id = id;
+                let x = i as f32 * 48.;
+                nodes.push((
+                    start + i,
+                    Rect {
+                        left: x,
+                        top: 0.,
+                        right: x + 40.,
+                        bottom: 42.,
+                    },
+                ));
+            }
+            for i in 0..count {
+                let j = start + if i < 3 { 0 } else { count - i };
+                let from = m.cells.fmt(format_args!("p{i}"));
+                let c = m.cells.cell_mut(i);
+                c.id = from;
+                c.kind = Kind::Reference;
+                c.pointer = PointerState::Target(j);
+                m.links.push(Link {
+                    from_id: from,
+                    from_name: from,
+                    to_id: m.cells.cell(j).id,
+                    target_address: Addr::Num(j as u64),
+                });
+            }
+            let shapes = [ShapeSpec {
+                title: "List",
+                canvas: (48. * count as f32, 42.),
+                nodes: &nodes,
+                detail: None,
+            }];
+            let l = layout_memory(
+                &m,
+                12.,
+                1536.,
+                &MemoryOptions {
+                    shapes: if kind == "shape" { &shapes } else { &[] },
+                    consumed: &|_| kind == "shape",
+                    expanded: &|_| true,
+                    ..Default::default()
+                },
+            );
+            let arrows = edges(&l, &m.links, Point::default());
+            assert_eq!(arrows.len(), count as usize, "{kind}");
+            assert_distinct_lanes(&arrows);
+            for a in arrows {
+                let target = l.targets[&a.to_cell.unwrap()];
+                assert!(
+                    a.to.x >= target.left
+                        && a.to.x <= target.right
+                        && a.to.y >= target.top
+                        && a.to.y <= target.bottom
+                );
+                if kind == "shape" {
+                    assert!(a.ctrl[2].y < l.shapes[0].scroll.bottom);
+                }
+                if kind == "tiles" {
+                    assert!(a.ctrl[2].y < l.boxes.last().unwrap().rect.bottom);
+                }
+            }
+        }
+    }
+}

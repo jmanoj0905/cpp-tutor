@@ -1037,7 +1037,13 @@ impl Engine<'_, '_> {
                     self.out.vertical.insert(cell);
                 }
             }
-            top += head + h + if addressed { 12. * k } else { 0. };
+            top += head
+                + h
+                + if addressed {
+                    crate::connectors::band(self.out.destinations.len(), k)
+                } else {
+                    0.
+                };
         }
         if shown < n {
             top += self.more_line(i, x, top + 4. * k, n - shown, false, ctx.opacity) + 4. * k;
@@ -1378,7 +1384,12 @@ impl Engine<'_, '_> {
         );
         let raw_w = adv("raw", 11.) + 14.;
         let raw = r(head.right - 6. - raw_w, head.top + 2., raw_w, 17.4);
-        let scroll_h = (spec.canvas.1 + 24.).min(SHAPE_SCROLL_MAX);
+        let band = crate::connectors::band(self.out.destinations.len(), self.k);
+        let extra = (band - crate::shape::S_V_GAP).max(0.);
+        let level = crate::shape::SNODE_H + crate::shape::S_V_GAP;
+        let bottom_pad = band.max(12.);
+        let height = spec.canvas.1 + 12. + bottom_pad + (spec.canvas.1 / level).floor() * extra;
+        let scroll_h = height.min(SHAPE_SCROLL_MAX);
         let scroll = r(head.left, head.bottom, w - 2., scroll_h);
         let origin = Point {
             x: scroll.left + 12.,
@@ -1416,7 +1427,10 @@ impl Engine<'_, '_> {
             .nodes
             .iter()
             .map(|&(cell, n)| {
-                let a = n.translated(origin);
+                let a = n.translated(Point {
+                    x: origin.x,
+                    y: origin.y + (n.top / level).floor() * extra,
+                });
                 self.out.targets.insert(cell, a);
                 self.out.vertical.insert(cell);
                 let c = self.m.cells.cell(cell);
@@ -1442,7 +1456,7 @@ impl Engine<'_, '_> {
             title,
             raw,
             scroll,
-            content: (spec.canvas.0 + 24., spec.canvas.1 + 24.),
+            content: (spec.canvas.0 + 24., height),
             origin,
             nodes,
             detail,
@@ -1725,7 +1739,7 @@ pub fn layout_memory(
     {
         0.
     } else {
-        px(22.)
+        px(36.)
     };
     let fw = stack_w - px(20.) - gutter;
     let header_h = px(4. + TITLE_PX * 1.5 + 4. + 1.);
