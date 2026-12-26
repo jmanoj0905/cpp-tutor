@@ -743,3 +743,35 @@ int main() { fill(); return use(); }"#,
     let kinds: Vec<_> = after.cells.cells(bag).iter().map(|c| c.kind).collect();
     assert_eq!(kinds[0], engine::model::Kind::Container);
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn numbers_are_exact_whatever_their_width() {
+    let s = record(
+        r#"#include <climits>
+enum class Small : unsigned char { A = 1, B = 200 };
+struct Flags { unsigned lo : 3; int neg : 5; unsigned hi : 20; };
+int main() {
+    unsigned long long big = ULLONG_MAX;
+    long long low = LLONG_MIN;
+    long long odd = 9007199254740993LL;
+    Small e = Small::B;
+    Flags f{5, -7, 70000};
+    return f.lo == 5 && e == Small::B && big && low && odd ? 0 : 1; // CHECK
+}"#,
+    );
+    let m = at(&s, "// CHECK");
+    check_texts(
+        &m,
+        &[
+            ("big", "18446744073709551615"),
+            ("low", "-9223372036854775808"),
+            ("odd", "9007199254740993"),
+        ],
+    );
+    check_texts(&m, &[("e", "200")]);
+    let bits = m.cells.cell(local(&m, "f")).children.unwrap();
+    let bits = m.cells.cells(bits).iter();
+    let bits: Vec<_> = bits.map(|c| m.cells.get(c.display_value)).collect();
+    assert_eq!(bits, ["5", "-7", "70000"]);
+}

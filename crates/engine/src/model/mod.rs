@@ -211,7 +211,8 @@ pub struct Cell {
     pub internal: Option<bool>,
     pub is_param: bool,
     pub is_reference: bool,
-    /// Interned spelling including *, & or &&.
+    /// Interned spelling including *, & or &&. Also a container's that was
+    /// not constructed yet.
     pub pointer_type: Str,
     pub pointer: PointerState,
     /// Decoder-only type identity and the exact logical end of a sequence.

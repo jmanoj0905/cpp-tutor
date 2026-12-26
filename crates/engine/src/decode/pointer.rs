@@ -82,6 +82,14 @@ fn spelling(model: &DwarfModel, ty: TypeId, depth: u8) -> String {
     }
 }
 
+/// `ty` as the memory view spells it, interned once per type.
+pub(crate) fn shown_type(cx: &mut DecodeCx, ty: TypeId) -> crate::model::Str {
+    *cx.st
+        .pointer_names
+        .entry(ty)
+        .or_insert_with(|| cx.arena.intern(&spelling(cx.model, ty, 0)))
+}
+
 impl Decoder for PointerDecoder {
     fn matches(&self, m: &DwarfModel, ty: TypeId) -> bool {
         target_of(m, ty).is_some()
@@ -91,11 +99,7 @@ impl Decoder for PointerDecoder {
         let target = target_of(cx.model, ty).unwrap_or(TypeId::VOID);
         cx.begin(at, name);
         let (ty_s, ty_q) = cx.type_strs(ty, "pointer");
-        let shown = *cx
-            .st
-            .pointer_names
-            .entry(ty)
-            .or_insert_with(|| cx.arena.intern(&spelling(cx.model, ty, 0)));
+        let shown = shown_type(cx, ty);
         let is_reference = matches!(
             cx.model.ty(cx.model.strip_typedefs(ty)),
             Type::Reference { .. }

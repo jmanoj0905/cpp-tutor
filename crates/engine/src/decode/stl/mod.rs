@@ -448,9 +448,11 @@ impl Decoder for StlDecoder {
             cx.mem.note(|l| l.opaque(addr, size));
             cx.begin(at, name);
             let (ty_s, ty_q) = cx.type_strs(ty, cx.model.type_name(ty));
+            let short = super::pointer::shown_type(cx, ty);
             let c = cx.arena.cell_mut(at);
             c.address = Some(crate::model::Addr::Num(addr));
             c.ty = Some(ty_s);
+            c.pointer_type = short;
             return super::scalar::text_value(cx, at, addr, ty_q, "<UNINITIALIZED>");
         }
         decode_struct(cx, at, addr, ty, name);
