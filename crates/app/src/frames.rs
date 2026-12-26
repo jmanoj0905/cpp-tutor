@@ -4,7 +4,7 @@ use crate::{charview, player::StepScheduler};
 use engine::analysis::shapes::{shapes_in, ShapeKind, ShapeModel};
 use engine::{
     diff::{changed, ChangedSet},
-    model::{CellArena, VisualMemory},
+    model::{CellArena, CellRange, Kind, PointerState, VisualMemory},
     Session,
 };
 use layout::{
@@ -59,7 +59,7 @@ struct Key {
 pub struct Frame {
     key: Key,
     pub model: VisualMemory,
-    pub toggles: HashMap<u32, Vec<String>>,
+    pub toggles: HashMap<u32, CellRange>,
     pub geometry: MemoryLayout,
     pub changes: ChangedSet,
     /// The confirmed shapes drawn at the top of the heap pane, in the order
@@ -115,17 +115,18 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     if let Some(m) = prev {
         spare = m.into_arena()
     }
-    let toggles: HashMap<u32, Vec<String>> = (0..model.cells.len() as u32)
-        .filter_map(|i| {
-            let ids = charview::toggle_ids(&model, i);
-            (!ids.is_empty()).then_some((i, ids))
-        })
+    let toggles: HashMap<u32, CellRange> = (0..model.cells.len() as u32)
+        .filter_map(|i| Some((i, charview::toggle_range(&model, i)?)))
         .collect();
     charview::apply(&mut model, on);
     let char_view = |i: u32| {
-        toggles
-            .get(&i)
-            .map(|ids: &Vec<String>| ids.iter().all(|id| on.contains(id)))
+        toggles.get(&i).map(|r| {
+            model
+                .cells
+                .cells(*r)
+                .iter()
+                .all(|c| on.contains(model.cells.get(c.id)))
+        })
     };
     let id = |i: u32| model.cells.get(model.cells.cell(i).id);
     let dp = |i: u32| view.dp.get(id(i)).copied();
@@ -137,7 +138,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             .is_some_and(|f| view.internals.contains(model.cells.get(f.id)))
     };
     let changed_leaf = |i: u32| changes.cells.contains(&i) || changes.headers.contains(&i);
-    let shapes: Vec<ShapeModel> = if view.shapes {
+    let mut shapes: Vec<ShapeModel> = if view.shapes {
         shapes_in(&model, session.shape_info())
             .into_iter()
             .filter(|s| !view.shapes_off.contains(&s.type_name))
@@ -150,6 +151,39 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     } else {
         (0..model.cells.len() as u32).map(|i| (id(i), i)).collect()
     };
+    // A diagram represents the whole object. Keep raw cells available
+    // when the exact target is a field or an element inside that object.
+    fn targeted(m: &VisualMemory, targets: &HashSet<u32>, i: u32) -> bool {
+        targets.contains(&i)
+            || m.cells
+                .cell(i)
+                .children
+                .is_some_and(|r| r.indices().any(|j| targeted(m, targets, j as u32)))
+    }
+    let targets: HashSet<u32> = model
+        .cells
+        .all_cells()
+        .iter()
+        .filter_map(|c| match c.pointer {
+            PointerState::Target(j) => Some(j),
+            _ => None,
+        })
+        .collect();
+    if !targets.is_empty() {
+        shapes.retain(|s| {
+            !s.nodes.iter().any(|n| {
+                let Some(&i) = index.get(n.id.as_str()) else {
+                    return false;
+                };
+                let mut c = model.cells.cell(i);
+                if let Some(r) = c.children.filter(|r| c.kind == Kind::Array && r.len == 1) {
+                    c = model.cells.cell(r.start)
+                }
+                c.children
+                    .is_some_and(|r| r.indices().any(|j| targeted(&model, &targets, j as u32)))
+            })
+        });
+    }
     let placed: Vec<Placed> = shapes
         .iter()
         .map(|shape| {
@@ -238,6 +272,9 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             else {
                 continue;
             };
+            if !targets.is_empty() && targeted(&model, &targets, cell) {
+                continue;
+            }
             let (spec, paint) = crate::views::dp_panel::prepare(
                 session,
                 &c,
@@ -321,12 +358,14 @@ impl Frames {
             let Some(ids) = f.toggles.get(&index) else {
                 return;
             };
-            if ids.iter().all(|id| self.view.on.contains(id)) {
-                for id in ids {
+            let a = &f.model.cells;
+            let keys = || a.cells(*ids).iter().map(|c| a.get(c.id));
+            if keys().all(|id| self.view.on.contains(id)) {
+                for id in keys() {
                     self.view.on.remove(id);
                 }
             } else {
-                self.view.on.extend(ids.iter().cloned())
+                self.view.on.extend(keys().map(str::to_owned));
             }
             self.revision += 1
         }

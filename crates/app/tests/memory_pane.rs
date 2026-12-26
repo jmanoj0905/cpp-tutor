@@ -862,3 +862,74 @@ fn full_width_running_frame_and_dense_indices() {
         assert!(!nodes.iter().any(|n| n.id == format!("{id}/type")));
     }
 }
+
+#[test]
+fn folded_target_retains_address_identity_and_exact_landing_after_expand() {
+    let mut b = vector(64);
+    let v = b.0.frames[0].cells.start;
+    let last = b.0.cells.cell(v).children.unwrap().start + 63;
+    b.0.cells.cell_mut(last).address = Some(Addr::Num(0xface));
+    let top = b.0.cells.alloc(1);
+    b.set(
+        top.start,
+        "ref",
+        "ref",
+        "-> 0xFACE",
+        Some("pointer"),
+        Kind::Reference,
+    );
+    b.frame("take(int&)", top);
+    b.link("ref", "v/63");
+    let r = b.0.cells.cell_mut(top.start);
+    r.is_reference = true;
+    r.is_param = true;
+    r.target_address = Some(Addr::Num(0xface));
+    r.pointer = engine::model::PointerState::Target(last);
+    let pane = Pane::new();
+    let l = layout_memory(&b.0, 12., 714., &MemoryOptions::default());
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let value = node(&nodes, "frame[1:take(int&)]/ref/value");
+    assert_eq!(value.text.as_deref(), Some("refers to v[63] in main()"));
+    assert_eq!(
+        pane.click(&b.0, &l, 0, centre(value)),
+        Some(MemoryAction::Address("ref".into()))
+    );
+    assert_eq!(
+        node(&nodes, "frame[0:main]/v/[63]/address").text.as_deref(),
+        Some("0xface")
+    );
+    assert_eq!(l.targets[&last], l.more[0].rect);
+    let expanded = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            expanded: &|_| true,
+            address: &|_| true,
+            ..Default::default()
+        },
+    );
+    let (nodes, _) = pane.frame(&b.0, &expanded, 1, vec![]);
+    assert_eq!(
+        node(&nodes, "frame[1:take(int&)]/ref/value")
+            .text
+            .as_deref(),
+        Some("refers to v[63] in main() 0xface")
+    );
+    let e = layout::edges(&expanded, &b.0.links, layout::Point::default())[0];
+    let target = expanded.targets[&last];
+    assert_eq!(e.to.y, target.bottom);
+    assert!(e.to.x > target.left && e.to.x < target.right);
+    for b in &expanded.boxes {
+        let r = b.value_rect;
+        for a in e.points().windows(2) {
+            assert!(
+                a[0].x.max(a[1].x) <= r.left
+                    || a[0].x.min(a[1].x) >= r.right
+                    || a[0].y.max(a[1].y) <= r.top
+                    || a[0].y.min(a[1].y) >= r.bottom,
+                "{a:?} intersects {r:?}"
+            );
+        }
+    }
+}

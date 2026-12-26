@@ -472,6 +472,7 @@ pub struct MemoryLayout {
     pub changed: HashSet<u32>,
     pub implicit: HashSet<u32>,
     pub shape_alias: HashMap<u32, u32>,
+    pub folded_targets: Vec<(u32, u32)>,
     pub stack: SectionLayout,
     pub heap: SectionLayout,
     /// `.panes > .divider`.
@@ -886,7 +887,13 @@ impl Engine<'_, '_> {
             vx = left;
             vy += line;
         }
-        let mut bottom = vy + line;
+        let lines = if c.kind == Kind::Reference {
+            let per = (avail / (DATA_PX * k * 0.6)).floor().max(1.) as usize;
+            shown.chars().count().div_ceil(per).max(1)
+        } else {
+            1
+        };
+        let mut bottom = vy + line * lines as f32;
         let type_rect = ty.map(|_| {
             let mut t = top;
             if tw + 6. * k > avail - name_w || (vy == top && vx + vw + 6. * k > right - tw) {
@@ -895,13 +902,9 @@ impl Engine<'_, '_> {
             }
             rect((right - tw).max(left), t, tw.min(avail), line)
         });
-        let value_rect = rect(vx, vy, vw.min(right - vx), line);
+        let value_rect = rect(vx, vy, vw.min(right - vx), line * lines as f32);
         let name_rect = rect(left, top, name_w, line);
         let clamped = vw > value_rect.width() + 0.1;
-        // Preserve the whole address, even with an unusually narrow divider.
-        if clamped && c.kind == Kind::Reference {
-            bottom += line * ((vw / avail).ceil() - 1.).max(0.);
-        }
         if is_pair {
             bottom = cy;
         }
@@ -945,6 +948,29 @@ impl Engine<'_, '_> {
         });
         r.height()
     }
+    fn pitch(&self, ch: CellRange, chars: bool) -> f32 {
+        let k = self.k;
+        let mut width = 24. * k;
+        for j in ch.start..ch.start + ch.len {
+            let c = self.m.cells.cell(j);
+            width = width.max(self.tw(plain(self.m.cells.get(c.display_value)), DATA_PX) + 10. * k);
+            if !chars {
+                width = width.max(((j - ch.start).max(1).ilog10() + 1) as f32 * 6. * k + 8. * k);
+            }
+            if self.incoming.contains(&j) {
+                if let Some(Addr::Num(addr)) = c.address {
+                    let digits = (64 - addr.leading_zeros()).max(1).div_ceil(4);
+                    width = width.max((6. * (digits + 2) as f32 + 8.) * k);
+                }
+            }
+        }
+        width
+    }
+    fn simple(&self, i: u32) -> bool {
+        let c = self.m.cells.cell(i);
+        c.kind == Kind::Scalar && c.pointer_type.is_empty()
+    }
+    #[allow(clippy::too_many_arguments)]
     fn strip(
         &mut self,
         i: u32,
@@ -954,32 +980,17 @@ impl Engine<'_, '_> {
         y: f32,
         w: f32,
         chars: bool,
+        uniform: Option<f32>,
     ) -> f32 {
         let k = self.k;
         let n = ch.len as usize;
         let expanded = (self.opts.expanded)(i);
-        let scalar_width = |j: u32| {
-            let c = self.m.cells.cell(j);
-            let v = plain(self.m.cells.get(c.display_value));
-            let index = if chars {
-                0.
-            } else {
-                ((j - ch.start).max(1).ilog10() + 1) as f32 * 6. * k
-            };
-            let addr = if self.incoming.contains(&j) {
-                90. * k
-            } else {
-                0.
-            };
-            (self.tw(v, DATA_PX) + 10. * k)
-                .max(24. * k)
-                .max(index + 8. * k)
-                .max(addr)
-        };
-        let pitch = (ch.start..ch.start + ch.len)
-            .map(scalar_width)
-            .fold(24. * k, f32::max)
-            .min(w);
+        let pitch = if let Some(width) = uniform {
+            width
+        } else {
+            self.pitch(ch, chars)
+        }
+        .min(w);
         let cols = ((w / pitch).floor() as usize).max(1);
         let shown = if chars || expanded {
             n
@@ -1057,14 +1068,9 @@ impl Engine<'_, '_> {
                 StringCollapsed,
             );
         }
-        if (sequence(self.m, c) || chars)
-            && ids.clone().all(|j| {
-                self.m.cells.cell(j).kind == Kind::Scalar
-                    && self.m.cells.cell(j).pointer_type.is_empty()
-            })
-        {
+        if (sequence(self.m, c) || chars) && ids.clone().all(|j| self.simple(j)) {
             return (
-                self.strip(i, ctx, ch, x, y, w, chars),
+                self.strip(i, ctx, ch, x, y, w, chars, None),
                 if chars { StringChars } else { Grid },
             );
         }
@@ -1095,7 +1101,122 @@ impl Engine<'_, '_> {
             n.min(COLLAPSE_AT)
         };
         let mut top = y;
+        let k = self.k;
+        let matrix = mode == Matrix
+            && ids.clone().all(|j| {
+                let row = self.m.cells.cell(j);
+                sequence(self.m, row)
+                    && !self.incoming.contains(&j)
+                    && kids(row).is_some_and(|r| (r.start..r.start + r.len).all(|v| self.simple(v)))
+            });
+        let pitch = if matrix {
+            ids.clone()
+                .take(shown)
+                .map(|j| self.pitch(kids(self.m.cells.cell(j)).unwrap(), false))
+                .fold(0., f32::max)
+        } else {
+            0.
+        };
         for j in ids.take(shown) {
+            let row = self.m.cells.cell(j);
+            if matrix {
+                let start = top;
+                let label = self.m.cells.get(row.name);
+                let col = (self.tw(label, DATA_PX) + 10. * k).max(36. * k);
+                top += self.strip(
+                    j,
+                    ctx,
+                    kids(row).unwrap(),
+                    x + col,
+                    start,
+                    (w - col).max(1.),
+                    false,
+                    Some(pitch),
+                );
+                let r = rect(x, start, w, top - start);
+                self.out.targets.insert(j, r);
+                self.out.boxes.push(BoxLayout {
+                    cell: j,
+                    rect: r,
+                    border: Border::None,
+                    name_rect: rect(x, start + 19. * k, col, 18. * k),
+                    caption: false,
+                    type_rect: None,
+                    value_rect: rect(x, start, 0., 0.),
+                    port: None,
+                    badge: None,
+                    children: Some((r, Grid)),
+                    char_box: false,
+                    opacity: ctx.opacity,
+                    tinted: false,
+                    clamped: false,
+                    span: (0, 0),
+                    index: None,
+                    hide_head: false,
+                });
+                continue;
+            }
+            // Scalar map entries read across in key/value order. A pointer
+            // or targeted field keeps a full row and its routing channel.
+            if kv && !self.incoming.contains(&j) {
+                if let Some(pair) = kids(row).filter(|r| {
+                    r.len == 2
+                        && (r.start..r.start + 2)
+                            .all(|v| self.simple(v) && !self.incoming.contains(&v))
+                }) {
+                    let r = rect(x, top, w, 25. * k);
+                    let width = (w * 0.45).min(104. * k);
+                    for (v, left, ww) in [
+                        (pair.start, x, width),
+                        (pair.start + 1, x + width, w - width),
+                    ] {
+                        let span = self.body(v);
+                        let tile = rect(left, top, ww, 24. * k);
+                        self.out.targets.insert(v, tile);
+                        self.out.boxes.push(BoxLayout {
+                            cell: v,
+                            rect: tile,
+                            border: Border::None,
+                            name_rect: Rect::default(),
+                            caption: false,
+                            type_rect: None,
+                            value_rect: rect(left + 4. * k, top + 3. * k, ww - 8. * k, 18. * k),
+                            port: None,
+                            badge: None,
+                            children: None,
+                            char_box: false,
+                            opacity: ctx.opacity,
+                            tinted: (self.opts.changed)(v),
+                            clamped: false,
+                            span,
+                            index: None,
+                            hide_head: false,
+                        });
+                    }
+                    self.out.targets.insert(j, r);
+                    self.out.boxes.push(BoxLayout {
+                        cell: j,
+                        rect: r,
+                        border: Border::Bottom,
+                        name_rect: Rect::default(),
+                        caption: false,
+                        type_rect: None,
+                        value_rect: Rect::default(),
+                        port: None,
+                        badge: None,
+                        children: Some((r, Kv)),
+                        char_box: false,
+                        opacity: ctx.opacity,
+                        tinted: false,
+                        clamped: false,
+                        span: (0, 0),
+                        index: None,
+                        hide_head: true,
+                    });
+                    top = r.bottom;
+                    continue;
+                }
+            }
             let direct = if kv {
                 Direct::Pair
             } else if bento {
@@ -1130,6 +1251,31 @@ impl Engine<'_, '_> {
             format!("… {count} more")
         };
         let w = self.chip_w(&label);
+        let first = self.out.folded_targets.len();
+        if !self.incoming.is_empty() {
+            let r = kids(self.m.cells.cell(i)).unwrap();
+            for child in r.start + r.len - count as u32..r.start + r.len {
+                self.collect_folded(i, child);
+            }
+        }
+        let hits = &self.out.folded_targets[first..];
+        let extra = hits.len() as f32 * self.px(16.);
+        for (n, &(_, j)) in hits.iter().enumerate() {
+            self.out.addresses.push((
+                j,
+                rect(
+                    x + self.px(14.),
+                    y + self.px(18. + n as f32 * 16.),
+                    self.px(110.),
+                    self.px(16.),
+                ),
+            ));
+        }
+        let w = if hits.is_empty() {
+            w
+        } else {
+            w.max(self.px(128.))
+        };
         let top = y + self.px(0.66);
         self.out.more.push(MoreLayout {
             cell: i,
@@ -1137,13 +1283,23 @@ impl Engine<'_, '_> {
                 left: x + self.px(6.),
                 top,
                 right: x + self.px(6.) + w,
-                bottom: top + self.px(17.4),
+                bottom: top + self.px(17.4) + extra,
             },
             count,
             chars,
             opacity,
         });
-        self.px(18.06)
+        self.px(18.06) + extra
+    }
+    fn collect_folded(&mut self, owner: u32, i: u32) {
+        if self.incoming.contains(&i) {
+            self.out.folded_targets.push((owner, i));
+        }
+        if let Some(r) = kids(self.m.cells.cell(i)) {
+            for j in r.start..r.start + r.len {
+                self.collect_folded(owner, j)
+            }
+        }
     }
 
     /// `.frame-cells` of a stack frame or the globals box: column flex,

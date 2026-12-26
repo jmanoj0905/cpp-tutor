@@ -183,3 +183,64 @@ int main() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn only_memo_maps_open_as_dp() {
+    for (source, name, auto) in [
+        (
+            include_str!("../../../tests/fixtures/dp/map-memo.cpp"),
+            "memo",
+            true,
+        ),
+        (
+            include_str!("../../../tests/fixtures/dp/map-counter.cpp"),
+            "freq",
+            false,
+        ),
+        (
+            r#"#include <unordered_map>
+int main(){
+    std::unordered_map<int,int> lastSeen;
+    int left=0;
+    for(int i=0;i<6;i++){
+        if (lastSeen.count(i%3)) left=lastSeen[i%3]+1;
+        lastSeen[i%3]=i;
+    }
+    return left;
+}"#,
+            "lastSeen",
+            false,
+        ),
+    ] {
+        let s = record(source);
+        let dp = s.dp();
+        assert_eq!(dp.candidates.iter().any(|c| c.name == name), auto, "{name}");
+        let table = dp.tables.values().find(|t| t.name == name).unwrap();
+        assert!(dp.promote(&table.cell_id).unwrap().keyed.is_some());
+    }
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn inspecting_a_list_field_retains_the_field_instead_of_a_shape() {
+    let s = std::sync::Arc::new(record(
+        r#"struct Node { int a; Node *next; };
+int main(){
+    Node *head=new Node{1,nullptr};
+    head->next=new Node{2,nullptr};
+    Node **link=&head->next;
+    return (*link)->a;
+}"#,
+    ));
+    let i = (0..s.rows()).find(|&i| s.row(i).line == 6).unwrap();
+    let mut frames = cpp_tutor_app::frames::Frames::default();
+    frames.set_shapes(true);
+    let ctx = eframe::egui::Context::default();
+    let (f, _) = frames.show(&ctx, &s, i, 714., 12.).unwrap();
+    let link = local(&f.model, "link");
+    let j = f.geometry.destinations[&link];
+    assert_eq!(f.model.cells.get(f.model.cells.cell(j).name), "next");
+    assert!(f.geometry.boxes.iter().any(|b| b.cell == j));
+    assert!(f.geometry.addresses.iter().any(|(i, _)| *i == j));
+}

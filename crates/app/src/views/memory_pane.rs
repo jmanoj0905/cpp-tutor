@@ -661,7 +661,7 @@ pub fn paint_with(
                     lower = name.to_ascii_lowercase();
                     label = &lower;
                 }
-                if !label.is_empty() && !b.hide_head {
+                if !label.is_empty() && !b.hide_head && b.name_rect.width() > 0. {
                     let (font, color, lh) = if b.caption {
                         (FontSpec::mono(CAPTION_PX * k), Theme::INK_SOFT, 15. * k)
                     } else {
@@ -880,6 +880,120 @@ pub fn paint_with(
                     );
                 }
             }
+            // Chips off screen are neither painted nor hit-tested, as boxes.
+            let visible = |r: ERect| painter.clip_rect().intersects(r.expand(4.));
+            // Head chips and "more" chips.
+            let chip_font = FontSpec::mono(CHIP_PX * k);
+            let chip = |r: ERect,
+                        id: Id,
+                        label: &str,
+                        color: Color32,
+                        border: Color32,
+                        opacity: f32,
+                        hint: &str| {
+                let mut painter = painter.clone();
+                painter.multiply_opacity(opacity);
+                let response = ui
+                    .interact(r, id, Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                let color = if response.hovered() && color == Theme::INK_SOFT {
+                    Theme::INK
+                } else {
+                    color
+                };
+                painter.rect_filled(r, 0., Theme::PANEL);
+                if border == Theme::INK {
+                    crate::theme::dotted(&painter, r);
+                } else {
+                    crate::theme::dotted_in(&painter, r, border);
+                }
+                css_text(
+                    &painter,
+                    r.min + Vec2::new(7. * k, k),
+                    label,
+                    chip_font,
+                    0.,
+                    15.4 * k,
+                    color,
+                    None,
+                );
+                response.on_hover_text(hint).clicked()
+            };
+            for c in &layout.chips {
+                let r = at(c.rect);
+                if !visible(r) {
+                    continue;
+                }
+                let color = if c.chip.on() || c.chip == Chip::Dp {
+                    Theme::BLUE
+                } else {
+                    Theme::INK_SOFT
+                };
+                let border = if c.chip.on() { Theme::BLUE } else { Theme::INK };
+                let op = c.opacity;
+                if chip(
+                    r,
+                    Id::new(("memory-chip", c.cell, c.chip.text())),
+                    c.chip.text(),
+                    color,
+                    border,
+                    op,
+                    c.chip.text(),
+                ) {
+                    action = Some(MemoryAction::Chip(c.cell, c.chip));
+                }
+                rec.node(
+                    || format!("{}/chip", path(c.cell)),
+                    r,
+                    NodeStyle {
+                        opacity: op,
+                        ..NodeStyle::new()
+                            .fill(Theme::PANEL)
+                            .border(Line::dotted(border))
+                            .text(c.chip.text(), chip_font, color)
+                    },
+                );
+            }
+            for m in &layout.more {
+                let r = at(m.rect);
+                if !visible(r) {
+                    continue;
+                }
+                let text = m.text();
+                let op = m.opacity;
+                let mut hint = format!("Expand {text}");
+                for &(_, j) in layout
+                    .folded_targets
+                    .iter()
+                    .filter(|(owner, _)| *owner == m.cell)
+                {
+                    hint.push_str("\n");
+                    hint.push_str(&layout.target_name(mem, j));
+                }
+                if chip(
+                    r,
+                    Id::new(("memory-more", m.cell)),
+                    &text,
+                    Theme::INK_SOFT,
+                    Theme::INK,
+                    op,
+                    &hint,
+                ) {
+                    action = Some(MemoryAction::Expand(id_of(m.cell)));
+                }
+                rec.node(
+                    || format!("{}/more", path(m.cell)),
+                    r,
+                    NodeStyle {
+                        opacity: op,
+                        ..NodeStyle::new()
+                            .fill(Theme::PANEL)
+                            .border(Line::dotted(Theme::INK))
+                            .text(&text, chip_font, Theme::INK_SOFT)
+                    },
+                );
+            }
+
             for &(j, r) in &layout.addresses {
                 let Some(Addr::Num(n)) = mem.cells.cell(j).address else {
                     continue;
@@ -906,104 +1020,6 @@ pub fn paint_with(
                     NodeStyle::new().text(&address, font, Theme::BLUE),
                 );
             }
-            // Chips off screen are neither painted nor hit-tested, as boxes.
-            let visible = |r: ERect| painter.clip_rect().intersects(r.expand(4.));
-            // Head chips and "more" chips.
-            let chip_font = FontSpec::mono(CHIP_PX * k);
-            let chip =
-                |r: ERect, id: Id, label: &str, color: Color32, border: Color32, opacity: f32| {
-                    let mut painter = painter.clone();
-                    painter.multiply_opacity(opacity);
-                    let response = ui
-                        .interact(r, id, Sense::click())
-                        .on_hover_cursor(CursorIcon::PointingHand);
-                    let color = if response.hovered() && color == Theme::INK_SOFT {
-                        Theme::INK
-                    } else {
-                        color
-                    };
-                    painter.rect_filled(r, 0., Theme::PANEL);
-                    if border == Theme::INK {
-                        crate::theme::dotted(&painter, r);
-                    } else {
-                        crate::theme::dotted_in(&painter, r, border);
-                    }
-                    css_text(
-                        &painter,
-                        r.min + Vec2::new(7. * k, k),
-                        label,
-                        chip_font,
-                        0.,
-                        r.height() - 2. * k,
-                        color,
-                        None,
-                    );
-                    response.on_hover_text(label).clicked()
-                };
-            for c in &layout.chips {
-                let r = at(c.rect);
-                if !visible(r) {
-                    continue;
-                }
-                let color = if c.chip.on() || c.chip == Chip::Dp {
-                    Theme::BLUE
-                } else {
-                    Theme::INK_SOFT
-                };
-                let border = if c.chip.on() { Theme::BLUE } else { Theme::INK };
-                let op = c.opacity;
-                if chip(
-                    r,
-                    Id::new(("memory-chip", c.cell, c.chip.text())),
-                    c.chip.text(),
-                    color,
-                    border,
-                    op,
-                ) {
-                    action = Some(MemoryAction::Chip(c.cell, c.chip));
-                }
-                rec.node(
-                    || format!("{}/chip", path(c.cell)),
-                    r,
-                    NodeStyle {
-                        opacity: op,
-                        ..NodeStyle::new()
-                            .fill(Theme::PANEL)
-                            .border(Line::dotted(border))
-                            .text(c.chip.text(), chip_font, color)
-                    },
-                );
-            }
-            for m in &layout.more {
-                let r = at(m.rect);
-                if !visible(r) {
-                    continue;
-                }
-                let text = m.text();
-                let op = m.opacity;
-                if chip(
-                    r,
-                    Id::new(("memory-more", m.cell)),
-                    &text,
-                    Theme::INK_SOFT,
-                    Theme::INK,
-                    op,
-                ) {
-                    action = Some(MemoryAction::Expand(id_of(m.cell)));
-                }
-                rec.node(
-                    || format!("{}/more", path(m.cell)),
-                    r,
-                    NodeStyle {
-                        opacity: op,
-                        ..NodeStyle::new()
-                            .fill(Theme::PANEL)
-                            .border(Line::dotted(Theme::INK))
-                            .text(&text, chip_font, Theme::INK_SOFT)
-                    },
-                );
-            }
-
             // Pointer arrows, over everything.
             let scroll = layout::Point { x: -o.x, y: -o.y };
             let mut edges = layout::edges(layout, &mem.links, scroll);
