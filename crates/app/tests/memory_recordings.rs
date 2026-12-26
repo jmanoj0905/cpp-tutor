@@ -37,6 +37,43 @@ fn at(s: &Session, marker: &str) -> VisualMemory {
 }
 #[test]
 #[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn heap_array_end_without_a_remaining_base_pointer() {
+    let s = record(
+        r#"int main(){
+    int *p=new int[3]{1,2,3};
+    p+=3;
+    delete[] (p-3); // CHECK
+}"#,
+    );
+    let m = at(&s, "// CHECK");
+    assert_eq!(
+        m.cells.cell(local(&m, "p")).pointer,
+        engine::model::PointerState::OnePast
+    );
+}
+
+fn check_arrow(m: &VisualMemory, name: &str, target: u32) {
+    let g = layout::layout_memory(m, 12., 714., &Default::default());
+    let i = local(m, name);
+    let edges = layout::edges(&g, &m.links, Default::default());
+    let e = edges
+        .iter()
+        .find(|e| e.from_cell == i)
+        .unwrap_or_else(|| panic!("missing arrow for {name}"));
+    assert_eq!(e.to_cell, Some(target), "{name}");
+    assert!(g.addresses.iter().any(|&(j, _)| j == target), "{name}");
+    let r = g.targets[&target];
+    if g.vertical.contains(&target) {
+        assert_eq!(e.to.y, r.bottom);
+        assert_eq!(e.to.x, (r.left + r.right) * 0.5);
+    } else {
+        assert_eq!(e.to.y, (r.top + r.bottom) * 0.5);
+        assert!(e.to.x == r.left || e.to.x == r.right);
+    }
+}
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
 fn exact_pointer_targets_and_lifetimes() {
     let s = record(
         r#"#include <vector>
@@ -82,6 +119,7 @@ int main(){
     ] {
         assert_eq!(c(name).pointer, Target(j), "{name} {:?}", c(name));
         assert_eq!(c(name).target_address, m.cells.cell(j).address);
+        check_arrow(&m, name, j);
     }
     assert!(c("nums").is_reference && !c("p").is_reference);
     assert_eq!(m.cells.get(c("nums").pointer_type), "vector<int>&");
@@ -125,6 +163,7 @@ int main(){
     ] {
         let j = kids(parent) + index;
         let c = m.cells.cell(j);
+        check_arrow(&m, name, j);
         assert_eq!(m.cells.get(c.name), format!("[{index}]"));
         assert_eq!(m.cells.get(c.display_value), expected);
         assert_eq!(

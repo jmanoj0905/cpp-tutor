@@ -385,7 +385,14 @@ pub(super) fn resolve_typed(
             State::Freed { raw }
         } else if let Some(j) = exact {
             State::Target(j)
-        } else if ends.contains(&t) {
+        } else if ends.contains(&t)
+            // When the last pointer has advanced out of a new[] block,
+            // it no longer claims that block for decoding. Its exclusive
+            // end is nevertheless recorded by the allocator.
+            || (fallback.is_none() && t.checked_sub(1)
+                .and_then(|last| mem.allocation_at(last))
+                .is_some_and(|b| b.live && b.kind == 2 && b.base.checked_add(b.size) == Some(t)))
+        {
             State::OnePast
         } else if let Some(j) = fallback {
             State::Target(j)
