@@ -445,6 +445,22 @@ fn a_call_that_threw_has_no_result() {
     assert_eq!(calls, [CallResult::Value("0".into()), CallResult::Unknown]);
 }
 
+/// A template or a lambda is called what the source calls it.
+#[test]
+#[ignore = "needs Docker"]
+fn labels_name_functions_as_written() {
+    let s = recorded(
+        "#include <vector>\ntemplate <class A, class B> A add(A a, B b) {\n    return a + b;\n}\nint solve(std::vector<int> &v) {\n    auto twice = [&](int x) {\n        return x * v[0];\n    };\n    return twice(4);\n}\nint main() {\n    std::vector<int> v{2};\n    return add<int, long>(1, 2) + solve(v) - 11;\n}\n",
+        runner::Lang::Cpp,
+    );
+    let tree = s.call_tree();
+    let labels: Vec<_> = tree.nodes.iter().map(|n| final_label(n)).collect();
+    assert_eq!(labels[1], "add(1, 2) → 3");
+    assert!(labels[2].starts_with("solve("), "{labels:?}");
+    assert_eq!(labels[3], "lambda(4) in solve() → 8");
+    assert!(!tree.has_recursion, "a lambda is not its function");
+}
+
 // ---- Looking calls up by step and by row ----------------------------------
 
 use engine::analysis::calls::{Call, CallTree};

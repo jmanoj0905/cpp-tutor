@@ -142,6 +142,20 @@ fn split(s: &str) -> (String, Option<String>) {
     (out, within)
 }
 
+/// The function as the source names it, without its parameters.
+pub fn name(signature: &str) -> String {
+    split(signature).0
+}
+
+/// The part of the signature that tells functions apart in a stack: up to
+/// the parameters, or a lambda's own number.
+pub fn key(signature: &str) -> &str {
+    match signature.rfind("}::operator()") {
+        Some(i) => &signature[..i + 1],
+        None => signature.split_once('(').map_or(signature, |(n, _)| n),
+    }
+}
+
 /// The function with `params` between its parentheses:
 /// `dfs(node, depth)`, `lambda(x) in main()`.
 pub fn call(signature: &str, params: &str) -> String {
@@ -208,6 +222,17 @@ mod tests {
         ] {
             assert_eq!(call(signature, ""), shown, "{signature}");
         }
+    }
+
+    #[test]
+    fn a_lambda_is_not_the_function_it_is_in() {
+        assert_eq!(key("solve(int)"), "solve");
+        assert_eq!(
+            key("solve(int)::{lambda(int)#1}::operator()(int) const"),
+            "solve(int)::{lambda(int)#1}"
+        );
+        assert_eq!(name("std::vector<int> make<int>(int)"), "make");
+        assert_eq!(name("Solution::dfs(TreeNode*)"), "Solution::dfs");
     }
 
     #[test]

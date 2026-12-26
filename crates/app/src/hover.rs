@@ -219,9 +219,8 @@ fn running_function<'t>(root: Node<'t>, src: &str, run: &Running) -> Option<Node
     let lambda = run.frame.contains("{lambda");
     found.retain(|n| (n.kind() == "lambda_expression") == lambda);
     if found.len() > 1 && !lambda {
-        let of = run.frame.split('(').next().unwrap_or("");
-        let of = of.split('<').next().unwrap_or("");
-        let of = of.rsplit("::").next().unwrap_or("").rsplit(' ').next();
+        let of = engine::names::name(&run.frame);
+        let of = of.rsplit("::").next();
         found.retain(|n| {
             let mut d = n.child_by_field_name("declarator");
             while let Some(inner) = d.and_then(|d| d.child_by_field_name("declarator")) {

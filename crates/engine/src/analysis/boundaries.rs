@@ -3,6 +3,7 @@
 //! long the run or deep the recursion.
 use crate::{
     frames::FrameId,
+    names,
     session::{Session, SessionFrameKey},
     steps::Event,
 };
@@ -133,7 +134,7 @@ impl CallSteps {
             let row = s.row(step);
             let frames = &row.frames;
             let same = |seen: &(Arc<str>, FrameId, usize), f: &SessionFrameKey| {
-                Arc::ptr_eq(&seen.0, &f.name) || base_name(&seen.0) == base_name(&f.name)
+                Arc::ptr_eq(&seen.0, &f.name) || names::key(&seen.0) == names::key(&f.name)
             };
             let mut kept = match step.checked_sub(1) {
                 Some(prev) if self.settled => frames.shared(&s.row(prev).frames),
@@ -186,10 +187,6 @@ impl CallSteps {
 
 fn known(step: u32) -> Option<usize> {
     (step != NONE).then_some(step as usize)
-}
-
-fn base_name(name: &str) -> &str {
-    name.split_once('(').map_or(name, |(n, _)| n)
 }
 
 #[cfg(test)]

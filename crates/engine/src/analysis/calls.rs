@@ -3,6 +3,7 @@
 use crate::{
     frames::UNKNOWN,
     model::{Cell, CellArena, CellRange, VisualMemory},
+    names,
     session::Session,
     steps::Event,
 };
@@ -22,6 +23,9 @@ pub struct CallTreeNode {
     pub id: usize,
     pub func_name: String,
     pub label: String,
+    /// The call as the source names the function, where `label` does not:
+    /// a template or a lambda.
+    pub written: Option<Box<str>>,
     pub args: Vec<CallArgument>,
     pub address: String,
     pub enter_step: usize,
@@ -100,6 +104,11 @@ struct Draft {
     children: Vec<Arc<CallTreeNode>>,
 }
 
+/// Whether the source writes the function of this key some other way.
+fn is_mangled(key: &str) -> bool {
+    key.contains(['<', ' ', '{'])
+}
+
 impl CallTreeNode {
     /// Code without debug information, such as `qsort`, that calls the
     /// program back. Its own calls are not told apart.
@@ -132,7 +141,7 @@ pub fn build_call_tree(s: &Session) -> CallTree {
         while common < known && common < live.len() {
             let draft = &drafts[live[common]];
             let frame = &frames[common];
-            if draft.func_name != base_name(&frame.name) {
+            if draft.func_name != names::key(&frame.name) {
                 break;
             }
             if draft.frame_id != frame.frame_id {
@@ -168,7 +177,7 @@ pub fn build_call_tree(s: &Session) -> CallTree {
             drafts[popped].exit_step = Some(step.saturating_sub(1));
         }
         for (depth, frame) in frames.iter().enumerate().skip(common) {
-            let name = base_name(&frame.name);
+            let name = names::key(&frame.name);
             recursive =
                 recursive || name != UNKNOWN && live.iter().any(|&id| drafts[id].func_name == name);
             let id = drafts.len();
@@ -217,17 +226,27 @@ pub fn build_call_tree(s: &Session) -> CallTree {
     while let Some(mut d) = drafts.pop() {
         d.children.reverse();
         let args = frame_args(s, d.args_step, d.depth, &mut arena);
+        let mut written = None;
         let label = if d.func_name == UNKNOWN {
             "library code".into()
         } else {
-            // The object of a member function is not among what was written.
-            let implicit = s.has_implicit_object(d.args_step, d.depth)
-                && args.first().is_some_and(|a| a.name == "this");
-            make_label(&d.func_name, &args[usize::from(implicit)..])
+            // The object of a member function or a lambda is not among what
+            // was written.
+            let first = args.first().map_or("", |a| &a.name);
+            let implicit = first == "__closure"
+                || first == "this" && s.has_implicit_object(d.args_step, d.depth);
+            let args = &args[usize::from(implicit)..];
+            if is_mangled(&d.func_name) {
+                let row = s.row(d.args_step);
+                let full = row.frames.get(d.depth).map_or("", |f| &f.name);
+                written = Some(names::call(full, &label_values(args)).into());
+            }
+            make_label(&d.func_name, args)
         };
         let node = Arc::new(CallTreeNode {
             id: d.id,
             label,
+            written,
             func_name: d.func_name,
             args,
             address: d.address,
@@ -285,6 +304,7 @@ impl CallTree {
                 id,
                 func_name: c.label.clone(),
                 label: c.label,
+                written: None,
                 args: Vec::new(),
                 address: String::new(),
                 enter_step: c.enter_step,
@@ -321,10 +341,6 @@ fn join_library_frames(drafts: Vec<Draft>) -> Vec<Draft> {
         }
     }
     out
-}
-
-fn base_name(name: &str) -> &str {
-    name.split_once('(').map_or(name, |(n, _)| n)
 }
 
 fn frame_args(
@@ -386,11 +402,15 @@ fn compact_value(cell: &Cell, arena: &CellArena) -> String {
 }
 
 fn make_label(name: &str, args: &[CallArgument]) -> String {
+    format!("{name}({})", label_values(args))
+}
+
+fn label_values(args: &[CallArgument]) -> String {
     let mut values: Vec<_> = args.iter().take(3).map(|a| a.value.as_str()).collect();
     if args.len() > 3 {
         values.push("…");
     }
-    format!("{name}({})", values.join(", "))
+    values.join(", ")
 }
 
 fn live_at(node: &CallTreeNode, step: usize) -> bool {
@@ -411,7 +431,7 @@ pub fn node_state(n: &CallTreeNode, step: usize) -> NodeState {
 
 /// The call as a view writes it before it returns.
 pub fn call_label(n: &CallTreeNode) -> String {
-    readable(&n.label)
+    readable(n.written.as_deref().unwrap_or(&n.label))
 }
 
 /// The call and what it gave back: nothing after the name when the function
@@ -505,7 +525,7 @@ pub fn settled_entry_step(s: &Session, n: &CallTreeNode) -> usize {
 
 fn frame_index(s: &Session, n: &CallTreeNode, step: usize) -> Option<usize> {
     let frame = s.row(step).frames.get(n.depth)?;
-    (base_name(&frame.name) == n.func_name).then_some(n.depth)
+    (names::key(&frame.name) == n.func_name).then_some(n.depth)
 }
 
 pub fn inspect_variable(
