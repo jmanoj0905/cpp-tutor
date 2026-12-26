@@ -18,6 +18,7 @@ mod palette;
 pub mod panels;
 pub mod root;
 pub mod shape_panel;
+mod start;
 pub mod stdout_pane;
 mod topbar;
 pub mod ub_pane;

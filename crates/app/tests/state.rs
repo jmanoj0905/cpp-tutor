@@ -469,6 +469,7 @@ mod shell {
         let nodes = frame(&ctx, &mut s, &mut e, vec![]);
         let d = node(&nodes, "divider");
         assert_eq!(d.rect, [720., 44., 6., 856.]);
+        assert_eq!(node(&nodes, "start").rect, [726., 44., 714., 856.]);
         let drag = |ctx: &Context, s: &mut AppState, e: &mut Editor, to: Pos2| {
             let nodes = frame(ctx, s, e, vec![]);
             let from = centre(node(&nodes, "divider"));

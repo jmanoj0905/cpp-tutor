@@ -242,8 +242,60 @@ fn closing_the_window_waits_for_an_answer() {
 }
 
 #[test]
+fn the_start_screen_offers_examples_and_recent_files() {
+    let mut a = App::new("start");
+    let nodes = a.frame(vec![]);
+    let text = |nodes: &[Node], id: &str| find(nodes, id).unwrap().text.clone().unwrap();
+    assert_eq!(text(&nodes, "start.open"), "Open file");
+    assert_eq!(text(&nodes, "start.paste"), "Paste code");
+    assert!(find(&nodes, "start.none").is_some());
+    for (i, e) in EXAMPLES.iter().enumerate() {
+        assert_eq!(text(&nodes, &format!("start.example[{i}]")), e.name);
+        a.click(&format!("start.example[{i}]"));
+        assert_eq!(a.s.source, e.source);
+        // Not saved work, not a file, and not run, now or ahead of time.
+        assert!(!a.s.unsaved() && a.s.path.is_none());
+        assert!(matches!(a.s.run, RunState::Idle) && a.s.last_edit.is_none());
+    }
+    let mine = a.file("mine.c", "int main(void) { return 2; }\n");
+    a.s.settings.remember_file(&mine);
+    let nodes = a.frame(vec![]);
+    assert_eq!(text(&nodes, "start.recent[0]"), "mine.c");
+    a.s.source.push(' ');
+    a.click("start.recent[0]");
+    assert_eq!(a.s.ask, Some(Intent::OpenFile(mine.clone())));
+    a.click("ask.discard");
+    assert_eq!(a.s.path, Some(mine));
+    a.click("start.open");
+    // Nobody is here to answer the dialog, so it never opens.
+    assert_eq!(a.s.file_request.take(), Some(FileRequest::Open));
+}
+
+#[test]
+fn everything_on_the_start_screen_fits_a_narrow_window() {
+    let mut a = App::new("narrow");
+    a.size = vec2(740., 480.);
+    let nodes = a.frame(vec![]);
+    for n in nodes.iter().filter(|n| n.id.starts_with("start.")) {
+        assert!(n.rect[0] + n.rect[2] <= 740., "{} {:?}", n.id, n.rect);
+    }
+    // The rest is a scroll away.
+    let at = centre(&nodes, "start.examples");
+    a.frame(vec![Event::PointerMoved(at)]);
+    for _ in 0..3 {
+        a.frame(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., -900.),
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    assert!(find(&a.frame(vec![]), "start.none").is_some());
+}
+
+#[test]
 fn pasted_code_replaces_the_program_and_is_unsaved() {
     let mut a = App::new("paste");
+    a.click("start.paste");
     a.s.intend(Intent::Paste);
     a.frame(vec![]);
     assert!(a.asked.contains(&ViewportCommand::RequestPaste));

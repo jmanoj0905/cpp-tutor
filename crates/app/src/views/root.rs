@@ -1,4 +1,6 @@
-use super::{ask, code_pane, divider, editor_pane::Editor, errors, help, palette, topbar, vcr};
+use super::{
+    ask, code_pane, divider, editor_pane::Editor, errors, help, palette, start, topbar, vcr,
+};
 use crate::{
     keymap::*,
     run::{reads_stdin, RunState},
@@ -235,6 +237,8 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                         shown.rect,
                         NodeStyle::new().text(hint, FontSpec::ui_body(&body), T::INK),
                     );
+                } else {
+                    start::show(&mut pane(ui, right, "start"), s, right)
                 }
                 s.rendered = true;
             }
