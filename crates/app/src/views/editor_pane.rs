@@ -441,6 +441,8 @@ pub struct Editor {
     seen: Option<String>,
     /// The completion list's scroll offset.
     list_scroll: f32,
+    /// The step the code was last scrolled to.
+    pub followed: Option<usize>,
 }
 
 /// What a keyboard event means to the editor.

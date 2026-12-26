@@ -143,8 +143,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         cursor,
         relative: state.settings.line_numbers == LineNumbers::Relative,
     };
-    // The site scrolls neither the code to the current line (ruling in the
-    // Task 8 report) nor the memory to the active frame (Task 9).
+    // Once per step, so that the user can look around in between.
+    let at = trace.then_some(index);
+    let follow = std::mem::replace(&mut editor.followed, at) != at && trace;
     let pane = ui.max_rect();
     state
         .scene
@@ -183,6 +184,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         if let Some(i) = go {
             let edge = Rect::from_min_size(pos2(clip.left(), top(i)), vec2(1., lh));
             ui.scroll_to_rect(edge, Some(Align::Center))
+        }
+        if follow {
+            let line = |i: i32| {
+                let edge = pos2(clip.left(), top(i));
+                Rect::from_min_size(edge, vec2(1., lh)).expand2(vec2(0., lh))
+            };
+            let shown = |i: &i32| row_of(*i).is_some();
+            if let Some(next) = marks.next.filter(shown).map(line) {
+                // The line that just ran too, where both fit.
+                let both = marks.just.filter(shown).map(|i| next.union(line(i)));
+                let r = both.filter(|r| r.height() <= clip.height()).unwrap_or(next);
+                ui.scroll_to_rect_animation(r, None, style::ScrollAnimation::none())
+            }
         }
         // The lines drawn: shown, and on a row in view.
         let shown: Vec<i32> = (1..=lines as i32)
