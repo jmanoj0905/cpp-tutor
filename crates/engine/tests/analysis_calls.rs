@@ -577,8 +577,8 @@ fn finding_rows_does_not_depend_on_the_number_of_calls() {
 #[test]
 fn finding_rows_does_not_depend_on_the_depth_of_the_stack() {
     let n = 5_000;
-    let calls = (0..n).map(|i| Call {
-        parent: (i as usize).checked_sub(1),
+    let calls = (0..n).map(|i: usize| Call {
+        parent: i.checked_sub(1),
         enter_step: i,
         exit_step: None,
         label: "down()".into(),

@@ -405,10 +405,14 @@ impl Drawing {
     }
 }
 
+/// Nothing when the program has no such graph at the step.
+type Shown = Option<(GraphScene, Drawing)>;
+
 #[derive(Default)]
 pub struct State {
     mode: usize,
-    cache: Option<(usize, usize, Option<(GraphScene, Drawing)>)>,
+    /// The step and mode shown, and what they draw.
+    cache: Option<(usize, usize, Shown)>,
     pub selected: Option<String>,
 }
 
