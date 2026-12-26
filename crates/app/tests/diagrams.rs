@@ -729,3 +729,38 @@ fn the_last_line_is_the_end() {
     let nodes = app.at(last - 1);
     assert!(tags(&nodes).iter().any(|t| t.contains("next")));
 }
+
+/// Esc closes the legend and leaves the program where it is.
+#[test]
+fn escape_closes_the_legend_first() {
+    let mut app = App::new(fib(), View::Memory);
+    app.at(3);
+    app.click("tabs.legend");
+    let nodes = app.frame(vec![Event::Key {
+        key: eframe::egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    drop(nodes);
+    let nodes = app.settle();
+    assert!(find(&nodes, "legend").is_none());
+    assert!(app.s.trace());
+    assert_eq!(app.s.player.index, 3);
+}
+
+/// In the narrowest pane the legend is still in the window.
+#[test]
+fn the_legend_stays_in_the_window() {
+    let mut app = App::new(dag(), View::Graph);
+    app.size = vec2(740., 480.);
+    app.s.settings.split = 0.6;
+    app.at(dag_step(&dag()));
+    let nodes = app.click("tabs.legend");
+    let r = rect(node(&nodes, "legend"));
+    assert!(
+        r.left() >= 0. && r.right() <= 740. && r.bottom() <= 480.,
+        "{r:?}"
+    );
+}

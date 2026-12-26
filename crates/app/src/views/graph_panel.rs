@@ -13,7 +13,10 @@ use engine::{
     Session,
 };
 use layout::{
-    graph::{positions, route, spacing, Link, Outline, Path, Route, CIRCLE_MAX},
+    graph::{
+        chains, extent, is_doubly_linked, positions, route, spacing, tree, Link, Outline, Path,
+        Route, CIRCLE_MAX,
+    },
     panels::step_number,
 };
 use std::collections::HashMap;
@@ -76,6 +79,8 @@ const MODES: [&str; 3] = ["auto", "graph", "grid"];
 /// The viewBox and its padding; circle radius; list box.
 const W: f32 = 320.;
 const PAD: f32 = 24.;
+/// From one box of a list to the next.
+const COLUMN: f32 = 56.;
 const NODE_R: f32 = 14.;
 const BOX: Vec2 = vec2(34., 22.);
 /// A character and a line of the diagram's text.
@@ -113,6 +118,10 @@ struct Note {
 }
 /// Where everything goes, in the viewBox: worked out once a step.
 struct Drawing {
+    /// The viewBox: `W` by `W`, larger where a tree or a list needs it.
+    size: Vec2,
+    /// Nodes are boxes, not circles.
+    boxed: bool,
     points: Vec<(f32, f32)>,
     /// Half a node's width and height.
     half: (f32, f32),
@@ -164,11 +173,35 @@ impl Drawing {
             GraphKind::Tree | GraphKind::List | GraphKind::Trie => PAD + 10.,
             _ => PAD,
         };
-        let points: Vec<_> = positions(g.kind.as_str(), g.nodes.len(), &slots, g.rows.zip(g.cols))
-            .into_iter()
-            .map(|(x, y)| (pad + x * (W - 2. * pad), pad + y * (W - 2. * pad)))
-            .collect();
-        let list = g.kind == GraphKind::List;
+        let n = g.nodes.len();
+        let list =
+            g.kind == GraphKind::List || g.kind == GraphKind::Tree && is_doubly_linked(n, &slots);
+        let cells = match g.kind {
+            _ if list => Some((chains(n, &slots), COLUMN, 60.)),
+            GraphKind::Tree | GraphKind::Trie => Some((tree(n, &slots), 28., 56.)),
+            _ => None,
+        };
+        let mut size = Vec2::splat(W);
+        let points: Vec<_> = match cells {
+            // At least so far apart that nodes and what is written by them
+            // stay clear of each other, and at most twice that.
+            Some((cells, across, down)) => {
+                let (cols, rows) = extent(&cells);
+                let step = |n: f32, least: f32| {
+                    ((W - 2. * pad) / (n - 1.).max(1.)).clamp(least, 2. * least)
+                };
+                let (dx, dy) = (step(cols, across), step(rows, down));
+                let span = vec2((cols - 1.) * dx, (rows - 1.) * dy);
+                size = size.max(span + Vec2::splat(2. * pad));
+                let from = (size - span) / 2.;
+                let place = |(x, y): (f32, f32)| (from.x + x * dx, from.y + y * dy);
+                cells.into_iter().map(place).collect()
+            }
+            None => positions(g.kind.as_str(), n, &slots, g.rows.zip(g.cols))
+                .into_iter()
+                .map(|(x, y)| (pad + x * (W - 2. * pad), pad + y * (W - 2. * pad)))
+                .collect(),
+        };
         let full = if list {
             (BOX.x / 2., BOX.y / 2.)
         } else {
@@ -182,7 +215,7 @@ impl Drawing {
 
         let mut cues = vec![NodeCues::default(); points.len()];
         let o = &g.overlays;
-        let boxed = matches!(g.kind, GraphKind::Grid | GraphKind::List);
+        let boxed = list || g.kind == GraphKind::Grid;
         let mut mark = |list: &[String], set: fn(&mut NodeCues)| {
             for i in list.iter().filter_map(|id| ids.get(id.as_str())) {
                 set(&mut cues[*i])
@@ -323,7 +356,7 @@ impl Drawing {
         let clear = |notes: &[Note]| {
             notes.iter().enumerate().all(|(i, a)| {
                 a.at.left >= 0.
-                    && a.at.right <= W
+                    && a.at.right <= size.x
                     && !notes[i + 1..].iter().any(|b| overlaps(&a.at, &b.at))
                     && !nodes.iter().any(|b| overlaps(&a.at, b))
             })
@@ -363,6 +396,8 @@ impl Drawing {
         let routes = route(&points, outline, &links, &taken);
         let routes = ends.iter().map(|e| e.0).zip(routes).collect();
         Drawing {
+            size,
+            boxed,
             points,
             half,
             text,
@@ -516,17 +551,17 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
     // box, centred.
     let svg = Rect::from_center_size(
         canvas.center(),
-        vec2(canvas.width().min(MAX), canvas.height().min(MAX)),
+        canvas.size().min(d.size.max(Vec2::splat(W)) * (MAX / W)),
     );
-    let k = svg.width().min(svg.height()) / W;
-    let view = Rect::from_center_size(svg.center(), vec2(W, W) * k);
+    let k = (svg.width() / d.size.x).min(svg.height() / d.size.y);
+    let view = Rect::from_center_size(svg.center(), d.size * k);
     rec.node(|| "graph.canvas".into(), svg, NodeStyle::new());
     let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     // viewBox → screen.
     let at = |(x, y): (f32, f32)| view.min + vec2(x, y) * k;
     let area_of =
         |r: &layout::Rect| Rect::from_min_max(at((r.left, r.top)), at((r.right, r.bottom)));
-    let boxed = matches!(g.kind, GraphKind::Grid | GraphKind::List);
+    let boxed = d.boxed;
     let font = FontSpec::mono(12.);
     let sfont = FontSpec::mono(12. * d.text * k);
     let text_h = layout::normal_line(sfont.size);
@@ -617,6 +652,12 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
             selected: state.selected.as_ref() == Some(&n.id),
             ..d.cues[i]
         });
+        // No line shows through a faint node.
+        if boxed {
+            p.rect_filled(r, 0., T::PANEL);
+        } else {
+            p.circle_filled(c, r.width() / 2., T::PANEL);
+        }
         let mut np = p.clone();
         np.multiply_opacity(look.opacity);
         if boxed {
@@ -669,7 +710,8 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
     if let Some(t) = &d.caption {
         let w = t.chars().count() as f32 * 0.6 * sfont.size;
         let c = view.min + vec2(w / 2., text_h / 2.);
-        label(&p, rec, &|| "graph.caption".into(), c, t, None);
+        let back = Rect::from_center_size(c, vec2(w, text_h));
+        label(&p, rec, &|| "graph.caption".into(), c, t, Some(back));
     }
     if let Some(id) = clicked {
         state.selected = Some(id)
@@ -751,7 +793,11 @@ mod tests {
                     n.at
                 );
             }
-            assert!(n.at.top >= 0. && n.at.bottom <= W, "{} is cut", n.text);
+            assert!(
+                n.at.top >= 0. && n.at.bottom <= d.size.y,
+                "{} is cut",
+                n.text
+            );
         }
     }
 
@@ -800,6 +846,77 @@ mod tests {
             let d = Drawing::new(&scene(kind, n, &next));
             assert_eq!(d.routes.len(), n - 1);
             assert!(d.routes.iter().all(|(_, r)| r.path != Path::Hidden));
+        }
+    }
+
+    /// A tree of the size of an exercise keeps its nodes at full size, each
+    /// clear of the others and of what is written by them.
+    #[test]
+    fn the_nodes_of_a_tree_keep_their_size() {
+        // 50, 25, 75, 60, 90, 80, 95, 85, 78, 83, 87 put into a search tree.
+        let edges = [
+            (0, 1, 0),
+            (0, 2, 1),
+            (2, 3, 0),
+            (2, 4, 1),
+            (4, 5, 0),
+            (4, 6, 1),
+            (5, 7, 1),
+            (5, 8, 0),
+            (7, 9, 0),
+            (7, 10, 1),
+        ];
+        let pairs: Vec<_> = edges.iter().map(|e| (e.0, e.1)).collect();
+        let mut g = scene(GraphKind::Tree, 11, &pairs);
+        for (e, slot) in g.edges.iter_mut().zip(edges) {
+            e.slot = Some(slot.2)
+        }
+        g.overlays.order = (0..11).map(|i| (i.to_string(), i + 1)).collect();
+        let d = Drawing::new(&g);
+        assert_eq!(d.half, (NODE_R, NODE_R));
+        covers_no_node(&d);
+        for (a, b, slot) in edges {
+            assert_eq!(d.points[b].0 < d.points[a].0, slot == 0, "{a} to {b}");
+            assert!(d.points[b].1 > d.points[a].1);
+        }
+    }
+
+    /// `next` and `prev` between the same nodes are a list, not a tree with
+    /// no root.
+    #[test]
+    fn a_doubly_linked_list_is_a_row_of_boxes() {
+        for n in [2, 5, 18] {
+            let edges: Vec<_> = (1..n).flat_map(|i| [(i - 1, i), (i, i - 1)]).collect();
+            let mut g = scene(GraphKind::Tree, n, &edges);
+            for (k, e) in g.edges.iter_mut().enumerate() {
+                e.slot = Some(k % 2)
+            }
+            let d = Drawing::new(&g);
+            assert!(d.boxed);
+            assert_eq!(d.half, (BOX.x / 2., BOX.y / 2.));
+            for w in d.points.windows(2) {
+                assert!(w[1].0 - w[0].0 > BOX.x + 10. && w[0].1 == w[1].1);
+            }
+            assert!(d.routes.iter().all(|(_, r)| r.path != Path::Hidden));
+        }
+    }
+
+    /// A node that leads to itself shows it, whatever is written by it.
+    #[test]
+    fn a_loop_keeps_clear_of_what_is_written() {
+        let mut g = scene(GraphKind::Matrix, 5, &[(0, 0), (0, 1)]);
+        g.edges[0].weight = Some(7);
+        g.dist_name = Some("dist".into());
+        g.dist = (0..5).map(|i| (i.to_string(), "0".into())).collect();
+        let d = Drawing::new(&g);
+        let Path::Curve(points) = &d.routes[0].1.path else {
+            panic!()
+        };
+        for n in &d.notes {
+            let inside = |p: &(f32, f32)| {
+                n.at.left < p.0 && p.0 < n.at.right && n.at.top < p.1 && p.1 < n.at.bottom
+            };
+            assert!(!points.iter().any(inside), "{} covers the loop", n.text);
         }
     }
 }

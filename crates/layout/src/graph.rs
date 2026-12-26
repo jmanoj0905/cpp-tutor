@@ -10,6 +10,132 @@ fn fraction(i: usize, n: usize) -> f32 {
         i as f32 / (n - 1) as f32
     }
 }
+type Edges<'a> = &'a [(usize, usize, Option<usize>)];
+
+/// How many columns and rows cells take.
+pub fn extent(cells: &[Point]) -> (f32, f32) {
+    let most = |of: fn(&Point) -> f32| cells.iter().map(of).fold(0., f32::max) + 1.;
+    (most(|c| c.0), most(|c| c.1))
+}
+
+/// Whether every node has at most two neighbours and some lead back: a
+/// doubly linked list, which goes along a line.
+pub fn is_doubly_linked(n: usize, edges: Edges) -> bool {
+    let pairs: std::collections::HashSet<_> = edges
+        .iter()
+        .filter(|e| e.0 < n && e.1 < n && e.0 != e.1)
+        .map(|e| (e.0, e.1))
+        .collect();
+    let mut neighbours = vec![0; n];
+    for &(a, b) in &pairs {
+        if a < b || !pairs.contains(&(b, a)) {
+            neighbours[a] += 1;
+            neighbours[b] += 1;
+        }
+    }
+    let back = pairs.iter().filter(|(a, b)| pairs.contains(&(*b, *a)));
+    // A pointer up to the parent makes a small tree look like one too, but
+    // there it is one pointer of three.
+    back.count() * 3 >= pairs.len() * 2 && !pairs.is_empty() && neighbours.iter().all(|&k| k <= 2)
+}
+
+/// Lists, a row each, in columns.
+pub fn chains(n: usize, edges: Edges) -> Vec<Point> {
+    let mut near = vec![Vec::new(); n];
+    let mut led = vec![false; n];
+    for &(from, to, _) in edges {
+        if from < n && to < n && from != to {
+            near[from].push(to);
+            led[to] = true;
+        }
+    }
+    let ends = (0..n).filter(|&i| near[i].iter().all(|x| *x == near[i][0]) && !near[i].is_empty());
+    let starts: Vec<_> = (0..n)
+        .filter(|&i| !led[i])
+        .chain(ends)
+        .chain(0..n)
+        .collect();
+    let mut seen = vec![false; n];
+    let mut at = vec![(0., 0.); n];
+    let mut row = 0.;
+    for start in starts {
+        let (mut next, mut col) = (Some(start), 0.);
+        while let Some(i) = next.filter(|&i| !seen[i]) {
+            seen[i] = true;
+            at[i] = (col, row);
+            col += 1.;
+            next = near[i].iter().copied().find(|&j| !seen[j]);
+        }
+        if col > 0. {
+            row += 1.
+        }
+    }
+    at
+}
+
+/// Trees side by side, in columns and rows. No two nodes share a column
+/// unless one leads down to the other: a node stands between its left and
+/// its right subtree, or over the middle of its children.
+pub fn tree(n: usize, edges: Edges) -> Vec<Point> {
+    let mut children = vec![Vec::new(); n];
+    let mut root = vec![true; n];
+    for &(from, to, slot) in edges {
+        if from < n && to < n && from != to {
+            children[from].push((to, slot));
+            root[to] = false;
+        }
+    }
+    enum Do {
+        Enter(usize, f32),
+        Place(usize),
+        Over(usize, Vec<usize>),
+    }
+    let mut seen = vec![false; n];
+    let mut at = vec![(0., 0.); n];
+    let mut col = 0.;
+    // A cycle has no root: it starts anywhere.
+    let roots: Vec<_> = (0..n).filter(|&i| root[i]).chain(0..n).collect();
+    for start in roots {
+        if std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        let mut work = vec![Do::Enter(start, 0.)];
+        while let Some(w) = work.pop() {
+            match w {
+                Do::Enter(i, depth) => {
+                    at[i].1 = depth;
+                    let mut own = Vec::new();
+                    for &(j, slot) in &children[i] {
+                        if !std::mem::replace(&mut seen[j], true) {
+                            own.push((j, slot))
+                        }
+                    }
+                    let enter = |j: &usize| Do::Enter(*j, depth + 1.);
+                    let sided = own.iter().any(|c| c.1.is_some());
+                    if sided || own.is_empty() {
+                        type Side = Vec<(usize, Option<usize>)>;
+                        let (left, right): (Side, Side) =
+                            own.iter().copied().partition(|c| c.1 == Some(0));
+                        work.extend(right.iter().rev().map(|c| enter(&c.0)));
+                        work.push(Do::Place(i));
+                        work.extend(left.iter().rev().map(|c| enter(&c.0)));
+                    } else {
+                        let own: Vec<_> = own.into_iter().map(|c| c.0).collect();
+                        work.push(Do::Over(i, own.clone()));
+                        work.extend(own.iter().rev().map(enter));
+                    }
+                }
+                Do::Place(i) => {
+                    at[i].0 = col;
+                    col += 1.
+                }
+                Do::Over(i, own) => at[i].0 = (at[own[0]].0 + at[own[own.len() - 1]].0) / 2.,
+            }
+        }
+    }
+    at
+}
+
 pub fn positions(
     kind: &str,
     n: usize,
@@ -20,80 +146,17 @@ pub fn positions(
         return vec![];
     }
     if matches!(kind, "tree" | "trie" | "list") {
-        let mut children = vec![Vec::new(); n];
-        let mut root = vec![true; n];
-        for &(from, to, slot) in edges {
-            if from < n && to < n {
-                children[from].push((to, slot));
-                root[to] = false;
-            }
-        }
-        let mut seen = vec![false; n];
-        let mut pos = vec![(0.5, 0.5); n];
-        let roots = (0..n).filter(|&i| root[i]);
-        if kind == "list" {
-            let mut chains = Vec::new();
-            for start in roots.chain(0..n) {
-                if seen[start] {
-                    continue;
-                }
-                let mut chain = Vec::new();
-                let mut next = Some(start);
-                while let Some(i) = next {
-                    if std::mem::replace(&mut seen[i], true) {
-                        break;
-                    }
-                    chain.push(i);
-                    next = children[i].first().map(|e| e.0);
-                }
-                chains.push(chain);
-            }
-            let len = chains.iter().map(Vec::len).max().unwrap_or(1);
-            for (r, chain) in chains.iter().enumerate() {
-                for (c, &i) in chain.iter().enumerate() {
-                    pos[i] = (fraction(c, len), fraction(r, chains.len()));
-                }
-            }
+        let cells = if kind == "list" {
+            chains(n, edges)
         } else {
-            let mut bands = vec![];
-            let mut depth = 0;
-            for start in roots {
-                let mut row = vec![(start, Some(0.5))];
-                seen[start] = true;
-                let mut band = vec![];
-                let mut d = 0;
-                let mut half = 0.25;
-                while !row.is_empty() {
-                    let mut next = vec![];
-                    for (index, &(i, x)) in row.iter().enumerate() {
-                        band.push((i, x.unwrap_or_else(|| fraction(index, row.len())), d));
-                        for &(j, slot) in &children[i] {
-                            if std::mem::replace(&mut seen[j], true) {
-                                continue;
-                            }
-                            let child_x =
-                                slot.map(|s| x.unwrap_or(0.5) + if s == 0 { -half } else { half });
-                            next.push((j, child_x));
-                        }
-                    }
-                    depth = depth.max(d);
-                    d += 1;
-                    half /= 2.;
-                    row = next;
-                }
-                bands.push(band);
-            }
-            let total = bands.iter().map(Vec::len).sum::<usize>().max(1) as f32;
-            let mut left = 0.;
-            for band in bands {
-                let width = band.len() as f32 / total;
-                for (i, x, d) in band {
-                    pos[i] = (left + x * width, fraction(d, depth + 1));
-                }
-                left += width;
-            }
-        }
-        return pos;
+            tree(n, edges)
+        };
+        let (cols, rows) = extent(&cells);
+        let part = |at: f32, n: f32| if n <= 1. { 0.5 } else { at / (n - 1.) };
+        return cells
+            .into_iter()
+            .map(|(x, y)| (part(x, cols), part(y, rows)))
+            .collect();
     }
     if kind == "grid" || n > CIRCLE_MAX {
         let cols = (n as f32).sqrt().ceil() as usize;
@@ -221,6 +284,10 @@ pub fn route(at: &[Point], outline: Outline, links: &[Link], taken: &[Rect]) -> 
         let sum = at.iter().fold((0., 0.), |s, p| (s.0 + p.0, s.1 + p.1));
         (sum.0 / n, sum.1 / n)
     };
+    let smallest = match outline {
+        Outline::Circle(r) => r,
+        Outline::Box(w, h) => w.min(h),
+    };
     let mut placed: Vec<Rect> = Vec::new();
     let mut place = |size: Option<(f32, f32)>, spots: &mut dyn Iterator<Item = Point>| {
         let size = size?;
@@ -252,11 +319,26 @@ pub fn route(at: &[Point], outline: Outline, links: &[Link], taken: &[Rect]) -> 
         .map(|l| {
             let (a, b) = (at[l.from], at[l.to]);
             if l.from == l.to {
-                // Away from the other nodes, or up.
+                // Away from the other nodes, or up; turned where something
+                // is written.
                 let (mut out, len) = toward(mid, a);
                 if len < 1. {
                     out = (0., -1.);
                 }
+                let free = |out: &Point| {
+                    let c = along(a, *out, border(a, a, *out, outline) + LOOP_R * 0.6);
+                    let r = around(c, (2. * LOOP_R, 2. * LOOP_R));
+                    let own = |t: &Rect| {
+                        t.left <= a.0 && a.0 <= t.right && t.top <= a.1 && a.1 <= t.bottom
+                    };
+                    !taken.iter().any(|t| !own(t) && overlap(t, &r))
+                };
+                let turned = (0..8).map(|i| {
+                    let by = [0., 1., -1., 2., -2., 3., -3., 4.][i] * TAU / 8.;
+                    let (s, c) = by.sin_cos();
+                    (out.0 * c - out.1 * s, out.0 * s + out.1 * c)
+                });
+                out = turned.into_iter().find(free).unwrap_or(out);
                 let c = along(a, out, border(a, a, out, outline) + LOOP_R * 0.6);
                 let from = out.1.atan2(out.0) + TAU / 2.;
                 let inside = |p: Point| {
@@ -295,7 +377,7 @@ pub fn route(at: &[Point], outline: Outline, links: &[Link], taken: &[Rect]) -> 
                 };
             }
             let side = if l.directed && both.contains(&(l.to, l.from)) {
-                APART
+                APART.min(0.6 * smallest)
             } else {
                 0.
             };

@@ -158,7 +158,7 @@ fn tree() -> Vec<Entry> {
         entry(Swatch::Text("→ 3", T::INK), "what the call returned"),
         entry(
             Swatch::Text("→ ?", T::INK),
-            "it returned a value not recorded",
+            "no result known: it threw, or it was not recorded",
         ),
     ]
 }
@@ -180,7 +180,7 @@ fn log() -> Vec<Entry> {
         entry(Swatch::Text("→ 3", T::INK), "what the call returned"),
         entry(
             Swatch::Text("→ ?", T::INK),
-            "it returned a value not recorded",
+            "no result known: it threw, or it was not recorded",
         ),
         entry(
             Swatch::Text("(2 …)", T::INK),
@@ -260,6 +260,19 @@ fn graph() -> Vec<Entry> {
         entry(node(reached, true), "a word ends here"),
         entry(edge(false), "an edge, and its direction"),
         entry(edge(true), "between two current nodes"),
+        entry(
+            {
+                let l = graph_panel::edge_look(false, true);
+                Swatch::Line {
+                    width: l.width,
+                    color: l.color,
+                    opacity: 1.,
+                    dashed: l.dashed,
+                    arrow: None,
+                }
+            },
+            "to a node that does not exist",
+        ),
         entry(
             Swatch::Text("#2", T::INK),
             "the order nodes were reached in",
@@ -351,7 +364,12 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder, area: Rect, view: View, mode
         text_x + longest.unwrap_or(0) as f32 * CHAR_W + PAD + CLOSE,
         rows.len() as f32 * ROW_H + 2. * PAD,
     );
-    let at = pos2((area.right() - 8. - size.x).max(area.left()), area.top());
+    // Out over the code rather than out of the window.
+    let window = ctx.content_rect().shrink(8.);
+    let at = pos2(
+        (area.right() - 8. - size.x).max(window.left()),
+        area.top().min(window.bottom() - size.y).max(window.top()),
+    );
     let r = Rect::from_min_size(at, size);
     Area::new(Id::new("legend"))
         .order(Order::Middle)

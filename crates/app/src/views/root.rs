@@ -97,6 +97,10 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
     });
     for a in actions {
         if a == Action::Stop {
+            if super::legend::is_open(ctx) {
+                super::legend::set_open(ctx, false);
+                continue;
+            }
             let p = &mut s.panels;
             // An open inspector takes Esc before Stop does (`useEscape`).
             let closed = match p.view {

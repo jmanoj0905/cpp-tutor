@@ -12,14 +12,31 @@ fn basic_layouts() {
 }
 #[test]
 fn tree_slots_forests_and_cycles() {
-    assert_eq!(
-        positions("tree", 2, &[(0, 1, Some(1))], None),
-        [(0.5, 0.), (0.75, 1.)]
-    );
+    let right = positions("tree", 2, &[(0, 1, Some(1))], None);
+    assert_eq!(right, [(0., 0.), (1., 1.)]);
+    let left = positions("tree", 2, &[(0, 1, Some(0))], None);
+    assert_eq!(left, [(1., 0.), (0., 1.)]);
+    // Each node of a deep tree has a column of its own.
+    let slots: Vec<_> = (1..31)
+        .map(|i| ((i - 1) / 2, i, Some((i + 1) % 2)))
+        .collect();
+    let mut cols: Vec<_> = tree(31, &slots).iter().map(|c| c.0 as usize).collect();
+    cols.sort();
+    assert!(cols.into_iter().eq(0..31));
+    // A ring of pointers has no root, and still a place for every node.
+    let ring = tree(3, &[(0, 1, None), (1, 2, None), (2, 0, None)]);
+    assert_eq!(ring.iter().map(|c| c.1).collect::<Vec<_>>(), [0., 1., 2.]);
     let p = positions("trie", 4, &[(0, 1, None), (0, 2, None)], None);
     assert!(p[1].0 < p[0].0 && p[2].0 > p[0].0 && p[3].0 > p[2].0);
     let list = positions("list", 3, &[(0, 1, None), (1, 0, None)], None);
     assert_eq!(list, [(0., 1.), (1., 1.), (0., 0.)]);
+    // From one end to the other, wherever the nodes were made.
+    let both = [(1, 0), (0, 1), (0, 2), (2, 0)].map(|(a, b)| (a, b, None));
+    assert!(is_doubly_linked(3, &both));
+    assert_eq!(chains(3, &both), [(1., 0.), (0., 0.), (2., 0.)]);
+    // Children that know their parent are still a tree.
+    let up = [(0, 1), (1, 0), (0, 2), (2, 0), (0, 3), (3, 0)].map(|(a, b)| (a, b, None));
+    assert!(!is_doubly_linked(4, &up));
 }
 
 const R: f32 = 14.;

@@ -116,8 +116,14 @@ pub fn show(
     });
     let steps = match node.exit_step {
         Some(e) => format!(
-            "called at step {} · returned at step {}",
+            "called at step {} · {} at step {}",
             step_number(node.enter_step),
+            // One that threw did not return.
+            if node.result == CallResult::Unknown {
+                "left"
+            } else {
+                "returned"
+            },
             step_number(e)
         ),
         None => format!("called at step {}", step_number(node.enter_step)),
