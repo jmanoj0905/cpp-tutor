@@ -37,6 +37,7 @@ fn compile_error_marks_line_and_stays_in_edit() {
         compile_error: Some(CompileError {
             message: "expected ;".into(),
             line: Some(5),
+            ..Default::default()
         }),
         end_error: None,
         stages: None,
