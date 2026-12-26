@@ -7,6 +7,7 @@ pub mod connectors;
 pub mod divider;
 pub mod dp_panel;
 pub mod editor_pane;
+mod errors;
 pub(crate) mod files;
 pub mod graph_panel;
 pub mod heap_tree;

@@ -1,4 +1,4 @@
-use super::{ask, code_pane, divider, editor_pane::Editor, help, palette, topbar, vcr};
+use super::{ask, code_pane, divider, editor_pane::Editor, errors, help, palette, topbar, vcr};
 use crate::{
     keymap::*,
     run::{reads_stdin, RunState},
@@ -175,6 +175,9 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 }
                 area.min.y += 45.;
             }
+            if matches!(s.run, RunState::CompileError(_)) {
+                area.min.y += errors::show(ui, s, area)
+            }
             if let Some(msg) = error_message(s) {
                 area.min.y += error_banner(ui, &mut s.scene, area.min, area.width(), &msg);
             }
@@ -248,7 +251,6 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
 /// not work (a file that would not open, say).
 fn error_message(s: &AppState) -> Option<String> {
     match &s.run {
-        RunState::CompileError(e) => Some(e.message.clone()),
         RunState::Failed(message) => Some(message.clone()),
         _ => s.error.clone(),
     }
