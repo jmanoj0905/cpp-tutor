@@ -121,6 +121,9 @@ pub enum DpChip {
 pub struct MemoryOptions<'a> {
     /// The stack pane's share of the panes (`--mem-split`, 0.2 to 0.8).
     pub split: f32,
+    /// Number of newer and older callers outside this bounded window.
+    pub skipped: (usize, usize),
+    pub page: usize,
     pub caller_open: &'a dyn Fn(usize) -> bool,
     pub address: &'a dyn Fn(u32) -> bool,
     pub event_step: &'a dyn Fn(u32) -> Option<usize>,
@@ -318,6 +321,8 @@ impl Default for MemoryOptions<'_> {
     fn default() -> Self {
         MemoryOptions {
             split: 0.5,
+            skipped: (0, 0),
+            page: 0,
             caller_open: &|_| false,
             address: &|_| false,
             event_step: &|_| None,
@@ -472,6 +477,7 @@ pub struct MemoryLayout {
     /// `.panes > .divider`.
     pub divider: Rect,
     pub frames: Vec<FrameLayout>,
+    pub pages: Vec<(Rect, usize, String)>,
     pub boxes: Vec<BoxLayout>,
     pub chips: Vec<ChipLayout>,
     pub more: Vec<MoreLayout>,
@@ -1592,6 +1598,21 @@ pub fn layout_memory(
         let only_title = folded && vis.is_empty();
         if n > 0 {
             y += px(10.);
+        }
+        let (near, far) = opts.skipped;
+        let gap = if n == 1 && near > 0 {
+            Some((
+                opts.page.saturating_sub(1),
+                format!("↑ {near} newer callers"),
+            ))
+        } else if frame == Some(0) && far > 0 {
+            Some((opts.page + 1, format!("↓ {far} older callers")))
+        } else {
+            None
+        };
+        if let Some((page, label)) = gap {
+            e.out.pages.push((rect(fx, y, fw, px(22.)), page, label));
+            y += px(28.);
         }
         let open = frame.is_some_and(|f| (opts.internals)(f));
         let cells_top = y + px(1.) + header_h + px(4.);

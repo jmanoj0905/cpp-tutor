@@ -21,6 +21,7 @@ use tracelog::{Arch, LogWriter, StepRec};
 
 fn key(name: &'static str, fp: u64, depth: u16, line: i32) -> FrameKey<'static> {
     FrameKey {
+        location: Default::default(),
         func: None,
         name,
         frame_id: FrameId { fp, depth },

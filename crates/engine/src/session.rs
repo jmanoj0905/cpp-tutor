@@ -21,6 +21,7 @@ use crate::{blocks::Blocks, output::Output, LiveSession};
 /// An owned frame key retained by [`SessionRow`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionFrameKey {
+    pub location: crate::steps::FrameLocation,
     pub func: Option<crate::dwarf::FuncId>,
     pub name: Arc<str>,
     pub frame_id: FrameId,
@@ -178,6 +179,7 @@ impl SessionRow {
                 .frames
                 .iter()
                 .map(|f| FrameKey {
+                    location: f.location,
                     func: f.func,
                     name: name(&f.name),
                     frame_id: f.frame_id,
@@ -478,6 +480,61 @@ impl Session {
     pub fn event_step(&self, raw: u32) -> Option<usize> {
         let i = self.rows.partition_point(|r| r.raw < raw);
         (i < self.rows()).then_some(i)
+    }
+
+    /// Materialize only the requested caller depths (outermost first)
+    /// and the running frame. The shared stack provides O(1) access to
+    /// each saved call site, including callers thousands of frames away.
+    pub fn memory_page(
+        &self,
+        i: usize,
+        callers: Range<usize>,
+        arena: &mut CellArena,
+    ) -> VisualMemory {
+        let r = self.row(i);
+        let top = r.frames.len() - 1;
+        if callers.start <= 1 && callers.end >= top {
+            return self.model_at(i, arena);
+        }
+        let mut row = StepRow {
+            raw: r.raw,
+            line: r.line,
+            event: r.event,
+            ret_value: r.ret_value,
+            error: None,
+            stdout_len: r.stdout_len,
+            frames: Default::default(),
+            frame_source: Default::default(),
+        };
+        let mut add = |d: usize| {
+            let f = &r.frames[d];
+            row.frames.push(FrameKey {
+                location: f.location,
+                func: f.func,
+                name: &f.name,
+                frame_id: f.frame_id,
+                line: f.line,
+            });
+            row.frame_source.push(r.frame_source[d]);
+        };
+        if top > 0 {
+            add(0)
+        }
+        for d in callers.start.max(1)..callers.end.min(top) {
+            add(d)
+        }
+        add(top);
+        let inp = Inputs {
+            trace: &self.trace,
+            model: &self.program.model,
+            syms: &self.program.syms,
+            sites: &self.sites,
+        };
+        let mem = self.trace.seek(r.raw as usize);
+        self.decoder
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .decode_indexed(inp, &row, &mem, arena, true)
     }
 
     /// Decode one row into the caller's reusable arena.

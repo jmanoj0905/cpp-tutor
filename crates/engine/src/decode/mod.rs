@@ -833,6 +833,17 @@ impl StepDecoder {
         mem: &MemoryView,
         arena: &mut CellArena,
     ) -> VisualMemory {
+        self.decode_indexed(inp, row, mem, arena, false)
+    }
+
+    pub(crate) fn decode_indexed(
+        &mut self,
+        inp: Inputs,
+        row: &StepRow,
+        mem: &MemoryView,
+        arena: &mut CellArena,
+        indexed: bool,
+    ) -> VisualMemory {
         let mut a = std::mem::take(arena);
         a.clear();
         let st = &mut self.st;
@@ -856,7 +867,39 @@ impl StepDecoder {
         } = inp;
         let raw = row.raw as usize;
         let floor = stack_floor(trace, raw);
-        let frames = frames_at(trace, model, syms, sites, raw, mem);
+        let load_frames = |step: usize, view: &MemoryView| {
+            if !indexed {
+                return frames_at(trace, model, syms, sites, step, view);
+            }
+            let mut frames = SmallVec::new();
+            for (index, &key) in row.frames.iter().enumerate() {
+                if index + 1 == row.frames.len() {
+                    if let Some(f) = crate::frames::innermost_at(
+                        trace,
+                        model,
+                        syms,
+                        sites,
+                        step,
+                        view,
+                        key.frame_id.depth,
+                    ) {
+                        frames.push(f)
+                    }
+                } else {
+                    let loc = key.location;
+                    let regs = Regs {
+                        pc: loc.pc,
+                        sp: loc.sp,
+                        cfa: loc.cfa,
+                        arch: trace.arch(),
+                        fp: key.frame_id.fp,
+                    };
+                    frames.push(crate::frames::resolve(key, regs, model, view));
+                }
+            }
+            frames
+        };
+        let frames = load_frames(raw, mem);
 
         // ---- globals ----
         let mut gl: SmallVec<[(&str, TypeId, u64); 16]> = SmallVec::new();
@@ -923,7 +966,7 @@ impl StepDecoder {
                 let s = src as usize;
                 if other.as_ref().is_none_or(|o| o.0 != src) {
                     let m2 = trace.seek(s);
-                    let f2 = frames_at(trace, model, syms, sites, s, &m2);
+                    let f2 = load_frames(s, &m2);
                     other = Some((src, m2, f2));
                 }
                 let (_, m2, f2) = other.as_ref().unwrap();

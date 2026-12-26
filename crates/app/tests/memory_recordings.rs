@@ -133,3 +133,53 @@ int main(){
         );
     }
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn deep_stack_decodes_only_a_page_and_the_running_frame() {
+    let s = std::sync::Arc::new(record(
+        r#"int descend(int n,int &answer) {
+    if (!n) return answer;
+    return descend(n-1,answer);
+}
+int main() {
+    int value=8;
+    return descend(300,value);
+}"#,
+    ));
+    let i = (0..s.rows())
+        .max_by_key(|&i| s.row(i).frames.len())
+        .unwrap();
+    assert!(s.row(i).frames.len() > 250);
+    let mut frames = cpp_tutor_app::frames::Frames::default();
+    let ctx = eframe::egui::Context::default();
+    let (f, _) = frames.show(&ctx, &s, i, 714., 12.).unwrap();
+    assert!(
+        f.model.frames.len() <= 34,
+        "decoded {} frames",
+        f.model.frames.len()
+    );
+    assert_eq!(layout::MemoryLayout::frame_name(&f.model, 0), "main()");
+    let answer = local(&f.model, "answer");
+    assert_eq!(
+        f.geometry.destinations.get(&answer),
+        Some(&f.model.frames[0].cells.start)
+    );
+
+    assert_eq!(f.geometry.pages[0].1, 1);
+    let page = s.memory_page(i, 20..36, &mut CellArena::default());
+    assert_eq!(page.frames.len(), 18);
+    let full = s.model_at(i, &mut CellArena::default());
+    for (fi, frame) in page.frames[1..17].iter().enumerate() {
+        let actual = page.cells.cells(frame.cells);
+        let expected = full.cells.cells(full.frames[fi + 20].cells);
+        assert_eq!(actual.len(), expected.len());
+        for (a, b) in actual.iter().zip(expected) {
+            assert_eq!(page.cells.get(a.id), full.cells.get(b.id));
+            assert_eq!(
+                page.cells.get(a.display_value),
+                full.cells.get(b.display_value)
+            );
+        }
+    }
+}

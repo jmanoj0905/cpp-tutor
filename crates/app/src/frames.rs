@@ -78,6 +78,7 @@ pub struct ViewState {
     pub on: HashSet<String>,
     pub expanded: HashSet<String>,
     pub callers: HashSet<String>,
+    pub caller_page: usize,
     pub addresses: HashSet<String>,
     pub internals: HashSet<String>,
     pub split: Option<f32>,
@@ -100,11 +101,16 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     let (mut arena, mut spare) = old
         .map(|f| (f.model.into_arena(), f.spare))
         .unwrap_or_default();
-    let mut model = session.model_at(key.step, &mut arena);
+    const PAGE: usize = 16;
+    let top = session.row(key.step).frames.len() - 1;
+    let page = view.caller_page.min(top.saturating_sub(2) / PAGE);
+    let end = top - page * PAGE;
+    let callers = end.saturating_sub(PAGE).max(1)..end;
+    let mut model = session.memory_page(key.step, callers.clone(), &mut arena);
     let prev = key
         .step
         .checked_sub(1)
-        .map(|i| session.model_at(i, &mut spare));
+        .map(|i| session.memory_page(i, callers.clone(), &mut spare));
     let changes = changed(prev.as_ref(), &model);
     if let Some(m) = prev {
         spare = m.into_arena()
@@ -251,6 +257,8 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
         key.width,
         &MemoryOptions {
             split: view.split.unwrap_or(0.5),
+            page,
+            skipped: (top - end, callers.start - 1),
             caller_open: &|i| view.callers.contains(model.cells.get(model.frames[i].id)),
             address: &|i| view.addresses.contains(id(i)),
             event_step: &|raw| session.event_step(raw),
@@ -292,6 +300,10 @@ pub struct Frames {
     scheduler: StepScheduler,
 }
 impl Frames {
+    pub fn set_caller_page(&mut self, page: usize) {
+        self.view.caller_page = page;
+        self.revision += 1;
+    }
     pub fn toggle_caller(&mut self, id: String) {
         if !self.view.callers.remove(&id) {
             self.view.callers.insert(id);

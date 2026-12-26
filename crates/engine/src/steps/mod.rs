@@ -73,9 +73,19 @@ impl Event {
     }
 }
 
+/// The indexed call site for resolving a caller independently of depth.
+/// Its frame pointer is already in FrameId.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameLocation {
+    pub pc: u64,
+    pub sp: u64,
+    pub cfa: Option<u64>,
+}
+
 /// What identifies a frame to the step rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameKey<'a> {
+    pub location: FrameLocation,
     pub func: Option<FuncId>,
     /// The frame's function name (`???` outside the executable).
     pub name: &'a str,
@@ -88,6 +98,11 @@ pub struct FrameKey<'a> {
 impl<'a> From<&Frame<'a>> for FrameKey<'a> {
     fn from(f: &Frame<'a>) -> Self {
         FrameKey {
+            location: FrameLocation {
+                pc: f.pc,
+                sp: f.sp,
+                cfa: f.cfa,
+            },
             func: f.func,
             name: f.name,
             frame_id: f.frame_id,

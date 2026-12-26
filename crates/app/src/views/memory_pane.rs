@@ -51,6 +51,7 @@ pub enum MemoryAction {
     /// "▸ N internals" on this frame id.
     Internals(String),
     Caller(String),
+    CallerPage(usize),
     Address(String),
     /// The stack/heap divider: a new share, or `None` (double click) for
     /// half and half.
@@ -260,6 +261,31 @@ pub fn paint_with(
             }
             // Running frame first, then callers and globals.
             let header_font = FontSpec::new(TITLE_PX * k, 700);
+            for (r, page, text) in &layout.pages {
+                let r = at(*r);
+                css_text(
+                    &painter,
+                    r.min,
+                    text,
+                    header_font,
+                    0.,
+                    r.height(),
+                    Theme::BLUE,
+                    None,
+                );
+                rec.node(
+                    || format!("stack.page[{page}]"),
+                    r,
+                    NodeStyle::new().text(text, header_font, Theme::BLUE),
+                );
+                let hit = ui
+                    .interact(r, Id::new(("stack-page", *page)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Inspect another page of callers at this step");
+                if hit.clicked() {
+                    action = Some(MemoryAction::CallerPage(*page));
+                }
+            }
             for f in &layout.frames {
                 let r = at(f.rect);
                 if !painter.clip_rect().intersects(r) {

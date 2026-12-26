@@ -726,7 +726,7 @@ pub(crate) fn innermost_at<'a>(
     Some(frame)
 }
 
-fn resolve<'a>(
+pub(crate) fn resolve<'a>(
     key: FrameKey<'a>,
     regs: Regs,
     model: &'a DwarfModel,
@@ -837,6 +837,11 @@ fn unwind<'a>(
 
         let func = if pc == 0 { None } else { model.function_at(pc) };
         let key = FrameKey {
+            location: crate::steps::FrameLocation {
+                pc,
+                sp: sp.unwrap_or(0),
+                cfa,
+            },
             func,
             name,
             line: cur.line.or_else(|| syms.line_at(pc)).unwrap_or(0),
