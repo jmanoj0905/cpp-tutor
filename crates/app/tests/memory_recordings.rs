@@ -694,3 +694,52 @@ int main() {{
         assert!(s.dp().candidates.iter().any(|c| c.name == name), "{name}");
     }
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn a_container_is_not_set_before_its_line_runs() {
+    let s = record(
+        r#"#include <deque>
+#include <functional>
+#include <list>
+#include <map>
+#include <memory>
+#include <queue>
+#include <stack>
+#include <string>
+#include <unordered_map>
+#include <vector>
+struct Bag { std::vector<int> items; int *spare; };
+void fill() { volatile long junk[200]; for (int i = 0; i < 200; i++) junk[i] = i; }
+int use() {
+    int first = 1; // BEFORE
+    std::queue<int*> q;
+    std::vector<int> v;
+    std::string s;
+    std::map<int, int> m;
+    std::unordered_map<int, int> u;
+    std::list<int> l;
+    std::stack<int> st;
+    std::unique_ptr<int> p;
+    std::shared_ptr<int> sp;
+    std::function<bool(int, int)> less = [](int a, int b) { return a < b; };
+    std::priority_queue<int, std::vector<int>, std::function<bool(int, int)>> h(less);
+    Bag bag;
+    return first; // AFTER
+}
+int main() { fill(); return use(); }"#,
+    );
+    let before = at(&s, "// BEFORE");
+    for name in ["q", "v", "s", "m", "u", "l", "st", "p", "sp", "h"] {
+        assert_eq!(text(&before, name), "not set yet", "{name}");
+    }
+    let after = at(&s, "// AFTER");
+    for name in ["q", "v", "s", "m", "u", "l", "st", "p", "sp", "h"] {
+        assert_ne!(text(&after, name), "not set yet", "{name}");
+    }
+    check_texts(&after, &[("v", "vector<int>, 0 items")]);
+    // An empty member beside a pointer that was never set.
+    let bag = after.cells.cell(local(&after, "bag")).children.unwrap();
+    let kinds: Vec<_> = after.cells.cells(bag).iter().map(|c| c.kind).collect();
+    assert_eq!(kinds[0], engine::model::Kind::Container);
+}

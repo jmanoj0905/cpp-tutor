@@ -248,6 +248,9 @@ pub struct TypeInfo {
     /// `elemLabel(type, pairKind)`: `templateArg(type, 0)`, or the first
     /// two joined by `,` for a map kind.
     node_elem: Box<str>,
+    /// Where the library's own pointers are, from the start of the object
+    /// (see [`own_pointers`]).
+    pointers: Box<[u64]>,
     /// `elem`, `raw_elem` and `node_elem` interned in the arena of that
     /// generation.
     interned: Option<(u64, Str, Str, Str)>,
@@ -289,6 +292,7 @@ fn type_info(t: &str) -> TypeInfo {
         node_kind,
         node_pair,
         node_elem,
+        pointers: Box::default(),
         interned: None,
     }
 }
@@ -302,7 +306,13 @@ pub fn info(cx: &mut DecodeCx, ty: TypeId) -> Info {
             .resize_with(cx.model.types().len().max(i + 1), || None);
     }
     if cx.st.stl[i].is_none() {
-        cx.st.stl[i] = Some(type_info(cx.model.type_name(ty)));
+        let mut t = type_info(cx.model.type_name(ty));
+        if t.mask & BUILT != 0 {
+            let mut at = Vec::new();
+            own_pointers(cx.model, ty, 0, &mut at);
+            t.pointers = at.into();
+        }
+        cx.st.stl[i] = Some(t);
     }
     let g = cx.arena.generation();
     let ti = cx.st.stl[i].as_mut().unwrap();
@@ -365,12 +375,84 @@ pub fn buffer(cx: &mut DecodeCx, inf: &Info, name: &str, addr: u64) -> Option<Ce
 /// Every STL container: a struct whose shown type some kind matches.
 pub struct StlDecoder;
 
+/// The kinds whose constructor sets every pointer of their own. The others
+/// are only their elements.
+const BUILT: u32 = {
+    let mut m = 0;
+    let kinds = [
+        StlKind::PriorityQueue,
+        StlKind::Stack,
+        StlKind::Queue,
+        StlKind::Hash,
+        StlKind::Tree,
+        StlKind::ForwardList,
+        StlKind::List,
+        StlKind::Deque,
+        StlKind::VectorBool,
+        StlKind::Vector,
+        StlKind::String,
+        StlKind::SharedPtr,
+        StlKind::UniquePtr,
+        StlKind::WeakPtr,
+    ];
+    let mut i = 0;
+    while i < kinds.len() {
+        m |= 1 << (kinds[i] as u32);
+        i += 1;
+    }
+    m
+};
+
+/// The offsets of the `_M_…` pointers inside `ty`, its bases and members
+/// included. A comparator's own members have other names, and a union's
+/// may rightly be unset.
+fn own_pointers(m: &DwarfModel, ty: TypeId, from: u64, out: &mut Vec<u64>) {
+    let core = m.strip_typedefs(ty);
+    if matches!(m.ty(core), Type::Struct { is_union: true, .. }) {
+        return;
+    }
+    for f in m.fields_of(core) {
+        let at = from + f.offset;
+        match m.ty(m.strip_typedefs(f.ty)) {
+            Type::Pointer { .. } if m.name(f.name).starts_with("_M_") => out.push(at),
+            Type::Struct { .. } => own_pointers(m, f.ty, at, out),
+            _ => {}
+        }
+    }
+}
+
+/// Whether the container at `addr` was not constructed yet: a pointer its
+/// constructor sets holds nothing.
+fn unbuilt(cx: &mut DecodeCx, addr: u64, ty: TypeId) -> bool {
+    use crate::memory::Access;
+    info(cx, ty);
+    let Some(t) = &cx.st.stl[ty.0 as usize] else {
+        return false;
+    };
+    t.pointers.iter().any(|&p| {
+        let got = cx.mem.read(addr.wrapping_add(p), &mut [0; 8]);
+        matches!(got, Access::Uninit | Access::PartialUninit)
+    })
+}
+
 impl Decoder for StlDecoder {
     fn matches(&self, m: &DwarfModel, ty: TypeId) -> bool {
         matches!(m.ty(m.strip_typedefs(ty)), Type::Struct { .. }) && kinds_of(m.type_name(ty)) != 0
     }
 
     fn decode(&self, cx: &mut DecodeCx, at: CellId, addr: u64, ty: TypeId, name: &str) {
+        // The library's internals, holding whatever was there before, say
+        // nothing about a container whose line has not run.
+        if cx.st.shown && !cx.st.raw_stl && unbuilt(cx, addr, ty) {
+            let size = cx.elem_size(ty) as usize;
+            cx.mem.note(|l| l.opaque(addr, size));
+            cx.begin(at, name);
+            let (ty_s, ty_q) = cx.type_strs(ty, cx.model.type_name(ty));
+            let c = cx.arena.cell_mut(at);
+            c.address = Some(crate::model::Addr::Num(addr));
+            c.ty = Some(ty_s);
+            return super::scalar::text_value(cx, at, addr, ty_q, "<UNINITIALIZED>");
+        }
         decode_struct(cx, at, addr, ty, name);
         // Whether a container is shown at all, and how, can hang on any
         // byte of the object itself. Only an array is just its elements.
