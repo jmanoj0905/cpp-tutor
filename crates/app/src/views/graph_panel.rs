@@ -413,7 +413,7 @@ pub struct State {
 }
 
 /// A dash-`1 1` outline: dots around a circle, or a dotted box.
-fn dotted_shape(p: &Painter, r: Rect, circle: bool, width: f32, color: Color32) {
+pub(super) fn dotted_shape(p: &Painter, r: Rect, circle: bool, width: f32, color: Color32) {
     if !circle {
         if width <= 1. {
             dotted_in(p, r, color)

@@ -21,6 +21,15 @@ pub const ROW_GAP: f32 = 2.;
 const INDENT: f32 = 16.;
 const EM: f32 = 7.2;
 
+/// How the row of a call is filled, and its opacity.
+pub fn row_look(state: NodeState) -> (Option<Color32>, f32) {
+    match state {
+        NodeState::Current => (Some(T::YELLOW), 1.),
+        NodeState::Future => (None, 0.35),
+        _ => (None, 1.),
+    }
+}
+
 pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, state: &mut State, rec: &mut SceneRecorder) {
     let area = ui.max_rect();
     rec.node(|| "log".into(), area, NodeStyle::new());
@@ -64,19 +73,18 @@ pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, state: &mut State, rec: &
                 let r =
                     Rect::from_min_size(origin + vec2(0., i as f32 * pitch), vec2(width, ROW_H));
                 let st = tree.state(id, step);
-                let opacity = if st == NodeState::Future { 0.35 } else { 1. };
+                let (fill, opacity) = row_look(st);
                 let mut rp = p.clone();
                 rp.multiply_opacity(opacity);
-                let current = st == NodeState::Current;
-                if current {
-                    rp.rect_filled(r, 0., T::YELLOW);
+                if let Some(fill) = fill {
+                    rp.rect_filled(r, 0., fill);
                 }
                 dotted_in(&rp, r, T::INK);
                 rec.node(
                     || format!("log.node[{}]", n.id),
                     r,
                     NodeStyle::new()
-                        .fill_if(current, T::YELLOW)
+                        .fill_if(fill.is_some(), T::YELLOW)
                         .border(Line::dotted(T::INK))
                         .opacity(opacity),
                 );

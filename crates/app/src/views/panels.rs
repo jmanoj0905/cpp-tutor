@@ -197,6 +197,12 @@ pub fn right_column(
     ) {
         s.panels.open(tabs[i]);
     }
+    let labels: Vec<_> = items.iter().map(|(_, l, _, d)| (*l, *d)).collect();
+    let tabs_end = geo::tabs(right.left(), top, &labels)
+        .last()
+        .map_or(right.left(), |r| r.right);
+    let tab_strip = Rect::from_min_size(pos2(right.left(), top), vec2(right.width(), geo::STRIP_H));
+    super::legend::button(ui, &mut s.scene, tab_strip, tabs_end);
     top += geo::STRIP_H;
     let strip_top = top - geo::STRIP_H;
     let view = s.panels.view;
@@ -276,6 +282,14 @@ pub fn right_column(
             );
         }
     }
+    // Under the buttons a view has in the same corner.
+    let below = match (view, s.panels.tree_mode) {
+        (View::Memory, _) => 0.,
+        (View::CallTree, TreeMode::Tree) => geo::STRIP_H + 44.,
+        _ => geo::STRIP_H + 8.,
+    };
+    let corner = Rect::from_min_max(pos2(right.left(), floor + below), right.max);
+    super::legend::show(ctx, &mut s.scene, corner, view, s.panels.tree_mode);
 }
 
 #[allow(clippy::too_many_arguments)]

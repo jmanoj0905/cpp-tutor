@@ -503,3 +503,136 @@ fn graph_weights_and_distances_are_named_and_kept_apart() {
     app.click("graph.node[2]");
     assert_eq!(app.s.player.index, step);
 }
+
+// ---- Legend ---------------------------------------------------------------
+
+use cpp_tutor_app::views::legend;
+
+/// What the open legend says, line by line.
+fn legend_lines(nodes: &[Node]) -> Vec<String> {
+    (0..)
+        .map_while(|i| find(nodes, &format!("legend.row[{i}].text")))
+        .map(|n| n.text.clone().unwrap())
+        .collect()
+}
+
+#[test]
+fn every_view_opens_its_own_legend() {
+    let s = dag();
+    let step = dag_step(&s);
+    let mut app = App::new(s, View::Memory);
+    let nodes = app.at(step);
+    assert_eq!(text(&nodes, "tabs.legend"), "Legend");
+    assert!(find(&nodes, "legend").is_none());
+    app.click("tabs.legend");
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    for (view, mode) in [
+        (View::Memory, TreeMode::Tree),
+        (View::CallTree, TreeMode::Tree),
+        (View::CallTree, TreeMode::Log),
+        (View::Graph, TreeMode::Tree),
+    ] {
+        app.s.panels.open(view);
+        app.s.panels.tree_mode = mode;
+        let nodes = app.settle();
+        let lines = legend_lines(&nodes);
+        let table = legend::table(view, mode);
+        assert_eq!(lines, table.iter().map(|e| e.text).collect::<Vec<_>>());
+        assert!(!seen.contains(&lines));
+        seen.push(lines);
+        let (all, tabs) = (rect(node(&nodes, "legend")), rect(node(&nodes, "tabs")));
+        assert!(all.top() >= tabs.bottom() && all.bottom() <= app.size.y);
+        assert!(all.left() >= tabs.left() && all.right() <= tabs.right());
+        for n in nodes.iter().filter(|n| n.id.starts_with("legend.")) {
+            assert!(all.contains_rect(rect(n)), "{n:?}");
+        }
+        for i in 0..table.len() {
+            let part = |p: &str| rect(node(&nodes, &format!("legend.row[{i}].{p}")));
+            assert!(
+                part("swatch").right() + 8. <= part("text").left(),
+                "row {i}"
+            );
+        }
+        // The buttons of the view stay in reach.
+        for id in ["tree.zoom", "tabs.mode", "graph.view"] {
+            assert!(find(&nodes, id).is_none_or(|n| !all.intersects(rect(n))));
+        }
+    }
+    let nodes = app.click("legend.close");
+    assert!(find(&nodes, "legend").is_none());
+    app.click("tabs.legend");
+    let nodes = app.click("tabs.legend");
+    assert!(find(&nodes, "legend").is_none());
+    assert_eq!(app.s.player.index, step);
+}
+
+/// What is under the legend does not take its clicks.
+#[test]
+fn a_click_on_the_legend_stays_on_the_legend() {
+    let s = fib();
+    let mut app = App::new(s, View::CallTree);
+    app.at(40);
+    app.click("tabs.legend");
+    app.s.panels.tree_mode = TreeMode::Log;
+    app.click("legend.row[1].text");
+    assert_eq!(app.s.panels.calls.selected, None);
+}
+
+/// The legend shows what the view draws: the same fill, line and opacity.
+#[test]
+fn the_legend_looks_like_the_view() {
+    let s = fib();
+    let mut app = App::new(s.clone(), View::CallTree);
+    let tree = s.call_tree();
+    use engine::analysis::calls::NodeState::*;
+    let holds = |step, want| (0..tree.nodes.len()).find(|&i| tree.state(i, step) == want);
+    let step = (0..s.rows())
+        .find(|&i| {
+            [OnStack, Returned, Future]
+                .iter()
+                .all(|w| holds(i, *w).is_some())
+        })
+        .unwrap();
+    app.at(step);
+    let nodes = app.click("tabs.legend");
+    let look = |id: &str| {
+        let n = node(&nodes, id);
+        (n.fill.clone(), n.border.clone(), n.opacity)
+    };
+    let row = |text: &str| {
+        let lines = legend_lines(&nodes);
+        let i = lines.iter().position(|l| l.starts_with(text));
+        format!(
+            "legend.row[{}].swatch",
+            i.unwrap_or_else(|| panic!("no {text}: {lines:?}"))
+        )
+    };
+    let call = |want| format!("tree.node[{}]", holds(step, want).unwrap());
+    for (state, text) in [
+        (Current, "running now"),
+        (OnStack, "waiting"),
+        (Returned, "returned"),
+        (Future, "not called yet"),
+    ] {
+        assert_eq!(look(&call(state)), look(&row(text)), "{text}");
+    }
+}
+
+#[test]
+fn the_memory_legend_tells_every_state_of_a_pointer() {
+    let all: Vec<_> = legend::table(View::Memory, TreeMode::Tree)
+        .iter()
+        .map(|e| e.text)
+        .collect();
+    for state in [
+        "null",
+        "freed",
+        "not set yet",
+        "valid",
+        "one past the end",
+        "unknown",
+        "changed at this step",
+    ] {
+        assert!(all.iter().any(|t| t.contains(state)), "{state}: {all:?}");
+    }
+}
