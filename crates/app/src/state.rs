@@ -219,6 +219,8 @@ pub struct AppState {
     pub reveal: Option<(u32, Option<u32>)>,
     /// The compiler's own words instead of the list of errors.
     pub raw_errors: bool,
+    /// The values of the code under the pointer.
+    pub hover: crate::hover::Hover,
     pub(crate) ctx: Context,
     pub run: RunState,
     pub player: Player,
@@ -321,6 +323,7 @@ impl AppState {
             quitting: false,
             reveal: None,
             raw_errors: false,
+            hover: Default::default(),
             ctx: ctx.clone(),
             run: RunState::Idle,
             player: Player::default(),

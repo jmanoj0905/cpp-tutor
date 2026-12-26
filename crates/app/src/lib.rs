@@ -4,6 +4,7 @@ pub mod edit;
 pub mod examples;
 pub mod files;
 pub mod frames;
+pub mod hover;
 pub mod keymap;
 pub mod live;
 pub mod menu;
