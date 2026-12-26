@@ -32,6 +32,7 @@ enum Mode {
         view: (cpp_tutor_app::state::View, cpp_tutor_app::state::TreeMode),
         step: usize,
         out: PathBuf,
+        set: Set,
     },
     Bench(usize),
     /// `--dump-scene <case-id> --out <dir> [--scale 1|2]`.
@@ -40,6 +41,45 @@ enum Mode {
         out: PathBuf,
         scale: f32,
     },
+}
+/// What a `--shot` shows besides a program at a step.
+struct Set {
+    /// `--window <w>x<h>`: the window, and the picture at its own size.
+    window: Option<[f32; 2]>,
+    /// `--no-run`: the program in the editor, the start screen beside it.
+    run: bool,
+    /// `--ask`: with a change not saved, about to quit.
+    ask: bool,
+    /// `--break <line>`, as often as wanted.
+    breakpoints: Vec<i32>,
+    /// `--hover <line>:<column>`: the pointer on that character.
+    hover: Option<(i32, usize)>,
+}
+impl Set {
+    fn parse(args: &[String]) -> Self {
+        let has = |name: &str| args.iter().any(|a| a == name);
+        let all = |name: &str| -> Vec<&str> {
+            let pairs = args.windows(2).filter(|w| w[0] == name);
+            pairs.map(|w| w[1].as_str()).collect()
+        };
+        Self {
+            window: all("--window").first().map(|size| {
+                let (w, h) = size.split_once('x').expect("--window <w>x<h>");
+                [w, h].map(|n| n.parse().expect("--window <w>x<h>"))
+            }),
+            run: !has("--no-run"),
+            ask: has("--ask"),
+            breakpoints: all("--break")
+                .iter()
+                .map(|n| n.parse().expect("--break <line>"))
+                .collect(),
+            hover: all("--hover").first().map(|at| {
+                let (line, column) = at.split_once(':').expect("--hover <line>:<column>");
+                let n = "--hover <line>:<column>";
+                (line.parse().expect(n), column.parse().expect(n))
+            }),
+        }
+    }
 }
 type Samples = Arc<Mutex<Vec<(f64, Instant, f64)>>>;
 struct End(Instant, Samples, std::sync::atomic::AtomicU64);
@@ -170,6 +210,7 @@ impl Automation {
                     .map(|n| n.parse::<usize>().expect("step number"))
                     .unwrap_or(1),
                 out: arg("--out").expect("--out filename.png").into(),
+                set: Set::parse(&args),
             }
         } else {
             Mode::Normal
@@ -210,6 +251,11 @@ impl Automation {
     pub fn window_size(&self) -> [f32; 2] {
         if let Some(d) = &self.dump {
             return d.case.window;
+        }
+        if let Mode::Shot { set, .. } = &self.mode {
+            if let Some(size) = set.window {
+                return size;
+            }
         }
         if matches!(self.mode, Mode::Shot { .. } | Mode::Grid(_))
             || std::env::args().any(|a| a == "--large-window")
@@ -342,6 +388,21 @@ impl Automation {
             };
             s.lang = Lang::from_path(&path);
             s.cold = matches!(self.mode, Mode::Bench(_));
+            if let Mode::Shot { set, .. } = &self.mode {
+                s.path = Some(path);
+                s.saved = s.source.clone();
+                if set.ask {
+                    s.source.push('\n');
+                    s.intend(cpp_tutor_app::files::Intent::Quit);
+                }
+                if set.hover.is_some() {
+                    s.scene = cpp_tutor_app::scene::SceneRecorder::on();
+                }
+                if !set.run {
+                    self.submitted = true;
+                    return false;
+                }
+            }
             s.act(Action::Visualize);
             self.submitted = true;
             return false;
@@ -351,9 +412,16 @@ impl Automation {
         }
         match &mut self.mode {
             Mode::Shot {
-                step, out, view, ..
+                step,
+                out,
+                view,
+                set,
+                ..
             } => {
                 if s.trace() {
+                    for line in set.breakpoints.drain(..) {
+                        s.player.toggle_breakpoint(line)
+                    }
                     if *step == 0 || *step > s.player.len {
                         return self.fail(ctx, "requested step outside trace");
                     }
@@ -374,12 +442,13 @@ impl Automation {
                     let rgba =
                         image::RgbaImage::from_raw(img.width() as u32, img.height() as u32, bytes)
                             .unwrap();
-                    let png = image::imageops::resize(
-                        &rgba,
-                        1440,
-                        900,
-                        image::imageops::FilterType::Lanczos3,
-                    );
+                    // Asked for a size, the picture is the screen's pixels.
+                    let png = if set.window.is_some() {
+                        rgba
+                    } else {
+                        let filter = image::imageops::FilterType::Lanczos3;
+                        image::imageops::resize(&rgba, 1440, 900, filter)
+                    };
                     if let Err(e) = png.save(&out) {
                         return self.fail(ctx, &e.to_string());
                     }
@@ -555,6 +624,29 @@ impl Automation {
                 if s.trace() && !s.panels.ready {
                     ctx.request_repaint();
                     return;
+                }
+                if let Mode::Shot { set, .. } = &mut self.mode {
+                    let line = set.hover.and_then(|(line, column)| {
+                        let id = format!("code.line[{line}]");
+                        let nodes = s.scene.take();
+                        s.scene = cpp_tutor_app::scene::SceneRecorder::on();
+                        let [x, y, _, h] = nodes.iter().find(|n| n.id == id)?.rect;
+                        let px = s.settings.font_size.px() + 2.;
+                        let x = x + layout::code::LINE_PAD_LEFT + (column as f32 - 0.5) * 0.6 * px;
+                        Some(pos2(x, y + h / 2.))
+                    });
+                    if let Some(at) = line {
+                        // The values come a moment later, from beside.
+                        self.inject.push_back(vec![Event::PointerMoved(at)]);
+                        set.hover = None;
+                        self.settle = 0;
+                        std::thread::sleep(Duration::from_millis(50));
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+                if self.settle < 12 {
+                    std::thread::sleep(Duration::from_millis(5));
                 }
                 if self.settle == 12 {
                     ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()))
@@ -736,7 +828,7 @@ fn chord(spec: &str) -> Result<(Key, Modifiers), String> {
 impl Automation {
     /// Feeds queued input to egui's raw input, one frame's worth per frame.
     pub fn raw_input(&mut self, raw: &mut RawInput) {
-        if matches!(self.mode, Mode::Dump { .. }) {
+        if matches!(self.mode, Mode::Dump { .. } | Mode::Shot { .. }) {
             // A dump sees only its own input: real pointer, key and text
             // events (a mouse moving over the window) would add hover state.
             let before = raw.events.len();
