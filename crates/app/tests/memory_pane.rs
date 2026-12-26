@@ -125,7 +125,15 @@ fn centre(n: &Node) -> Pos2 {
     pos2(n.rect[0] + n.rect[2] / 2., n.rect[1] + n.rect[3] / 2.)
 }
 fn lay(m: &VisualMemory) -> MemoryLayout {
-    layout_memory(m, 12., 714., &MemoryOptions::default())
+    layout_memory(
+        m,
+        12.,
+        714.,
+        &MemoryOptions {
+            caller_open: &|_| true,
+            ..Default::default()
+        },
+    )
 }
 
 /// `main` with an int array `a` (3 ints) and pointers `p` (to a[1]) and
@@ -182,11 +190,21 @@ fn pointers() -> B {
 #[test]
 fn frames_are_named_and_the_current_one_marked() {
     let b = pointers();
-    let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
+    let l = layout_memory(&b.0, 12., 714., &MemoryOptions::default());
+    let pane = Pane::new();
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    assert!(l.frames[0].active && l.frames[1].folded);
+    node(&nodes, "frame[0:main]/a/[2]");
+    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/p"));
+    let caller = node(&nodes, "frame[0:main]/header");
+    assert!(matches!(
+        pane.click(&b.0, &l, 0, centre(caller)),
+        Some(MemoryAction::Caller(_))
+    ));
     let head = node(&nodes, "frame[1:place(int)]/header");
-    // `.frame-name`: no fill, blue uppercase name, dotted rule below.
+    // `.frame-name`: no fill, blue function name, dotted rule below.
     assert_eq!(head.fill, None);
-    assert_eq!(head.text.as_deref(), Some("PLACE(INT)"));
+    assert_eq!(head.text.as_deref(), Some("place()"));
     assert_eq!(head.color.as_deref(), Some(css(Theme::BLUE).as_str()));
     assert_eq!(head.font.as_ref().unwrap().size, 11.);
     let current = node(&nodes, "frame[1:place(int)]").border.clone().unwrap();
@@ -197,10 +215,8 @@ fn frames_are_named_and_the_current_one_marked() {
     let older = node(&nodes, "frame[0:main]").border.clone().unwrap();
     assert_eq!(older.style, BorderStyle::Dotted);
     assert_eq!(node(&nodes, "stack.title").text.as_deref(), Some("STACK"));
-    assert_eq!(node(&nodes, "heap.title").text.as_deref(), Some("HEAP"));
-    // Side by side: the heap pane right of the 6px divider.
-    let (stack, heap) = (node(&nodes, "stack"), node(&nodes, "heap"));
-    assert_eq!(stack.rect[0] + stack.rect[2] + 6., heap.rect[0]);
+    node(&nodes, "heap.empty");
+    assert!(nodes.iter().all(|n| n.id != "divider.memory"));
 }
 
 #[test]
@@ -212,7 +228,15 @@ fn data_text_follows_the_font_size_setting() {
     let pane = Pane::new();
     let at = |size: FontSize| {
         let px = size.px();
-        let l = layout_memory(&b.0, px, 714. * px / 12., &MemoryOptions::default());
+        let l = layout_memory(
+            &b.0,
+            px,
+            714. * px / 12.,
+            &MemoryOptions {
+                caller_open: &|_| true,
+                ..Default::default()
+            },
+        );
         pane.frame(&b.0, &l, 0, vec![]).0
     };
     let base = at(FontSize::M);
@@ -266,7 +290,7 @@ fn arrows_run_from_ports_to_targets() {
 
 #[test]
 fn unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label() {
-    // Desktop-only (the site draws no arrow): a 35px dashed red tail from
+    // Desktop-only (the site draws no arrow): a short dashed red tail from
     // the dangling pointer's port. Only the value is red, as on the site.
     let b = pointers();
     let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
@@ -276,7 +300,7 @@ fn unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label() {
         (border.style, border.color.as_str()),
         (BorderStyle::Dashed, "#d6322a")
     );
-    assert_eq!(stub.rect[2], 35.);
+    assert_eq!(stub.rect[2], layout::UNRESOLVED_STUB);
     assert_eq!(stub.text, None);
     assert_eq!(
         node(&nodes, "frame[0:main]/q/label").color.as_deref(),
@@ -297,20 +321,13 @@ fn arrows_from_suspended_frames_are_inactive_unless_selected() {
     let pane = Pane::new();
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     assert!((node(&nodes, "conn[frame[0:main]/p]").opacity - 0.38).abs() < 1e-6);
-    assert_eq!(node(&nodes, "conn[frame[1:place(int)]/r]").opacity, 1.);
+    assert_eq!(node(&nodes, "conn[frame[1:place(int)]/r]").opacity, 0.38);
     // Clicking the arrow selects it: both ends outlined, 3px, full opacity.
     let edge = layout::edges(&l, &b.0.links, layout::Point::default())
         .into_iter()
         .find(|e| e.resolved && e.inactive)
         .unwrap();
-    let mid = edge.points().map(|p| pos2(p.x, p.y));
-    let at = egui::epaint::CubicBezierShape::from_points_stroke(
-        mid,
-        false,
-        egui::Color32::TRANSPARENT,
-        egui::Stroke::NONE,
-    )
-    .sample(0.5);
+    let at = pos2(edge.ctrl[0].x, edge.ctrl[0].y);
     assert_eq!(pane.click(&b.0, &l, 0, at), None);
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     let conn = node(&nodes, "conn[frame[0:main]/p]");
@@ -319,7 +336,7 @@ fn arrows_from_suspended_frames_are_inactive_unless_selected() {
     node(&nodes, "frame[0:main]/a/[1].outline");
     // A step clears the selection, for good: stepping back to the step it
     // was made on (0 -> 1 -> 0) does not bring it back.
-    let (nodes, _) = pane.frame(&b.0, &l, 1, vec![]);
+    let (nodes, _) = pane.frame(&b.0, &l, 1, vec![Event::PointerMoved(pos2(1., 1.))]);
     assert!(nodes.iter().all(|n| !n.id.ends_with(".outline")));
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     assert!(nodes.iter().all(|n| !n.id.ends_with(".outline")));
@@ -444,13 +461,13 @@ fn vector(n: u32) -> B {
 
 #[test]
 fn more_chip_expands_a_long_container() {
-    let b = vector(12);
+    let b = vector(40);
     let pane = Pane::new();
     let l = lay(&b.0);
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     let more = node(&nodes, "frame[0:main]/v/more");
-    assert_eq!(more.text.as_deref(), Some("… 4 more"));
-    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/v/[8]"));
+    assert_eq!(more.text.as_deref(), Some(l.more[0].text().as_str()));
+    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/v/[39]"));
     assert_eq!(
         pane.click(&b.0, &l, 0, centre(more)),
         Some(MemoryAction::Expand("v".into()))
@@ -465,7 +482,7 @@ fn more_chip_expands_a_long_container() {
         },
     );
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
-    node(&nodes, "frame[0:main]/v/[11]");
+    node(&nodes, "frame[0:main]/v/[39]");
 }
 
 /// `main` holding `s`, a string of `text`.
@@ -515,6 +532,9 @@ fn strings_show_glyphs_or_stay_behind_their_chip() {
     let pane = Pane::new();
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     let glyph = node(&nodes, "frame[0:main]/s/[1]");
+    let index = node(&nodes, "frame[0:main]/s/[1]/label");
+    assert_eq!(index.text.as_deref(), Some("1"));
+    assert!(index.rect[1] < glyph.rect[1]);
     assert_eq!(
         (glyph.text.as_deref(), glyph.font.as_ref().unwrap().weight),
         (Some("b"), 400)
@@ -543,35 +563,43 @@ fn strings_show_glyphs_or_stay_behind_their_chip() {
     let chip = node(&nodes, "frame[0:main]/s/chip");
     assert_eq!(chip.text.as_deref(), Some("⇄ string"));
     assert_eq!(chip.border.clone().unwrap().color, "#2452cc");
-    // Long: "show N chars", unless a char just changed.
-    let b = string(&"z".repeat(9));
-    let (nodes, _) = pane.frame(&b.0, &lay(&b.0), 0, vec![]);
-    assert_eq!(
-        node(&nodes, "frame[0:main]/s/more").text.as_deref(),
-        Some("show 9 chars")
-    );
-    let last =
-        b.0.cells
-            .cell(b.0.frames[0].cells.start)
-            .children
-            .unwrap()
-            .start
-            + 8;
-    let l = layout_memory(
-        &b.0,
-        12.,
-        714.,
-        &MemoryOptions {
-            changed: &|i| i == last,
-            ..Default::default()
-        },
-    );
+    // A long string folds on a row boundary. Opening it or changing
+    // the final character exposes its original index.
+    let b = string(&"z".repeat(80));
+    let l = lay(&b.0);
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
-    node(&nodes, "frame[0:main]/s/[8]");
+    assert!(node(&nodes, "frame[0:main]/s/more")
+        .text
+        .as_ref()
+        .unwrap()
+        .contains("more"));
+    let end = 80 - l.more[0].count - 1;
+    assert_eq!(
+        node(&nodes, &format!("frame[0:main]/s/[{end}]/label")).text,
+        Some(end.to_string())
+    );
+    let last = b.0.cells.cell(s).children.unwrap().start + 79;
+    for expand in [false, true] {
+        let l = layout_memory(
+            &b.0,
+            12.,
+            714.,
+            &MemoryOptions {
+                changed: &|i| !expand && i == last,
+                expanded: &|_| expand,
+                ..Default::default()
+            },
+        );
+        let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+        assert_eq!(
+            node(&nodes, "frame[0:main]/s/[79]/label").text.as_deref(),
+            Some("79")
+        );
+    }
 }
 
 #[test]
-fn container_shapes_follow_the_site() {
+fn container_shapes_keep_labels_and_hierarchy() {
     // pair -> bento tiles with dimmed captions.
     let mut b = B::new();
     let top = b.0.cells.alloc(1);
@@ -652,7 +680,43 @@ fn container_shapes_follow_the_site() {
     let b = nested(&[2, 3]);
     let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
     node(&nodes, "frame[0:main]/m/[1]/[2]");
-    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/m/[1]"));
+    node(&nodes, "frame[0:main]/m/[1]/label");
+    node(&nodes, "frame[0:main]/m/[0]/[2]/label");
+    assert!(!nodes
+        .iter()
+        .any(|n| n.id == "frame[0:main]/m/[1]/[2]/label"));
+    let mut jagged = nested(&[2, 3]);
+    let second = jagged.0.cells.cell(0).children.unwrap().start + 1;
+    jagged
+        .0
+        .cells
+        .cell_mut(second)
+        .children
+        .as_mut()
+        .unwrap()
+        .len = 2;
+    let (nodes, _) = Pane::new().frame(&jagged.0, &lay(&jagged.0), 0, vec![]);
+    node(&nodes, "frame[0:main]/m/[1]/[1]/label");
+    let wide = nested(&[2, 40]);
+    let l = layout_memory(
+        &wide.0,
+        12.,
+        300.,
+        &MemoryOptions {
+            expanded: &|_| true,
+            ..Default::default()
+        },
+    );
+    let headers = l
+        .boxes
+        .iter()
+        .filter(|b| b.index.is_some() && b.name_rect.height() > 0.)
+        .count();
+    assert_eq!(headers, 40);
+    let a = wide.0.cells.cell(1).children.unwrap().start;
+    let b = wide.0.cells.cell(2).children.unwrap().start;
+    assert!(l.targets[&b].top < l.targets[&(a + 39)].top);
+    assert_eq!(l.targets[&(a + 39)].left, l.targets[&(b + 39)].left);
     // A map -> key/value rows with a bottom rule.
     let mut b = B::new();
     let top = b.0.cells.alloc(1);
@@ -709,12 +773,13 @@ fn priority_queue_has_a_badge_and_a_tree_chip() {
 
 #[test]
 fn divider_drags_the_stack_heap_split() {
-    let b = vector(2);
+    let mut b = vector(2);
+    b.0.heap = b.0.cells.alloc(1);
     let l = lay(&b.0);
     let pane = Pane::new();
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     let start = centre(node(&nodes, "divider.memory"));
-    let to = pos2(start.x - 150., start.y);
+    let to = pos2(start.x - 120., start.y);
     let button = |pos, pressed| Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -725,7 +790,7 @@ fn divider_drags_the_stack_heap_split() {
     pane.frame(&b.0, &l, 0, vec![button(start, true)]);
     let mut last = None;
     for i in 1..=10 {
-        let p = pos2(start.x - 15. * i as f32, start.y);
+        let p = pos2(start.x - 12. * i as f32, start.y);
         if let (_, Some(a)) = pane.frame(&b.0, &l, 0, vec![Event::PointerMoved(p)]) {
             last = Some(a);
         }
@@ -824,4 +889,274 @@ fn ten_thousand_expanded_strings_stay_cheap() {
     // for a loaded machine.
     assert!(layout_ms < 80., "layout {layout_ms:.1} ms");
     assert!(paint_ms < 40., "paint {paint_ms:.1} ms");
+}
+
+#[test]
+fn full_width_running_frame_and_dense_indices() {
+    let b = vector(12);
+    let l = lay(&b.0);
+    assert_eq!(l.stack.rect.width(), 714.);
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    assert_eq!(
+        node(&nodes, "heap.empty").text.as_deref(),
+        Some("Nothing on the heap yet")
+    );
+    for i in 0..12 {
+        let id = format!("frame[0:main]/v/[{i}]");
+        let caption = node(&nodes, &format!("{id}/label"));
+        assert_eq!(caption.text.as_deref(), Some(i.to_string().as_str()));
+        assert!(caption.rect[1] < node(&nodes, &format!("{id}/value")).rect[1]);
+        assert!(!nodes.iter().any(|n| n.id == format!("{id}/type")));
+    }
+}
+
+#[test]
+fn folded_target_retains_address_identity_and_exact_landing_after_expand() {
+    let mut b = vector(64);
+    let v = b.0.frames[0].cells.start;
+    let last = b.0.cells.cell(v).children.unwrap().start + 63;
+    b.0.cells.cell_mut(last).address = Some(Addr::Num(0xface));
+    let top = b.0.cells.alloc(1);
+    b.set(
+        top.start,
+        "ref",
+        "ref",
+        "-> 0xFACE",
+        Some("pointer"),
+        Kind::Reference,
+    );
+    b.frame("take(int&)", top);
+    b.link("ref", "v/63");
+    let r = b.0.cells.cell_mut(top.start);
+    r.is_reference = true;
+    r.is_param = true;
+    r.target_address = Some(Addr::Num(0xface));
+    r.pointer = engine::model::PointerState::Target(last);
+    let pane = Pane::new();
+    let l = layout_memory(&b.0, 12., 714., &MemoryOptions::default());
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let value = node(&nodes, "frame[1:take(int&)]/ref/value");
+    assert_eq!(value.text.as_deref(), Some("refers to v[63] in main()"));
+    assert_eq!(
+        pane.click(&b.0, &l, 0, centre(value)),
+        Some(MemoryAction::Address("ref".into()))
+    );
+    assert_eq!(
+        node(&nodes, "frame[0:main]/v/[63]/address").text.as_deref(),
+        Some("0xface")
+    );
+    assert_eq!(l.targets[&last], l.more[0].rect);
+    let expanded = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            expanded: &|_| true,
+            address: &|_| true,
+            ..Default::default()
+        },
+    );
+    let (nodes, _) = pane.frame(&b.0, &expanded, 1, vec![]);
+    assert_eq!(
+        node(&nodes, "frame[1:take(int&)]/ref/value")
+            .text
+            .as_deref(),
+        Some("refers to v[63] in main() 0xface")
+    );
+    let e = layout::edges(&expanded, &b.0.links, layout::Point::default())[0];
+    let target = expanded.targets[&last];
+    assert_eq!(e.to.y, target.bottom);
+    assert!(e.to.x > target.left && e.to.x < target.right);
+    for b in &expanded.boxes {
+        let r = b.value_rect;
+        for a in e.points().windows(2) {
+            assert!(
+                a[0].x.max(a[1].x) <= r.left
+                    || a[0].x.min(a[1].x) >= r.right
+                    || a[0].y.max(a[1].y) <= r.top
+                    || a[0].y.min(a[1].y) >= r.bottom,
+                "{a:?} intersects {r:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn this_shows_its_arrow_only_when_selected_and_lands_on_an_address() {
+    let mut b = pointers();
+    let i = b.0.frames[1].cells.start;
+    b.0.cells.cell_mut(i).name = b.0.cells.str("this");
+    let j =
+        b.0.cells
+            .cell(b.0.frames[0].cells.start)
+            .children
+            .unwrap()
+            .start
+            + 2;
+    b.0.cells.cell_mut(j).address = Some(Addr::Num(24));
+    let l = layout_memory(&b.0, 12., 714., &Default::default());
+    let pane = Pane::new();
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let arrow = "conn[frame[1:place(int)]/this]";
+    assert!(!nodes.iter().any(|n| n.id == arrow));
+    let hit = centre(node(&nodes, "frame[1:place(int)]/this/value"));
+    pane.click(&b.0, &l, 0, hit);
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    assert_eq!(
+        node(&nodes, arrow).text.as_deref(),
+        Some("frame[0:main]/a/[2]")
+    );
+    assert_eq!(
+        node(&nodes, "frame[0:main]/a/[2]/address").text.as_deref(),
+        Some("[2] 0x18")
+    );
+}
+
+/// `priority_queue<pair<int, int>> v` with `rows` of (first, second).
+fn pair_queue(rows: &[(&str, &str)]) -> B {
+    let n = rows.len() as u32;
+    let mut b = vector(n);
+    let v = b.0.frames[0].cells.start;
+    let kind = b.0.cells.str("priority_queue");
+    let value =
+        b.0.cells
+            .str(&format!("priority_queue<pair<int, int>> · {n}"));
+    let note = b.0.cells.str("heap; top = [0]");
+    let c = b.0.cells.cell_mut(v);
+    c.container_kind = Some(kind);
+    c.display_value = value;
+    c.length = Some(n);
+    c.note = Some(note);
+    c.heap_kind = Some(HeapKind::Min);
+    let first = c.children.unwrap().start;
+    for (i, (a, z)) in rows.iter().enumerate() {
+        let i = i as u32;
+        let kids = b.0.cells.alloc(2);
+        let id = format!("v/{i}");
+        b.set(
+            first + i,
+            &id,
+            &format!("[{i}]"),
+            &format!("({a}, {z})"),
+            None,
+            Kind::Struct,
+        );
+        b.container(first + i, "pair", kids);
+        for (j, name, x) in [(0, "first", a), (1, "second", z)] {
+            b.set(
+                kids.start + j,
+                &format!("{id}.{name}"),
+                name,
+                x,
+                Some("int"),
+                Kind::Scalar,
+            );
+        }
+    }
+    b
+}
+
+#[test]
+fn a_queue_of_pairs_reads_one_line_per_item() {
+    let b = pair_queue(&[("3", "1"), ("16", "0")]);
+    let l = lay(&b.0);
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    let at = |id: &str| node(&nodes, &format!("frame[0:main]/v/{id}")).clone();
+    assert_eq!(
+        at("value").text.as_deref(),
+        Some("priority_queue<pair<int, int>>, 2 items, top is [0]")
+    );
+    // The pair's own text would repeat its fields.
+    assert!(nodes.iter().all(|n| n.text.as_deref() != Some("(3, 1)")));
+    let (a, z) = (at("[0]/first/value"), at("[0]/second/value"));
+    assert_eq!(
+        (a.text.as_deref(), z.text.as_deref()),
+        (Some("3"), Some("1"))
+    );
+    assert_eq!(at("[0]/first/label").text.as_deref(), Some("first"));
+    assert_eq!(a.rect[1], z.rect[1]);
+    assert_eq!(a.rect[1], at("[0]/label").rect[1]);
+    // Fields line up down the rows, and rows follow each other closely.
+    let next = at("[1]/second/value");
+    assert_eq!(next.rect[0], z.rect[0]);
+    assert!(next.rect[1] - z.rect[1] <= 26.);
+}
+
+#[test]
+fn only_the_changed_field_of_a_queue_item_is_marked() {
+    let b = pair_queue(&[("3", "1"), ("16", "0")]);
+    let second =
+        b.0.cells
+            .all_cells()
+            .iter()
+            .position(|c| b.0.cells.get(c.id) == "v/0.second")
+            .unwrap() as u32;
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            changed: &|i| i == second,
+            ..Default::default()
+        },
+    );
+    let tinted: Vec<_> = l
+        .boxes
+        .iter()
+        .filter(|b| b.tinted)
+        .map(|b| b.cell)
+        .collect();
+    assert_eq!(tinted, [second]);
+}
+
+#[test]
+fn a_changed_mark_does_not_touch_the_name() {
+    let b = pointers();
+    let l = lay(&b.0);
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    // Bordered and plain rows share one text edge.
+    let array = node(&nodes, "frame[0:main]/a/label").rect[0];
+    let plain = node(&nodes, "frame[0:main]/p/label").rect[0];
+    assert_eq!(array, plain);
+    assert!(plain - node(&nodes, "frame[0:main]/p").rect[0] >= 6.);
+}
+
+#[test]
+fn a_folded_caller_separates_its_name_from_its_values() {
+    let mut b = B::new();
+    let main = b.0.cells.alloc(2);
+    let top = b.0.cells.alloc(1);
+    b.set(main.start, "n", "n", "3", Some("int"), Kind::Scalar);
+    b.set(
+        main.start + 1,
+        "k",
+        "k",
+        "<UNINITIALIZED>",
+        Some("int"),
+        Kind::Scalar,
+    );
+    b.set(top.start, "x", "x", "1", Some("int"), Kind::Scalar);
+    b.frame("main", main);
+    b.frame("f(int)", top);
+    let l = layout_memory(&b.0, 12., 714., &MemoryOptions::default());
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    let head = node(&nodes, "frame[0:main]/header");
+    assert_eq!(head.text.as_deref(), Some("▸ main()"));
+    assert_eq!(head.color.as_deref(), Some(css(Theme::BLUE).as_str()));
+    let known = node(&nodes, "frame[0:main]/summary[n]");
+    assert_eq!(known.text.as_deref(), Some("n = 3"));
+    assert_eq!(known.color.as_deref(), Some(css(Theme::INK).as_str()));
+    let unset = node(&nodes, "frame[0:main]/summary[k]");
+    assert_eq!(unset.text.as_deref(), Some("k = not set yet"));
+    assert_eq!(unset.color.as_deref(), Some(css(Theme::GUTTER).as_str()));
+    // Its own box already closes the line.
+    assert!(head.border.is_none());
+}
+
+#[test]
+fn no_pane_rule_without_a_heap() {
+    let b = vector(2);
+    let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
+    let stack = node(&nodes, "stack");
+    assert!(stack.border.is_none());
 }

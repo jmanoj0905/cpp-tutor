@@ -166,6 +166,24 @@ impl CellRange {
     }
 }
 
+/// Typed resolution for the memory view. Kept separate from the legacy
+/// export, where even a dead allocation can have a historical target id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerState {
+    #[default]
+    None,
+    Null,
+    Unknown,
+    Freed {
+        raw: u32,
+    },
+    OnePast,
+    /// Valid memory that no drawn cell stands for: a temporary, a string
+    /// literal, a function, the inside of a live block.
+    Unnamed,
+    Target(u32),
+}
+
 /// `NormalizedCell`, without `charViewToggle` / `charViewGroup`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Cell {
@@ -191,6 +209,22 @@ pub struct Cell {
     pub placeholders: Option<bool>,
     pub note: Option<Str>,
     pub internal: Option<bool>,
+    pub is_param: bool,
+    pub is_reference: bool,
+    /// Interned spelling including *, & or &&.
+    pub pointer_type: Str,
+    pub pointer: PointerState,
+    /// Decoder-only type identity and the exact logical end of a sequence.
+    pub type_id: u32,
+    pub sequence_end: u64,
+    /// Decoder-only: what an iterator or smart pointer points at (its own
+    /// type does not say), or 0.
+    pub pointee: u32,
+    /// The sequence whose end is this pointer's address. Next to a
+    /// [`PointerState::Target`] both readings of the address are possible.
+    pub end_of: Option<u32>,
+    /// What an [`PointerState::Unnamed`] target holds, when it can be said.
+    pub detail: Str,
 }
 
 /// `NormalizedFrame`.
@@ -439,6 +473,19 @@ pub struct VisualMemory {
     pub heap: CellRange,
     pub links: Vec<Link>,
     pub cells: CellArena,
+    /// The position in the call stack of each of `frames`.
+    pub depths: Vec<u32>,
+    pub heap_use: HeapUse,
+}
+
+/// The allocator's side of the heap, which the drawn cells do not show.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HeapUse {
+    /// Live blocks, and whether there was ever one.
+    pub live: u32,
+    pub ever: bool,
+    /// Live blocks shown inside the container that owns them.
+    pub inlined: u32,
 }
 
 impl VisualMemory {

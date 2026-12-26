@@ -149,6 +149,7 @@ impl StepBuilder {
 
         let names = &mut self.names;
         let own = |f: &FrameKey| SessionFrameKey {
+            location: f.location,
             func: f.func,
             name: match names.get(f.name) {
                 Some(n) => n.clone(),
@@ -169,6 +170,7 @@ impl StepBuilder {
                     let (a, b) = (&old[i], &p.frames[i]);
                     a.frame_id != b.frame_id
                         || a.func != b.func
+                        || a.location != b.location
                         || a.line != b.line
                         || &*a.name != b.name
                 })

@@ -255,7 +255,7 @@ impl DwarfModel {
                 | Type::Enum { name, .. }
                 | Type::Typedef { name, .. } => return self.name(*name),
                 Type::Pointer { .. } | Type::Reference { .. } => return "pointer",
-                Type::Qual { target } => t = *target,
+                Type::Qual { target, .. } => t = *target,
                 Type::Array { elem, .. } => t = *elem,
                 Type::Void => return "void",
             }
@@ -267,7 +267,7 @@ impl DwarfModel {
     pub fn strip_typedefs(&self, mut t: TypeId) -> TypeId {
         for _ in 0..64 {
             match self.ty(t) {
-                Type::Typedef { target, .. } | Type::Qual { target } => t = *target,
+                Type::Typedef { target, .. } | Type::Qual { target, .. } => t = *target,
                 _ => break,
             }
         }
@@ -596,6 +596,7 @@ impl<'d, 'a> Builder<'d, 'a> {
                 size: size.unwrap_or(8),
             },
             gimli::DW_TAG_reference_type | gimli::DW_TAG_rvalue_reference_type => Type::Reference {
+                rvalue: tag == gimli::DW_TAG_rvalue_reference_type,
                 target: self.type_attr(unit, die)?,
             },
             gimli::DW_TAG_const_type
@@ -603,6 +604,7 @@ impl<'d, 'a> Builder<'d, 'a> {
             | gimli::DW_TAG_restrict_type
             | gimli::DW_TAG_atomic_type => Type::Qual {
                 target: self.type_attr(unit, die)?,
+                is_const: tag == gimli::DW_TAG_const_type,
             },
             gimli::DW_TAG_typedef => {
                 let target = self.type_attr(unit, die)?;

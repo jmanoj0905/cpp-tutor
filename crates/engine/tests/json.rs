@@ -111,6 +111,7 @@ fn memory_json_has_the_normalize_memory_shape() {
             target_address: Addr::Num(0x4011a0),
         }],
         cells: a,
+        ..Default::default()
     };
     let mut w = JsonWriter::new();
     write_memory_json(&m, &mut w);

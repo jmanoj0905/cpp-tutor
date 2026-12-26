@@ -27,31 +27,31 @@ fn is_string(mem: &VisualMemory, c: &Cell) -> bool {
 fn children(c: &Cell) -> CellRange {
     c.children.filter(|r| r.len > 0).unwrap_or_default()
 }
-fn ids_for(mem: &VisualMemory, index: u32) -> Vec<String> {
+/// Keep the arena range in the frame. Only a click needs owned ids.
+pub(crate) fn toggle_range(mem: &VisualMemory, index: u32) -> Option<CellRange> {
     let c = mem.cells.cell(index);
     if is_string(mem, c) {
-        return vec![text(mem, c.id).to_owned()];
+        return Some(CellRange {
+            start: index,
+            len: 1,
+        });
     }
-    let kind = c.container_kind.map(|k| text(mem, k)).unwrap_or("");
+    let kind = c.container_kind.map(|k| text(mem, k))?;
     let kids = children(c);
-    if SEQUENCES.contains(&kind)
+    (SEQUENCES.contains(&kind)
         && kids.len > 0
-        && kids
-            .indices()
-            .all(|i| is_string(mem, mem.cells.cell(i as u32)))
-    {
-        return kids
-            .indices()
-            .map(|i| text(mem, mem.cells.cell(i as u32).id).to_owned())
-            .collect();
-    }
-    Vec::new()
+        && mem.cells.cells(kids).iter().all(|c| is_string(mem, c)))
+    .then_some(kids)
 }
 
 /// Cell ids controlled by the toggle on the indexed cell (a string itself,
 /// or every member of a homogeneous sequence of strings).
 pub fn toggle_ids(mem: &VisualMemory, index: u32) -> Vec<String> {
-    ids_for(mem, index)
+    mem.cells
+        .cells(toggle_range(mem, index).unwrap_or_default())
+        .iter()
+        .map(|c| text(mem, c.id).to_owned())
+        .collect()
 }
 
 /// Toggle the cell or sequence whose stable id is `id`.
@@ -92,14 +92,20 @@ pub fn apply(mem: &mut VisualMemory, on: &HashSet<String>) {
         if is_string(mem, &c) || c.container_kind.is_none() {
             continue;
         }
-        let ids = ids_for(mem, index);
-        if !ids.is_empty() && ids.iter().all(|id| on.contains(id)) {
-            let label = format!(
-                "{}<vector<char>> · {}",
-                text(mem, c.container_kind.unwrap()),
-                ids.len()
-            );
-            let value = mem.cells.str(&label);
+        let Some(range) = toggle_range(mem, index) else {
+            continue;
+        };
+        if mem
+            .cells
+            .cells(range)
+            .iter()
+            .all(|c| on.contains(text(mem, c.id)))
+        {
+            let mark = mem.cells.mark();
+            mem.cells.push_copy(c.container_kind.unwrap());
+            mem.cells
+                .push_fmt(format_args!("<vector<char>> · {}", range.len));
+            let value = mem.cells.since(mark);
             mem.cells.cell_mut(index).display_value = value;
         }
     }
@@ -110,7 +116,7 @@ pub fn apply(mem: &mut VisualMemory, on: &HashSet<String>) {
             let element = mem.cells.str("char");
             let value = mem
                 .cells
-                .str(&format!("vector<char> · {}", children(&c).len));
+                .fmt(format_args!("vector<char> · {}", children(&c).len));
             let cell = mem.cells.cell_mut(index);
             cell.container_kind = Some(kind);
             cell.element_type = Some(element);

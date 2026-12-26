@@ -1306,6 +1306,9 @@ mod traced {
             env!("CARGO_MANIFEST_DIR")
         ));
         let s = app.session();
+        // The empty heap now gives the stack the entire memory pane.
+        // Constrain that pane so even the minimum-width grid must scroll.
+        app.size = vec2(1024., 900.);
         // The last step with the whole table written and still live.
         let step = s.find_point(22, engine::steps::Event::StepLine, 1).unwrap();
         app.s.player.goto(step);

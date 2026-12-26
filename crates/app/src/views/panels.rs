@@ -405,6 +405,9 @@ fn memory(
                     s.error = Some(format!("Saving table preference failed · {e}"))
                 }
             }
+            MemoryAction::CallerPage(page) => s.frames.set_caller_page(page),
+            MemoryAction::Caller(id) => s.frames.toggle_caller(id),
+            MemoryAction::Address(id) => s.frames.toggle_address(id),
             MemoryAction::Expand(id) => s.frames.expand(&id),
             MemoryAction::Internals(id) => s.frames.toggle_internals(&id),
             MemoryAction::Split(f) => s.frames.set_split(f),

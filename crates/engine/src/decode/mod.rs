@@ -185,6 +185,18 @@ pub struct Scratch {
     /// the arena of generation `names_gen`.
     type_names: Vec<Option<(Str, Str)>>,
     names_gen: u64,
+    pointer_names: FxHashMap<TypeId, Str>,
+    targets: links::Targets,
+    /// Decoding for the memory view (see [`StepDecoder::decode_indexed`]).
+    shown: bool,
+    /// The variable being decoded, itself and not a part of it.
+    pub(crate) variable: CellId,
+    /// Blocks reached by a variable that points at a plain number. An
+    /// `int&` into a map knows less about the node than the map does, so
+    /// these are read last.
+    pub(crate) plain_claims: Vec<(crate::memory::Allocation, TypeId)>,
+    /// Per type: how a node iterator of it reads (see [`stl::iterator`]).
+    pub(crate) iterators: FxHashMap<u32, Option<stl::iterator::NodeIterator>>,
     /// Target address → cell id, for link resolution (see `links`).
     pub(crate) addr_map: FxHashMap<u64, CellId>,
     /// The visible reference cells this step, pre-order (see `links`).
@@ -230,6 +242,33 @@ impl<'a, 't> DecodeCx<'a, 't> {
             Some(i) => reg.get(i).decode(self, at, addr, ty, name),
             None => self.summary(at, name),
         }
+        self.arena.cell_mut(at).type_id = self.model.strip_typedefs(ty).0;
+    }
+
+    /// Reads the unnamed object at `addr` into the reference `at` bound to
+    /// it: its value, and its elements or fields under the reference.
+    fn temporary(&mut self, at: CellId, addr: u64, ty: TypeId) {
+        let c = self.arena.alloc(1).start;
+        let id = self.arena.get(self.arena.cell(at).id).to_owned();
+        let saved = self.enter_prefix(&id);
+        // Its buffers are read afresh: a stale variable over the same
+        // bytes can have claimed them as something else.
+        let blocks = (
+            std::mem::take(&mut self.st.heap_ix),
+            std::mem::take(&mut self.st.claimed),
+            std::mem::take(&mut self.st.consumed),
+        );
+        self.decode(c, addr, ty, "temporary");
+        (self.st.heap_ix, self.st.claimed, self.st.consumed) = blocks;
+        self.leave_prefix(saved);
+        let t = *self.arena.cell(c);
+        let r = self.arena.cell_mut(at);
+        r.detail = t.display_value;
+        r.children = t.children;
+        r.length = t.length;
+        r.element_type = t.element_type;
+        r.container_kind = t.container_kind;
+        r.heap_kind = t.heap_kind;
     }
 
     fn decoder_for(&mut self, ty: TypeId) -> Option<usize> {
@@ -239,6 +278,8 @@ impl<'a, 't> DecodeCx<'a, 't> {
             self.st.stl.clear();
             self.st.node_fam.clear();
             self.st.type_names.clear();
+            self.st.pointer_names.clear();
+            self.st.iterators.clear();
             self.st.dispatch_key = key;
         }
         let i = ty.0 as usize;
@@ -344,6 +385,7 @@ impl<'a, 't> DecodeCx<'a, 't> {
         let g = self.arena.generation();
         if self.st.names_gen != g {
             self.st.type_names.clear();
+            self.st.pointer_names.clear();
             self.st.names_gen = g;
         }
         let i = ty.0 as usize;
@@ -511,7 +553,7 @@ pub fn type_size(m: &DwarfModel, t: TypeId) -> u64 {
                 let n: u64 = dims.iter().product();
                 return n.saturating_mul(type_size(m, *elem));
             }
-            Type::Typedef { target, .. } | Type::Qual { target } => t = *target,
+            Type::Typedef { target, .. } | Type::Qual { target, .. } => t = *target,
             Type::Void => return 1,
         }
     }
@@ -827,6 +869,21 @@ impl StepDecoder {
         mem: &MemoryView,
         arena: &mut CellArena,
     ) -> VisualMemory {
+        self.decode_indexed(inp, row, mem, arena, false, false)
+    }
+
+    /// `indexed`: `row` holds some of the frames, each with its location.
+    /// `shown`: the model is for the memory view, which also reads node
+    /// iterators as pointers and temporaries through their references.
+    pub(crate) fn decode_indexed(
+        &mut self,
+        inp: Inputs,
+        row: &StepRow,
+        mem: &MemoryView,
+        arena: &mut CellArena,
+        indexed: bool,
+        shown: bool,
+    ) -> VisualMemory {
         let mut a = std::mem::take(arena);
         a.clear();
         let st = &mut self.st;
@@ -841,6 +898,9 @@ impl StepDecoder {
         st.heap_depth = 0;
         st.names.clear();
         st.defer_id = NO_CELL;
+        st.shown = shown;
+        st.variable = NO_CELL;
+        st.plain_claims.clear();
 
         let Inputs {
             trace,
@@ -850,7 +910,39 @@ impl StepDecoder {
         } = inp;
         let raw = row.raw as usize;
         let floor = stack_floor(trace, raw);
-        let frames = frames_at(trace, model, syms, sites, raw, mem);
+        let load_frames = |step: usize, view: &MemoryView| {
+            if !indexed {
+                return frames_at(trace, model, syms, sites, step, view);
+            }
+            let mut frames = SmallVec::new();
+            for (index, &key) in row.frames.iter().enumerate() {
+                if index + 1 == row.frames.len() {
+                    if let Some(f) = crate::frames::innermost_at(
+                        trace,
+                        model,
+                        syms,
+                        sites,
+                        step,
+                        view,
+                        key.frame_id.depth,
+                    ) {
+                        frames.push(f)
+                    }
+                } else {
+                    let loc = key.location;
+                    let regs = Regs {
+                        pc: loc.pc,
+                        sp: loc.sp,
+                        cfa: loc.cfa,
+                        arch: trace.arch(),
+                        fp: key.frame_id.fp,
+                    };
+                    frames.push(crate::frames::resolve(key, regs, model, view));
+                }
+            }
+            frames
+        };
+        let frames = load_frames(raw, mem);
 
         // ---- globals ----
         let mut gl: SmallVec<[(&str, TypeId, u64); 16]> = SmallVec::new();
@@ -917,7 +1009,7 @@ impl StepDecoder {
                 let s = src as usize;
                 if other.as_ref().is_none_or(|o| o.0 != src) {
                     let m2 = trace.seek(s);
-                    let f2 = frames_at(trace, model, syms, sites, s, &m2);
+                    let f2 = load_frames(s, &m2);
                     other = Some((src, m2, f2));
                 }
                 let (_, m2, f2) = other.as_ref().unwrap();
@@ -942,6 +1034,24 @@ impl StepDecoder {
             });
         }
         vframes.reverse();
+        if !st.plain_claims.is_empty() {
+            let claims = std::mem::take(&mut st.plain_claims);
+            let mut cx = DecodeCx {
+                model,
+                mem,
+                arena: &mut a,
+                registry: &self.registry,
+                st,
+                source: Source::Stack,
+                stack_floor: floor,
+                collect_heap: true,
+            };
+            for &(block, target) in &claims {
+                cx.claim_heap(block, target, None);
+                cx.drain_deferred();
+            }
+            st.plain_claims = claims;
+        }
 
         pointer::fill_heap_ids(&mut a, st);
         let mut vm = VisualMemory {
@@ -950,8 +1060,23 @@ impl StepDecoder {
             heap: CellRange::default(),
             links: Vec::new(),
             cells: a,
+            depths: Vec::new(),
+            heap_use: Default::default(),
         };
+        if shown {
+            stl::iterator::present(&mut vm, st, model, mem);
+        }
         links::finish(&mut vm, st);
+        links::resolve_typed(&mut vm, st, model, mem, floor);
+        if shown {
+            let (live, made) = mem.allocation_counts();
+            let inlined = |b: &&u64| mem.allocation_at(**b).is_some_and(|a| a.live);
+            vm.heap_use = crate::model::HeapUse {
+                live,
+                ever: made > 0,
+                inlined: st.consumed.iter().filter(inlined).count() as u32,
+            };
+        }
         if let Some((src, m2, _)) = &other {
             // The callee's pointers do not bring blocks on screen yet.
             for k in 0..n {
@@ -959,6 +1084,39 @@ impl StepDecoder {
                     links::accept_live_blocks(&mut vm.cells, vm.frames[k].cells, m2, st);
                 }
             }
+        }
+        if shown {
+            let refs = std::mem::take(&mut st.refs);
+            for &i in &refs {
+                let c = *vm.cells.cell(i);
+                let (true, crate::model::PointerState::Unnamed, Some(crate::model::Addr::Num(t))) =
+                    (c.is_reference, c.pointer, c.target_address)
+                else {
+                    continue;
+                };
+                let Some(ty) = pointer::target_of(model, TypeId(c.type_id)) else {
+                    continue;
+                };
+                // An argument is written on the way into the call.
+                let callee = other.as_ref().filter(|(src, ..)| {
+                    (0..n).any(|k| {
+                        row.frame_source.get(k) == Some(src)
+                            && vm.frames[k].cells.indices().contains(&(i as usize))
+                    })
+                });
+                let mut cx = DecodeCx {
+                    model,
+                    mem: callee.map_or(mem, |o| &o.1),
+                    arena: &mut vm.cells,
+                    registry: &self.registry,
+                    st,
+                    source: Source::Stack,
+                    stack_floor: callee.map_or(floor, |o| stack_floor(trace, o.0 as usize)),
+                    collect_heap: false,
+                };
+                cx.temporary(i, t, ty);
+            }
+            st.refs = refs;
         }
         vm
     }
@@ -1082,13 +1240,33 @@ fn decode_frame<'a, 't>(
         } else {
             cx.set_prefix(fid);
         }
+        // GCC's DWARF 2 represents both reference kinds with the same
+        // tag. The demangled parameter list retains && on this recorder.
+        let mut params = frame
+            .into_iter()
+            .flat_map(|f| crate::names::param_types(f.name));
         for (j, &(s, e, vi, _)) in labels.iter().enumerate() {
             let label = &names_buf[s as usize..e as usize];
             let Some(v) = frame.and_then(|f| f.vars.get(vi)) else {
                 continue;
             };
             let at = range.start + j as u32;
+            if cx.st.shown {
+                cx.st.variable = at;
+            }
             cx.decode(at, v.addr.unwrap_or(0), v.var.ty, label);
+            cx.st.variable = NO_CELL;
+            cx.arena.cell_mut(at).is_param = v.var.is_param && !v.var.is_artificial;
+            if cx.arena.cell(at).is_param && params.next().is_some_and(|p| p.ends_with("&&")) {
+                let cell = cx.arena.cell(at);
+                if cell.is_reference && !cx.arena.get(cell.pointer_type).ends_with("&&") {
+                    let name = cell.pointer_type;
+                    let mark = cx.arena.mark();
+                    cx.arena.push_copy(name);
+                    cx.arena.push("&");
+                    cx.arena.cell_mut(at).pointer_type = cx.arena.since(mark);
+                }
+            }
             cx.drain_deferred();
             if is_internal(label) {
                 cx.arena.cell_mut(at).internal = Some(true);

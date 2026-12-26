@@ -50,6 +50,7 @@ fn every_visible_link_has_a_port_and_target() {
             // Every container opened, as after clicking each "… N more".
             let opts = MemoryOptions {
                 expanded: &|_| true,
+                caller_open: &|_| true,
                 internals: &|_| true,
                 ..Default::default()
             };
@@ -66,36 +67,55 @@ fn every_visible_link_has_a_port_and_target() {
                     .id_to_cell
                     .get(&link.from_id)
                     .unwrap_or_else(|| panic!("{path:?} step {i}: source {from} not drawn"));
+                use engine::model::PointerState;
+                let source = model.cells.cell(id);
+                if source.pointer == PointerState::OnePast {
+                    assert!(!drawn.iter().any(|e| e.from_cell == id));
+                    continue;
+                }
                 let port = geometry
                     .ports
                     .get(&id)
-                    .map(|r| layout::source_point(*r))
-                    .unwrap_or_else(|| panic!("{path:?} step {i}: source {from} has no port"));
-                // The engine can retain a freed target's former id. Its
-                // unresolved flag takes precedence over that historical id.
-                if model.cells.cell(id).unresolved == Some(true) {
-                    assert!(
-                        drawn.iter().any(|e| !e.resolved && e.from == port),
-                        "{path:?} step {i}"
-                    );
-                    continue;
-                }
-                // `Connectors` skips a link whose target is not drawn (a
-                // matrix row, say); every other link gets its arrow.
-                let Some(target) = geometry
-                    .id_to_cell
-                    .get(&link.to_id)
-                    .and_then(|t| geometry.targets.get(t))
-                else {
+                    .unwrap_or_else(|| panic!("{path:?} step {i}: no port for {from}"));
+                let edge = drawn
+                    .iter()
+                    .find(|e| e.from_cell == id)
+                    .unwrap_or_else(|| panic!("{path:?} step {i}: missing arrow for {from}"));
+                assert_eq!(
+                    edge.from,
+                    if port.left >= geometry.heap.rect.left {
+                        layout::target_point(*port)
+                    } else {
+                        layout::source_point(*port)
+                    }
+                );
+                let PointerState::Target(j) = source.pointer else {
+                    assert!(!edge.resolved);
                     continue;
                 };
-                let target = layout::target_point(*target);
-                assert!(
-                    drawn
-                        .iter()
-                        .any(|e| e.resolved && e.from == port && e.to == target),
-                    "{path:?} step {i}"
-                );
+                assert_eq!(source.target_address, model.cells.cell(j).address);
+                assert_eq!(edge.to_cell, Some(j));
+                let r = geometry.targets[&j];
+                // Several references can meet the same border. Each has
+                // its own point on the edge of the exact addressed cell.
+                if geometry.vertical.contains(&j) {
+                    assert_eq!(edge.to.y, r.bottom);
+                    assert!(r.left < edge.to.x && edge.to.x < r.right);
+                } else {
+                    let side = if r.left >= geometry.heap.rect.left {
+                        r.left
+                    } else {
+                        r.right
+                    };
+                    assert_eq!(edge.to.x, side);
+                    assert!(r.top < edge.to.y && edge.to.y < r.bottom);
+                }
+                for p in edge.points() {
+                    assert!(
+                        (0.0..=geometry.content_size.0).contains(&p.x),
+                        "{path:?} {from} {p:?}"
+                    );
+                }
                 resolved += 1;
             }
             assert_eq!(

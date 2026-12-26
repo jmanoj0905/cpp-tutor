@@ -1,6 +1,6 @@
 use super::{
-    collect_keyed_writes, collect_writes, project_keys, reassemble_statements, DpWrite,
-    TrackedTable,
+    collect_keyed_writes, collect_writes, project_keys, reassemble_statements, split_assignment,
+    statement_at_exec_line, subscript_occurrences, DpWrite, TrackedTable,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -35,10 +35,31 @@ pub fn collect_tables(s: &crate::session::Session, code: &str) -> HashMap<String
     let lines = code.lines().map(str::to_owned).collect::<Vec<_>>();
     let stmts = reassemble_statements(&lines);
     let mut t = collect_writes(s, &lines, &stmts);
-    for (id, k) in collect_keyed_writes(s, &lines, &stmts) {
+    let mut seen = HashMap::new();
+    for (id, mut k) in collect_keyed_writes(s, &lines, &stmts) {
+        let base = &mut k.base;
+        base.from_other_key = base.write_steps.iter().any(|w| {
+            let line = s.row(w.saturating_sub(1)).line;
+            *seen.entry((line, base.name.clone())).or_insert_with(|| {
+                reads_other_key(&statement_at_exec_line(&lines, &stmts, line), &base.name)
+            })
+        });
         t.insert(id, k.base);
     }
     t
+}
+/// Whether the statement writes `name[a]` from `name[b]`: `f[i] = f[i-1] +
+/// f[i-2]`, not `n[x] = n[x] + 1` or `last[c] = i`.
+fn reads_other_key(text: &str, name: &str) -> bool {
+    let Some((_, rhs)) = split_assignment(text, name) else {
+        return false;
+    };
+    let read = subscript_occurrences(&rhs, name);
+    let all = subscript_occurrences(text, name);
+    let Some(written) = all.len().checked_sub(read.len() + 1).map(|i| &all[i]) else {
+        return false;
+    };
+    read.iter().any(|r| r != written)
 }
 pub fn score_candidate(t: &TrackedTable) -> Option<DpCandidate> {
     if t.write_steps.len() < MIN_WRITE_STEPS
@@ -46,6 +67,16 @@ pub fn score_candidate(t: &TrackedTable) -> Option<DpCandidate> {
         || t.self_ref_funcs.len() != 1
     {
         return None;
+    }
+    // A guarded map update is also how sliding windows remember positions.
+    // Require recursive writes, an entry computed from another, or a name
+    // that says so in addition to the recurrence evidence above. All maps
+    // remain manually promotable.
+    if t.keyed && t.write_depths.len() <= 1 && !t.from_other_key {
+        let name = t.name.to_ascii_lowercase();
+        if !["dp", "memo", "cache"].iter().any(|w| name.contains(w)) {
+            return None;
+        }
     }
     let mode = if t.write_depths.len() == 1 {
         DpMode::BottomUp

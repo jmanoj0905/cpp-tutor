@@ -191,6 +191,7 @@ pub(crate) fn decode_heap_run(
     let l = Leaf::of(cx.model, ty);
     let (ty_s, ty_q) = cx.type_strs(ty, l.shown);
     let source = cx.source;
+    let type_id = cx.model.strip_typedefs(ty).0;
     for i in 0..n {
         let at = first + i as u32;
         let addr = base + i * es;
@@ -198,6 +199,7 @@ pub(crate) fn decode_heap_run(
         *cx.arena.cell_mut(at) = crate::model::Cell {
             name,
             source,
+            type_id,
             kind: Kind::Scalar,
             address: Some(Addr::Num(addr)),
             ty: Some(ty_s),

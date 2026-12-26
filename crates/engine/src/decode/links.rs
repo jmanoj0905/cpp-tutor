@@ -25,6 +25,8 @@
 //! the next row on.
 
 use super::{addr_str_cmp, num_addr, Scratch};
+use crate::dwarf::{DwarfModel, TypeId};
+use crate::fxhash::FxHashMap;
 use crate::memory::MemoryView;
 use crate::model::{Addr, CellArena, CellRange, Kind, Link, VisualMemory};
 use smallvec::SmallVec;
@@ -262,6 +264,9 @@ pub(crate) fn accept_live_blocks(
         if let (Some(true), Some(Addr::Num(t))) = (c.unresolved, c.target_address) {
             if mem.allocation_at(t).is_some_and(|b| b.live) {
                 c.unresolved = Some(false);
+                if c.pointer == crate::model::PointerState::Unknown {
+                    c.pointer = crate::model::PointerState::Unnamed;
+                }
             }
         }
     });
@@ -328,4 +333,209 @@ fn name_structured_bindings(a: &mut CellArena, cells: CellRange, walk: &mut Vec<
             }
         }
     }
+}
+
+/// What [`resolve_typed`] finds at the addresses the visible pointers
+/// hold. Reused from step to step.
+#[derive(Default)]
+pub(crate) struct Targets {
+    typed: FxHashMap<(u64, u32), u32>,
+    /// Arrays by address and length: a row of a matrix has no type of its
+    /// own in the model.
+    arrays: FxHashMap<(u64, u32), u32>,
+    /// Sequences by their end and element type.
+    ends: FxHashMap<(u64, u32), u32>,
+}
+
+/// The element type under which [`Targets::ends`] keeps a sequence that has
+/// no element to take one from.
+const ANY: u32 = u32::MAX;
+
+/// Where a cell starts. A row of a matrix starts with its first element.
+pub(crate) fn start_of(a: &CellArena, i: u32) -> Option<u64> {
+    let c = a.cell(i);
+    num_addr(c).or_else(|| {
+        let first = c.children.filter(|r| c.kind == Kind::Array && r.len > 0)?;
+        start_of(a, first.start)
+    })
+}
+
+/// Index only addresses held by a visible pointer. Objects, first fields
+/// and first elements can all start at the same byte. Resolve each pointer
+/// independently by its pointee type; never round down to a nearby cell.
+/// `sp`: stack bytes below it belong to no running function.
+pub(super) fn resolve_typed(
+    vm: &mut VisualMemory,
+    st: &mut Scratch,
+    model: &DwarfModel,
+    mem: &MemoryView,
+    sp: u64,
+) {
+    use crate::{dwarf::Type, model::PointerState as State};
+    if st.refs.is_empty() {
+        return;
+    }
+    let rs = roots(vm);
+    let a = &mut vm.cells;
+    let (map, targets) = (&mut st.addr_map, &mut st.targets);
+    let Targets {
+        typed,
+        arrays,
+        ends,
+    } = targets;
+    typed.clear();
+    arrays.clear();
+    ends.clear();
+    map.clear();
+    for &i in &st.refs {
+        if let Some(Addr::Num(t)) = a.cell(i).target_address {
+            map.insert(t, UNSEEN);
+        }
+    }
+    for r in rs {
+        preorder(a, r, &mut st.walk, |a, j| {
+            let c = a.cell(j);
+            if c.sequence_end != 0 && map.contains_key(&c.sequence_end) {
+                let elem = c
+                    .children
+                    .filter(|r| r.len > 0)
+                    .map_or(ANY, |r| a.cell(r.start).type_id);
+                ends.entry((c.sequence_end, elem)).or_insert(j);
+            }
+            let Some(addr) = start_of(a, j) else { return };
+            let Some(slot) = map.get_mut(&addr) else {
+                return;
+            };
+            if *slot == UNSEEN || a.cell(*slot).kind == Kind::Array {
+                *slot = j
+            }
+            if c.type_id != 0 {
+                typed.entry((addr, c.type_id)).or_insert(j);
+            }
+            if let (Kind::Array, Some(r)) = (c.kind, c.children) {
+                arrays.entry((addr, r.len)).or_insert(j);
+            }
+        });
+    }
+    for &i in &st.refs {
+        let c = *a.cell(i);
+        let Some(Addr::Num(t)) = c.target_address else {
+            continue;
+        };
+        let want = if c.pointee != 0 {
+            Some(TypeId(c.pointee))
+        } else {
+            super::pointer::target_of(model, TypeId(c.type_id)).map(|id| model.strip_typedefs(id))
+        };
+        // Pointers to raw bytes say nothing about what is there.
+        let raw_bytes = want.is_none_or(|w| match model.ty(w) {
+            Type::Void => true,
+            Type::Base { size, .. } => *size == 1,
+            _ => false,
+        });
+        let exact = want.and_then(|w| {
+            typed.get(&(t, w.0)).copied().or_else(|| match model.ty(w) {
+                Type::Array { dims, .. } => arrays.get(&(t, *dims.first()? as u32)).copied(),
+                _ => None,
+            })
+        });
+        let block = mem.allocation_at(t);
+        let live = block.is_some_and(|b| b.live);
+        // Another type at the same address is another object, unless the
+        // pointer does not name one, the block was first read through
+        // another pointer, or the object derives from the pointee.
+        let nearby = map.get(&t).copied().filter(|&j| {
+            j != UNSEEN
+                && (raw_bytes
+                    || live
+                    || want.is_some_and(|w| {
+                        super::stl::node::is_self_or_base(model, TypeId(a.cell(j).type_id), w, 0)
+                    }))
+        });
+        let elem = want.map_or(ANY, |w| match model.ty(w) {
+            // Rows carry no type (see `arrays`).
+            Type::Array { .. } => 0,
+            _ => w.0,
+        });
+        let end_of = ends
+            .get(&(t, elem))
+            .or_else(|| ends.get(&(t, ANY)))
+            .copied();
+        // When the last pointer has advanced out of a new[] block, it no
+        // longer claims that block for decoding. Its exclusive end is
+        // nevertheless recorded by the allocator.
+        let block_end = || {
+            !live
+                && t.checked_sub(1)
+                    .and_then(|last| mem.allocation_at(last))
+                    .is_some_and(|b| b.live && b.kind == 2 && b.base.checked_add(b.size) == Some(t))
+        };
+        let mut detail = None;
+        let state = if let Some(raw) = block.and_then(|b| b.freed_raw) {
+            State::Freed { raw }
+        } else if let Some(j) = exact.or(nearby) {
+            State::Target(j)
+        } else if end_of.is_some() || block_end() {
+            State::OnePast
+        } else if live {
+            State::Unnamed
+        } else if t >= sp {
+            // A reference is bound to an object, so this one has no name.
+            // A pointer can outlive what it pointed at.
+            if c.is_reference || map.get(&t).is_some_and(|&j| j != UNSEEN) {
+                State::Unnamed
+            } else {
+                State::Unknown
+            }
+        } else if let Some(f) = model.function_at(t).filter(|&f| model.func(f).lo == t) {
+            let name = crate::names::call(model.name(model.func(f).name), "");
+            detail = Some(a.str(&name));
+            State::Unnamed
+        } else if raw_bytes && want.is_some_and(|w| *model.ty(w) != Type::Void) {
+            match literal(mem, t) {
+                Some(text) => {
+                    detail = Some(a.str(&text));
+                    State::Unnamed
+                }
+                None => State::Unknown,
+            }
+        } else {
+            State::Unknown
+        };
+        let function = matches!(state, State::Unnamed)
+            .then(|| want.is_some_and(|w| *model.ty(w) == Type::Void) && detail.is_some())
+            .unwrap_or(false)
+            .then(|| a.intern("function pointer"));
+        let c = a.cell_mut(i);
+        c.pointer = state;
+        c.end_of = end_of
+            .filter(|_| !c.is_reference && matches!(state, State::OnePast | State::Target(_)));
+        c.detail = detail.unwrap_or_default();
+        if let Some(f) = function {
+            c.pointer_type = f;
+        }
+    }
+}
+
+/// The text of a string literal, as the source has it.
+fn literal(mem: &MemoryView, at: u64) -> Option<String> {
+    const SHOWN: usize = 40;
+    let mut out = String::from("\"");
+    for k in 0..=SHOWN {
+        let mut b = [0u8];
+        if mem.read(at + k as u64, &mut b) != crate::memory::Access::Ok {
+            return None;
+        }
+        match b[0] {
+            0 => break,
+            _ if k == SHOWN => {
+                out.push('…');
+                break;
+            }
+            c if c.is_ascii() => out.extend((c as char).escape_default()),
+            _ => return None,
+        }
+    }
+    out.push('"');
+    Some(out)
 }

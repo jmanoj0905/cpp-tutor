@@ -54,6 +54,7 @@ fn check_with(
         keys.push(
             (0..n)
                 .map(|d| FrameKey {
+                    location: Default::default(),
                     func: None,
                     name: if base == 2 {
                         "???"
@@ -201,6 +202,7 @@ fn a_one_line_callback_keeps_a_step_for_each_call() {
         keys.push(
             (0..n)
                 .map(|d| FrameKey {
+                    location: Default::default(),
                     func: None,
                     name: ["main", "cmp"][d],
                     line,
@@ -284,6 +286,7 @@ fn a_runaway_recursion_ends_the_trace_with_its_reason() {
     let t = Trace::index(&log).unwrap();
     let keys: Vec<FrameKey> = (0..n)
         .map(|d| FrameKey {
+            location: Default::default(),
             func: None,
             name: if d == 0 { "main" } else { "down" },
             line: 1 + (d % 2) as i32,

@@ -1,15 +1,10 @@
-//! The memory view's geometry: the site's `.memory` box model
-//! (legacy-web `index.css`, `viz/MemoryView.tsx`, `viz/MemoryCell.tsx`) as
-//! pure layout.
-//!
-//! Every length is the site's CSS pixel value at font M (12 px data text)
-//! times `k = font / 12`, so the S/M/L setting scales the whole view
-//! consistently. Text is JetBrains Mono, whose every glyph advances 0.6 em
-//! (the `⇄` of the chips comes from a fallback face a hair wider).
+//! Pure geometry and labels for the desktop memory view.
 use crate::{shell, Point, Rect};
 use engine::fxhash::FxHashMap as HashMap;
 use engine::fxhash::FxHashSet as HashSet;
+use engine::model::{Addr, CellRange, PointerState, Source};
 use engine::model::{Cell, Kind, Str, VisualMemory};
+use std::fmt::Write as _;
 
 /// `MemoryCell.tsx` COLLAPSE_AT: children shown before "… N more".
 pub const COLLAPSE_AT: usize = 8;
@@ -126,10 +121,16 @@ pub enum DpChip {
 pub struct MemoryOptions<'a> {
     /// The stack pane's share of the panes (`--mem-split`, 0.2 to 0.8).
     pub split: f32,
+    /// Number of newer and older callers outside this bounded window.
+    pub skipped: (usize, usize),
+    pub page: usize,
+    pub caller_open: &'a dyn Fn(usize) -> bool,
+    pub address: &'a dyn Fn(u32) -> bool,
+    pub event_step: &'a dyn Fn(u32) -> Option<usize>,
     /// `Some(on)` for a cell with a char-view toggle.
     pub char_view: &'a dyn Fn(u32) -> Option<bool>,
     pub dp: &'a dyn Fn(u32) -> Option<DpChip>,
-    /// Whether the cell's "… N more" / "show N chars" was clicked open.
+    /// Whether the cell's "… N more" was clicked open.
     pub expanded: &'a dyn Fn(u32) -> bool,
     /// Whether frame `i`'s internals toggle is open.
     pub internals: &'a dyn Fn(usize) -> bool,
@@ -320,6 +321,11 @@ impl Default for MemoryOptions<'_> {
     fn default() -> Self {
         MemoryOptions {
             split: 0.5,
+            skipped: (0, 0),
+            page: 0,
+            caller_open: &|_| false,
+            address: &|_| false,
+            event_step: &|_| None,
             char_view: &|_| None,
             dp: &|_| None,
             expanded: &|_| false,
@@ -346,15 +352,11 @@ pub enum ChildrenKind {
     Linear,
     Default,
     StringChars,
-    StringCollapsed,
 }
 impl ChildrenKind {
     /// Whether the box draws `.cell-children`'s dotted left rule.
     pub fn rule(self) -> bool {
-        matches!(
-            self,
-            ChildrenKind::Linear | ChildrenKind::Default | ChildrenKind::StringCollapsed
-        )
+        matches!(self, ChildrenKind::Linear | ChildrenKind::Default)
     }
 }
 
@@ -367,23 +369,18 @@ pub struct ChipLayout {
     pub opacity: f32,
 }
 
-/// A "… N more" or "show N chars" chip.
+/// A "… N more" chip.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoreLayout {
     pub cell: u32,
     pub rect: Rect,
     pub count: usize,
-    pub chars: bool,
     /// The owning box's opacity.
     pub opacity: f32,
 }
 impl MoreLayout {
     pub fn text(&self) -> String {
-        if self.chars {
-            format!("show {} chars", self.count)
-        } else {
-            format!("… {} more", self.count)
-        }
+        format!("… {} more", self.count)
     }
 }
 
@@ -411,6 +408,9 @@ pub struct BoxLayout {
     pub tinted: bool,
     /// The value is wider than its line (it overflows; the pane scrolls).
     pub clamped: bool,
+    span: (usize, usize),
+    pub index: Option<usize>,
+    pub hide_head: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -447,6 +447,7 @@ pub struct FrameLayout {
     pub frame: Option<usize>,
     /// `.frame-current`: the innermost call frame.
     pub active: bool,
+    pub folded: bool,
     pub internals: Option<InternalsLayout>,
 }
 
@@ -454,11 +455,26 @@ pub struct FrameLayout {
 pub struct MemoryLayout {
     /// `k = font / 12`.
     pub k: f32,
+    text: String,
+    parents: HashMap<u32, u32>,
+    pub destinations: HashMap<u32, u32>,
+    pub addresses: Vec<(u32, Rect)>,
+    /// What the pane says where the heap would be, when nothing of it is
+    /// drawn on its own.
+    pub heap_note: String,
+    /// Row label for each continuation of a wide rectangular matrix.
+    pub row_labels: Vec<(u32, usize, Rect)>,
+    pub vertical: HashSet<u32>,
+    pub changed: HashSet<u32>,
+    pub implicit: HashSet<u32>,
+    pub shape_alias: HashMap<u32, u32>,
+    pub folded_targets: Vec<(u32, u32)>,
     pub stack: SectionLayout,
     pub heap: SectionLayout,
     /// `.panes > .divider`.
     pub divider: Rect,
     pub frames: Vec<FrameLayout>,
+    pub pages: Vec<(Rect, usize, String)>,
     pub boxes: Vec<BoxLayout>,
     pub chips: Vec<ChipLayout>,
     pub more: Vec<MoreLayout>,
@@ -485,778 +501,535 @@ impl MemoryLayout {
     /// Whether arrows from `cell` are drawn inactive: it sits in a call
     /// frame other than the innermost (`dimmedLinkSources`).
     pub fn dimmed(&self, cell: u32) -> bool {
-        let active = self.frames.iter().filter_map(|f| f.frame).max();
+        let active = self.frames.first().and_then(|f| f.frame);
         self.frame_of.get(&cell).is_some_and(|f| Some(*f) != active)
     }
 }
 
-/// The cascade context of a cell: which of the site's `.cell` rules match.
-#[derive(Clone, Copy)]
-struct Ctx {
-    in_grid: bool,
-    in_kv: bool,
-    in_matrix: bool,
-    direct: Direct,
-    force_linear: bool,
-    opacity: f32,
-    frame: Option<usize>,
-}
+/// Layout is a single top-down pass. Scalar rows and indexed strips share
+/// the same text store. A target owns its landing space, so routing never
+/// needs to measure text or search for a clear path at paint time.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Direct {
     None,
     StackTop,
     Bento,
-    Slice,
+    Pair,
+}
+#[derive(Clone, Copy)]
+struct Ctx {
+    direct: Direct,
+    opacity: f32,
+    heap: bool,
 }
 impl Ctx {
-    fn top(direct: Direct, frame: Option<usize>) -> Self {
-        Ctx {
-            in_grid: false,
-            in_kv: false,
-            in_matrix: false,
+    fn top(direct: Direct, _frame: Option<usize>) -> Self {
+        Self {
             direct,
-            force_linear: false,
             opacity: 1.,
-            frame,
-        }
-    }
-    fn child(self, direct: Direct) -> Self {
-        Ctx {
-            direct,
-            force_linear: false,
-            ..self
+            heap: direct == Direct::None,
         }
     }
 }
-
+/// Shared widths of a sequence of small records: the index label, then
+/// each field's name and value.
+struct FieldColumns {
+    label: f32,
+    fields: Vec<(f32, f32)>,
+}
 #[derive(Clone, Copy)]
-struct BoxStyle {
-    border: Border,
-    pad_x: f32,
-    pad_y: f32,
-    caption: bool,
+struct MatrixStrip {
+    pitch: f32,
+    first: usize,
+    header: bool,
 }
-/// The `.cell` rules in cascade order. Specificity (0,3,0), in source order:
-/// `.stack-pane .frame-cells > .cell`, `.cell-children.grid .cell`,
-/// `.cell-children.kv .cell` (bottom only), `.cell-children.bento > .cell`;
-/// then (0,2,0): `.matrix .cell`, `.matrix-slices > .cell`; then `.cell`.
-fn style(ctx: Ctx) -> BoxStyle {
-    let mut sides: Option<bool> = None;
-    let mut bottom: Option<bool> = None;
-    let mut pad: Option<(f32, f32)> = None;
-    if ctx.direct == Direct::StackTop {
-        (sides, bottom, pad) = (Some(true), Some(true), Some((6., 8.)));
-    }
-    if ctx.in_grid {
-        (sides, bottom, pad) = (Some(true), Some(true), Some((2., 6.)));
-    }
-    if ctx.in_kv {
-        bottom = Some(true);
-    }
-    if ctx.direct == Direct::Bento {
-        (sides, bottom, pad) = (Some(true), Some(true), Some((2., 6.)));
-    }
-    let (mut low_sides, mut low_pad) = (None, None);
-    if ctx.in_matrix {
-        (low_sides, low_pad) = (Some(true), Some((2., 6.)));
-    }
-    if ctx.direct == Direct::Slice {
-        (low_sides, low_pad) = (Some(true), Some((4., 6.)));
-    }
-    let sides = sides.or(low_sides).unwrap_or(false);
-    let bottom = bottom.or(low_sides).unwrap_or(false);
-    let (pad_y, pad_x) = pad.or(low_pad).unwrap_or((4., 2.));
-    BoxStyle {
-        border: if sides {
-            Border::All
-        } else if bottom {
-            Border::Bottom
-        } else {
-            Border::None
-        },
-        pad_x,
-        pad_y,
-        caption: ctx.direct == Direct::Bento,
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Margin {
-    Px(f32),
-    Auto,
-}
-#[derive(Clone, Copy, Debug)]
-struct FlexItem {
-    max: f32,
-    min: f32,
-    margin: Margin,
-}
-#[derive(Clone, Copy, Debug)]
-struct Placed {
-    x: f32,
-    w: f32,
-    line: usize,
-}
-/// `display: flex; flex-wrap: wrap` along the main axis: lines filled while
-/// the items' max-content sizes and gaps fit, a lone oversized item shrunk
-/// to the line (never below its min-content), then each line's free space
-/// shared by its auto margins. Offsets from the container's left edge.
-fn flex_row(items: &[FlexItem], width: f32, gap: f32) -> (Vec<Placed>, usize) {
-    let margin = |m: Margin| match m {
-        Margin::Px(v) => v,
-        Margin::Auto => 0.,
-    };
-    let mut placed = Vec::with_capacity(items.len());
-    let mut line_start = 0;
-    let mut used = 0.;
-    let mut line = 0;
-    let finish = |placed: &mut Vec<Placed>, from: usize, to: usize| {
-        let n = to - from;
-        if n == 0 {
-            return;
-        }
-        let mut widths: Vec<f32> = items[from..to].iter().map(|i| i.max).collect();
-        let total = |ws: &[f32]| -> f32 {
-            ws.iter()
-                .zip(&items[from..to])
-                .map(|(w, i)| w + margin(i.margin))
-                .sum::<f32>()
-                + gap * (n - 1) as f32
-        };
-        if total(&widths) > width && n == 1 {
-            widths[0] = (width - margin(items[from].margin)).max(items[from].min);
-        }
-        let free = (width - total(&widths)).max(0.);
-        let autos = items[from..to]
-            .iter()
-            .filter(|i| matches!(i.margin, Margin::Auto))
-            .count();
-        let share = if autos > 0 { free / autos as f32 } else { 0. };
-        let mut x = 0.;
-        for (k, i) in items[from..to].iter().enumerate() {
-            if k > 0 {
-                x += gap;
-            }
-            x += match i.margin {
-                Margin::Px(v) => v,
-                Margin::Auto => share,
-            };
-            let line = placed
-                .last()
-                .map_or(0, |p: &Placed| if k == 0 { p.line + 1 } else { p.line });
-            placed.push(Placed {
-                x,
-                w: widths[k],
-                line,
-            });
-            x += widths[k];
-        }
-    };
-    for (idx, item) in items.iter().enumerate() {
-        let outer = item.max + margin(item.margin);
-        if idx > line_start && used + gap + outer > width + 0.01 {
-            finish(&mut placed, line_start, idx);
-            line_start = idx;
-            used = outer;
-            line += 1;
-        } else {
-            used += if idx > line_start { gap } else { 0. } + outer;
-        }
-    }
-    finish(&mut placed, line_start, items.len());
-    (placed, if items.is_empty() { 0 } else { line + 1 })
-}
-/// Cross-axis placement of [`flex_row`]'s lines: each line as tall as its
-/// tallest item, `gap` between lines. Returns each item's (y, h) from the
-/// container top and the container height. `stretch` sizes every item to
-/// its line (`align-items: stretch`); otherwise they are centred.
-fn flex_lines(
-    placed: &[Placed],
-    heights: &[f32],
-    gap: f32,
-    stretch: bool,
-) -> (Vec<(f32, f32)>, f32) {
-    let lines = placed.last().map_or(0, |p| p.line + 1);
-    let mut line_h = vec![0f32; lines];
-    for (p, h) in placed.iter().zip(heights) {
-        line_h[p.line] = line_h[p.line].max(*h);
-    }
-    let mut tops = Vec::with_capacity(lines);
-    let mut y = 0.;
-    for (i, h) in line_h.iter().enumerate() {
-        if i > 0 {
-            y += gap;
-        }
-        tops.push(y);
-        y += h;
-    }
-    let out = placed
-        .iter()
-        .zip(heights)
-        .map(|(p, h)| {
-            let lh = line_h[p.line];
-            if stretch {
-                (tops[p.line], lh)
-            } else {
-                (tops[p.line] + (lh - h) / 2., *h)
-            }
-        })
-        .collect();
-    (out, y)
-}
-
-/// Lengths of the layout's output lists at one moment.
-#[derive(Clone, Copy)]
-struct Mark {
-    boxes: usize,
-    chips: usize,
-    more: usize,
-    unresolved: usize,
-}
-
 struct Engine<'a, 'o> {
     m: &'a VisualMemory,
     k: f32,
     opts: &'o MemoryOptions<'o>,
-    measured: Vec<Option<(f32, f32)>>,
-    depth: Vec<Option<u8>>,
     out: MemoryLayout,
     right: f32,
-    /// `MemoryCell noPorts` inside `.shape-detail`, whose
-    /// `line-height: normal` replaces the memory view's 1.5.
     no_ports: bool,
+    incoming: HashSet<u32>,
 }
-
-fn text(m: &VisualMemory, s: Str) -> &str {
-    m.cells.get(s)
-}
-fn kids(c: &Cell) -> Option<engine::model::CellRange> {
-    c.children.filter(|r| r.len > 0)
-}
-fn container<'a>(m: &'a VisualMemory, c: &Cell) -> &'a str {
-    c.container_kind.map(|k| text(m, k)).unwrap_or("")
-}
-fn indexed(c: &Cell) -> bool {
-    matches!(c.kind, Kind::Array | Kind::Container)
-}
-/// `isBentoCell`.
-fn bento(m: &VisualMemory, c: &Cell) -> bool {
-    c.kind == Kind::Struct
-        || (c.kind == Kind::Container && matches!(container(m, c), "pair" | "tuple"))
-}
-
-/// The value text as the site renders `.cell-value`: the display value,
-/// then a space and the italic note.
-pub fn value_text(m: &VisualMemory, c: &Cell) -> (String, usize) {
-    let v = text(m, c.display_value);
-    let n = v.chars().count();
-    match c.note.map(|n| text(m, n)).filter(|n| !n.is_empty()) {
-        Some(note) => (format!("{v} {note}"), n),
-        None => (v.to_owned(), n),
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect {
+        left: x,
+        top: y,
+        right: x + w.max(0.),
+        bottom: y + h,
     }
 }
-
+fn kids(c: &Cell) -> Option<CellRange> {
+    c.children.filter(|ch| ch.len > 0)
+}
+fn container<'a>(m: &'a VisualMemory, c: &Cell) -> &'a str {
+    m.cells.get(c.container_kind.unwrap_or_default())
+}
+fn sequence(m: &VisualMemory, c: &Cell) -> bool {
+    c.kind == Kind::Array
+        || matches!(
+            container(m, c),
+            "vector" | "deque" | "array" | "priority_queue"
+        )
+}
+fn plain(s: &str) -> &str {
+    match s {
+        "<UNINITIALIZED>" => "not set yet",
+        "<UNALLOCATED>" => "not allocated",
+        _ => s,
+    }
+}
+/// `function()` for the frame `f` was decoded from.
+fn function(m: &VisualMemory, f: &engine::model::VisualFrame) -> String {
+    engine::names::call(m.cells.get(f.name), "")
+}
+/// Why the heap has nothing of its own to draw.
+fn heap_note(h: engine::model::HeapUse) -> String {
+    match (h.ever, h.live, h.live.saturating_sub(h.inlined)) {
+        (false, ..) => "Nothing on the heap yet".into(),
+        (_, 0, _) => "Everything on the heap was freed".into(),
+        (_, _, 0) => "Heap data is shown inside its containers".into(),
+        (_, _, 1) => "1 heap block that no variable here points to".into(),
+        (_, _, n) => format!("{n} heap blocks that no variable here points to"),
+    }
+}
+/// Whether a pointer leads nowhere it may be used: drawn in red.
+pub fn bad_pointer(c: &Cell) -> bool {
+    match c.pointer {
+        PointerState::Freed { .. } | PointerState::Unknown => true,
+        // No typed resolution ran.
+        PointerState::None => c.unresolved == Some(true),
+        _ => false,
+    }
+}
+fn article(noun: &str) -> &'static str {
+    if noun.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    }
+}
+fn value(out: &mut String, m: &VisualMemory, c: &Cell, step: &dyn Fn(u32) -> Option<usize>) {
+    let dv = m.cells.get(c.display_value);
+    if c.pointer == PointerState::Null {
+        out.push_str("0x0 null");
+        return;
+    }
+    if let Some(Addr::Num(addr)) = c.target_address {
+        let _ = write!(out, "{addr:#x}");
+        match c.pointer {
+            PointerState::Freed { raw } => {
+                out.push_str(" freed");
+                if let Some(n) = step(raw) {
+                    let _ = write!(out, " at step {}", n + 1);
+                }
+            }
+            PointerState::OnePast => out.push_str(" one past the end"),
+            PointerState::Unknown => out.push_str(" unknown"),
+            PointerState::Unnamed if !c.detail.is_empty() => {
+                out.push(' ');
+                out.push_str(m.cells.get(c.detail));
+            }
+            _ => {}
+        }
+    } else if c.kind == Kind::Reference {
+        out.push_str(dv.trim_start_matches("-> "));
+        if c.unresolved == Some(true) {
+            out.push_str(" unknown")
+        }
+    } else if sequence(m, c)
+        || matches!(container(m, c), "map" | "unordered_map" | "stack" | "queue")
+    {
+        let n = c.length.or(c.children.map(|r| r.len)).unwrap_or(0);
+        let kind = container(m, c);
+        if c.kind == Kind::Array {
+            let mut item = c;
+            while let Some(k) = kids(item).filter(|_| item.kind == Kind::Array) {
+                item = m.cells.cell(k.start);
+            }
+            let ty = if !item.pointer_type.is_empty() {
+                m.cells.get(item.pointer_type)
+            } else {
+                item.ty
+                    .or(c.element_type)
+                    .map(|s| m.cells.get(s))
+                    .unwrap_or("array")
+            };
+            out.push_str(ty);
+            if dv.starts_with("array[") {
+                out.push_str(&dv[5..]);
+            } else {
+                out.push_str("[]")
+            }
+        } else {
+            let name = dv.split_once(" · ").map_or(dv, |(head, _)| head);
+            engine::decode::stl::write_short_type(out, if name.is_empty() { kind } else { name });
+        }
+        let _ = write!(out, ", {n} item{}", if n == 1 { "" } else { "s" });
+        // The adaptors' notes, as part of the sentence. An empty one has
+        // no top or front to name.
+        let ends = match kind {
+            "priority_queue" => ", top is [0]",
+            "stack" => ", top is the last",
+            "queue" => ", front to back",
+            _ => "",
+        };
+        if !ends.is_empty() {
+            if n > 0 {
+                out.push_str(ends);
+            }
+            return;
+        }
+    } else {
+        out.push_str(plain(dv))
+    }
+    if let Some(note) = c.note.filter(|_| {
+        c.container_kind
+            .is_none_or(|s| m.cells.get(s) != "iterator")
+    }) {
+        out.push(' ');
+        out.push_str(m.cells.get(note));
+    }
+}
+pub fn value_text(m: &VisualMemory, c: &Cell) -> (String, usize) {
+    let mut out = String::new();
+    value(&mut out, m, c, &|_| None);
+    let len = out.chars().count();
+    (out, len)
+}
+impl MemoryLayout {
+    pub fn value(&self, b: &BoxLayout) -> &str {
+        &self.text[b.span.0..b.span.1]
+    }
+    pub fn strip_index(&self, m: &VisualMemory, i: u32) -> Option<u32> {
+        if !self.vertical.contains(&i) {
+            return None;
+        }
+        Some(i - m.cells.cell(*self.parents.get(&i)?).children?.start)
+    }
+    pub fn frame_name(m: &VisualMemory, fi: usize) -> String {
+        let f = m.frames[fi];
+        let mut name = String::new();
+        for (j, c) in m
+            .cells
+            .cells(f.cells)
+            .iter()
+            .filter(|c| c.is_param)
+            .enumerate()
+        {
+            if j != 0 {
+                name.push_str(", ")
+            }
+            name.push_str(m.cells.get(c.name));
+        }
+        engine::names::call(m.cells.get(f.name), &name)
+    }
+    /// What a pointer at cell `i` points to, as the program would name it:
+    /// `nums[2] in main()`, `last[5]`, `next of a Node on the heap`.
+    pub fn target_name(&self, m: &VisualMemory, i: u32) -> String {
+        let mut path = vec![i];
+        while let Some(&p) = self.parents.get(path.last().unwrap()) {
+            path.push(p);
+        }
+        path.reverse();
+        let root = m.cells.cell(path[0]);
+        let name = m.cells.get(root.name);
+        let heap = root.source == Source::Heap && name.starts_with("0x");
+        let mut label = if heap { String::new() } else { name.to_owned() };
+        for w in path.windows(2) {
+            let (parent, c) = (m.cells.cell(w[0]), m.cells.cell(w[1]));
+            let name = m.cells.get(c.name);
+            let kind = container(m, parent);
+            let shown = |c: &Cell| plain(m.cells.get(c.display_value)).to_owned();
+            if heap && w[0] == path[0] && parent.length == Some(1) {
+                // `new T` is not an array to the program.
+            } else if kind.ends_with("map") {
+                let key = kids(c).map(|r| shown(m.cells.cell(r.start)));
+                let _ = write!(label, "[{}]", key.unwrap_or_default());
+            } else if kind.ends_with("set") {
+                label = format!("{} in {label}", shown(c));
+            } else if name == "<anon_field>" || name.starts_with("<anon_field>#") {
+                // A base class: its members are the object's own.
+            } else if name == "value" && self.is_map_entry(m, w[0]) {
+            } else if name == "key" && self.is_map_entry(m, w[0]) {
+                label.push_str(" (its key)");
+            } else if name.starts_with('[') {
+                label.push_str(name);
+            } else if name.is_empty() {
+                let _ = write!(label, "[{}]", w[1] - parent.children.unwrap().start);
+            } else {
+                if !label.is_empty() {
+                    label.push('.');
+                }
+                label.push_str(name);
+            }
+        }
+        if heap {
+            let t = self.heap_type(m, root);
+            if !label.is_empty() {
+                label.push_str(" of ");
+            }
+            let _ = write!(label, "{} {t} on the heap", article(&t));
+        } else if let Some(f) = self.frame_of.get(&path[0]).and_then(|f| m.frames.get(*f)) {
+            let _ = write!(label, " in {}", function(m, f));
+        }
+        label
+    }
+    fn is_map_entry(&self, m: &VisualMemory, i: u32) -> bool {
+        self.parents
+            .get(&i)
+            .is_some_and(|&p| container(m, m.cells.cell(p)).ends_with("map"))
+    }
+    /// The type of heap block `root`: `Node`, `int[3]`.
+    fn heap_type(&self, m: &VisualMemory, root: &Cell) -> String {
+        let first = kids(root).map(|r| m.cells.cell(r.start));
+        let c = first.unwrap_or(root);
+        let mut t = String::new();
+        if !c.pointer_type.is_empty() {
+            t.push_str(m.cells.get(c.pointer_type));
+        } else {
+            let ty = c.ty.map_or("object", |s| m.cells.get(s));
+            let ty = engine::decode::stl::pretty_type(ty);
+            engine::decode::stl::write_short_type(&mut t, &ty);
+        }
+        if let Some(n) = root.length.filter(|&n| n > 1) {
+            let _ = write!(t, "[{n}]");
+        }
+        t
+    }
+}
 impl Engine<'_, '_> {
     fn px(&self, v: f32) -> f32 {
         v * self.k
     }
-    /// A line box at `font` px: 1.5 in the memory view, `normal` in a
-    /// shape's detail.
-    fn line(&self, font: f32) -> f32 {
-        if self.no_ports {
-            normal_line(font * self.k)
-        } else {
-            self.px(font * 1.5)
-        }
-    }
     fn tw(&self, s: &str, px: f32) -> f32 {
-        advance(s) * px * self.k
+        advance(s) * self.px(px)
     }
-    fn longest_word(&self, s: &str, px: f32) -> f32 {
-        s.split(' ').map(|w| self.tw(w, px)).fold(0., f32::max)
-    }
-    /// `collectionDepth`.
-    fn collection_depth(&mut self, i: u32) -> u8 {
-        if let Some(d) = self.depth[i as usize] {
-            return d;
-        }
-        let c = self.m.cells.cell(i);
-        let d = if !indexed(c) {
-            0
-        } else {
-            match kids(c) {
-                None => 1,
-                Some(r) => {
-                    let nested = r
-                        .indices()
-                        .map(|j| self.collection_depth(j as u32))
-                        .filter(|d| *d > 0)
-                        .max();
-                    nested.map_or(1, |d| d.saturating_add(1))
-                }
-            }
-        };
-        self.depth[i as usize] = Some(d);
-        d
-    }
-    /// `gridShape`: rows x cols of a rectangular 2-D collection.
-    fn grid_cols(&mut self, i: u32) -> Option<usize> {
-        if self.collection_depth(i) != 2 {
-            return None;
-        }
-        let rows = kids(self.m.cells.cell(i))?;
-        if rows.len < 2 {
-            return None;
-        }
-        let cells = &self.m.cells;
-        if !rows.indices().all(|r| indexed(cells.cell(r as u32))) {
-            return None;
-        }
-        let count = |r: usize| cells.cell(r as u32).children.map_or(0, |c| c.len as usize);
-        let cols = count(rows.start as usize);
-        (cols > 0 && rows.indices().all(|r| count(r) == cols)).then_some(cols)
-    }
-    /// `Children`: the layout, the children shown and the hidden count.
-    fn children_mode(&mut self, i: u32, ctx: Ctx) -> Option<(ChildrenKind, usize, usize, bool)> {
-        let c = *self.m.cells.cell(i);
-        let all = kids(&c)?;
-        let n = all.len as usize;
-        let depth = self.collection_depth(i);
-        let linear = ctx.force_linear || depth >= 4;
-        if bento(self.m, &c) && !linear {
-            return Some((ChildrenKind::Bento, n, 0, false));
-        }
-        let kind = container(self.m, &c);
-        let kv = c.placeholders != Some(true)
-            && matches!(
-                kind,
-                "map" | "unordered_map" | "multimap" | "unordered_multimap"
-            );
-        if !linear && !kv && self.grid_cols(i).is_some() {
-            return Some((ChildrenKind::Matrix, n, 0, false));
-        }
-        let expanded = (self.opts.expanded)(i);
-        let shown = if expanded { n } else { n.min(COLLAPSE_AT) };
-        if kind == "string" {
-            let marked = all.indices().any(|j| (self.opts.changed)(j as u32));
-            return Some(if n > COLLAPSE_AT && !expanded && !marked {
-                (ChildrenKind::StringCollapsed, 0, n, false)
-            } else {
-                (ChildrenKind::StringChars, n, 0, false)
-            });
-        }
-        if depth == 3 && !linear {
-            return Some((ChildrenKind::Slices, shown, n - shown, false));
-        }
-        let grid = !linear && !kv && indexed(&c);
-        Some((
-            if kv {
-                ChildrenKind::Kv
-            } else if grid {
-                ChildrenKind::Grid
-            } else if linear {
-                ChildrenKind::Linear
-            } else {
-                ChildrenKind::Default
-            },
-            shown,
-            n - shown,
-            linear,
-        ))
-    }
-
-    fn chips_of(&self, i: u32) -> (Option<String>, Vec<Chip>) {
-        let c = self.m.cells.cell(i);
-        let mut chips = Vec::new();
-        if let Some(on) = (self.opts.char_view)(i) {
-            chips.push(Chip::CharView(on));
-        }
-        let pq = container(self.m, c) == "priority_queue";
-        let badge = pq.then(|| {
-            match c.heap_kind {
-                Some(engine::model::HeapKind::Min) => "min-heap",
-                Some(engine::model::HeapKind::Max) => "max-heap",
-                _ => "heap",
-            }
-            .to_owned()
-        });
-        if pq {
-            chips.push(Chip::Tree);
-        }
-        let promotable = c.kind == Kind::Array
-            || matches!(container(self.m, c), "vector" | "map" | "unordered_map");
-        if promotable {
-            match (self.opts.dp)(i) {
-                Some(DpChip::Promote) => chips.push(Chip::Dp),
-                Some(DpChip::Demote) => chips.push(Chip::Raw),
-                None => {}
-            }
-        }
-        (badge, chips)
-    }
-
-    /// The `.cell-head` flex items: name, type, value, chips and badge.
-    fn head_items(&self, i: u32, st: BoxStyle) -> (Vec<FlexItem>, HeadParts) {
-        let m = self.m;
-        let c = m.cells.cell(i);
-        let name = text(m, c.name);
-        let name_px = if st.caption { CAPTION_PX } else { DATA_PX };
-        let mut items = vec![FlexItem {
-            max: self.tw(name, name_px),
-            min: self.longest_word(name, name_px),
-            margin: Margin::Px(0.),
-        }];
-        let ty =
-            c.ty.map(|t| text(m, t))
-                .filter(|_| !matches!(c.kind, Kind::Array | Kind::Container));
-        if let Some(ty) = ty {
-            items.push(FlexItem {
-                max: self.tw(ty, TYPE_PX) + self.px(10.),
-                min: self.longest_word(ty, TYPE_PX) + self.px(10.),
-                margin: Margin::Px(0.),
-            });
-        }
-        let (value, _) = value_text(m, c);
-        let port = c.kind == Kind::Reference && !self.no_ports;
-        let port_w = if port { self.px(15.) } else { 0. };
-        items.push(FlexItem {
-            max: self.tw(&value, DATA_PX) + port_w,
-            min: self.longest_word(&value, DATA_PX).max(port_w),
-            margin: Margin::Auto,
-        });
-        let (badge, chips) = self.chips_of(i);
-        let mut order = Vec::new();
-        for (n, chip) in chips.iter().enumerate() {
-            // The badge sits between the char-view chip and the tree chip.
-            if *chip == Chip::Tree {
-                if let Some(b) = &badge {
-                    let w = self.tw(b, BADGE_PX) + self.px(10.);
-                    items.push(FlexItem {
-                        max: w,
-                        min: w,
-                        margin: Margin::Px(self.px(6.)),
-                    });
-                    order.push(None);
-                }
-            }
-            let w = self.tw(chip.text(), CHIP_PX) + self.px(14.);
-            items.push(FlexItem {
-                max: w,
-                min: w,
-                margin: if n + 1 == chips.len() {
-                    Margin::Auto
-                } else {
-                    Margin::Px(self.px(6.))
-                },
-            });
-            order.push(Some(*chip));
-        }
-        (
-            items,
-            HeadParts {
-                has_type: ty.is_some(),
-                value,
-                port,
-                trailing: order,
-            },
-        )
-    }
-
-    /// Max- and min-content border-box widths of cell `i` in `ctx`.
-    fn measure(&mut self, i: u32, ctx: Ctx) -> (f32, f32) {
-        if let Some(m) = self.measured[i as usize] {
-            return m;
-        }
-        let st = style(ctx);
-        let frame = 2. * self.px(st.pad_x)
-            + if st.border == Border::All {
-                self.px(2.)
-            } else {
-                0.
-            };
-        let (items, _) = self.head_items(i, st);
-        let gap = self.px(8.);
-        let margin = |m: Margin| match m {
-            Margin::Px(v) => v,
-            Margin::Auto => 0.,
-        };
-        let head_max = items.iter().map(|i| i.max + margin(i.margin)).sum::<f32>()
-            + gap * (items.len().saturating_sub(1)) as f32;
-        let head_min = items
-            .iter()
-            .map(|i| i.min + margin(i.margin))
-            .fold(0., f32::max);
-        let (kmax, kmin) = match self.children_mode(i, ctx) {
-            None => (0., 0.),
-            Some((mode, shown, hidden, linear)) => {
-                self.measure_children(i, ctx, mode, shown, hidden, linear)
-            }
-        };
-        let r = (head_max.max(kmax) + frame, head_min.max(kmin) + frame);
-        self.measured[i as usize] = Some(r);
-        r
-    }
-
-    fn child_ctx(ctx: Ctx, mode: ChildrenKind, linear: bool) -> Ctx {
-        let mut c = ctx.child(match mode {
-            ChildrenKind::Bento => Direct::Bento,
-            ChildrenKind::Slices => Direct::Slice,
-            _ => Direct::None,
-        });
-        match mode {
-            ChildrenKind::Grid => c.in_grid = true,
-            ChildrenKind::Kv => c.in_kv = true,
-            ChildrenKind::Matrix => c.in_matrix = true,
-            _ => {}
-        }
-        c.force_linear = linear
-            && !matches!(
-                mode,
-                ChildrenKind::Bento | ChildrenKind::Matrix | ChildrenKind::Slices
-            );
-        c
-    }
-
     fn chip_w(&self, s: &str) -> f32 {
         self.tw(s, CHIP_PX) + self.px(14.)
     }
-    fn char_w(&self, s: &str) -> f32 {
-        (self.tw(s, DATA_PX) + self.px(14.)).max(self.px(19.2 + 2.))
-    }
-
-    fn measure_children(
-        &mut self,
-        i: u32,
-        ctx: Ctx,
-        mode: ChildrenKind,
-        shown: usize,
-        hidden: usize,
-        linear: bool,
-    ) -> (f32, f32) {
-        let c = *self.m.cells.cell(i);
-        let all = kids(&c).unwrap_or_default();
-        let cctx = Self::child_ctx(ctx, mode, linear);
-        let more = if hidden > 0 {
-            self.chip_w(&format!("… {hidden} more")) + self.px(6.)
-        } else {
-            0.
-        };
-        let ids: Vec<u32> = all.indices().take(shown).map(|j| j as u32).collect();
-        match mode {
-            ChildrenKind::StringCollapsed => {
-                let w = self.chip_w(&format!("show {hidden} chars")) + self.px(6. + 9.);
-                (w, w)
-            }
-            ChildrenKind::StringChars => {
-                let ws: Vec<f32> = ids
-                    .iter()
-                    .map(|&j| {
-                        self.char_w(text(self.m, self.m.cells.cell(j).display_value)) - self.px(1.)
-                    })
-                    .collect();
-                (ws.iter().sum(), ws.iter().copied().fold(0., f32::max))
-            }
-            ChildrenKind::Grid | ChildrenKind::Bento => {
-                let mut sum = 0.;
-                let mut min: f32 = 0.;
-                for (n, &j) in ids.iter().enumerate() {
-                    let (a, b) = self.measure(j, cctx);
-                    sum += a + if n > 0 { self.px(4.) } else { 0. };
-                    min = min.max(b);
-                }
-                if hidden > 0 {
-                    sum += self.px(4.) + more;
-                    min = min.max(more);
-                }
-                (sum, min)
-            }
-            ChildrenKind::Matrix => {
-                let mut cols: Vec<(f32, f32)> = Vec::new();
-                for &r in &ids {
-                    let row = self.m.cells.cell(r).children.unwrap_or_default();
-                    for (ci, j) in row.indices().enumerate() {
-                        let (a, b) = self.measure(j as u32, cctx);
-                        if cols.len() <= ci {
-                            cols.push((0., 0.));
-                        }
-                        cols[ci].0 = cols[ci].0.max(a);
-                        cols[ci].1 = cols[ci].1.max(b);
-                    }
-                }
-                let gaps = self.px(4.) * cols.len().saturating_sub(1) as f32;
-                (
-                    cols.iter().map(|c| c.0).sum::<f32>() + gaps,
-                    cols.iter().map(|c| c.1).sum::<f32>() + gaps,
-                )
-            }
-            ChildrenKind::Slices
-            | ChildrenKind::Kv
-            | ChildrenKind::Linear
-            | ChildrenKind::Default => {
-                let inset = if mode.rule() { self.px(9.) } else { 0. };
-                let mut max: f32 = more;
-                let mut min: f32 = more;
-                for &j in &ids {
-                    let (a, b) = self.measure(j, cctx);
-                    max = max.max(a);
-                    min = min.max(b);
-                }
-                (max + inset, min + inset)
+    fn index(&mut self, i: u32, frame: Option<usize>) {
+        let c = self.m.cells.cell(i);
+        self.out.id_to_cell.insert(c.id, i);
+        if let Some(f) = frame {
+            self.out.frame_of.insert(i, f);
+        }
+        if let PointerState::Target(j) = c.pointer {
+            self.incoming.insert(j);
+            self.out.destinations.insert(i, j);
+        }
+        if let Some(k) = kids(c) {
+            for j in k.start..k.start + k.len {
+                self.out.parents.insert(j, i);
+                self.index(j, frame);
             }
         }
     }
-
-    /// Lays cell `i` out with its border box at (x, y), `w` wide; returns
-    /// its height. Pushes its box after its descendants'.
+    fn body(&mut self, i: u32) -> (usize, usize) {
+        let c = self.m.cells.cell(i);
+        let start = self.out.text.len();
+        if c.is_reference && matches!(c.pointer, PointerState::Target(_)) {
+            let target = self.out.target_name(self.m, self.out.destinations[&i]);
+            let _ = write!(self.out.text, "refers to {target}");
+        } else if c.is_reference && c.pointer == PointerState::Unnamed {
+            let ty = self.m.cells.get(c.pointer_type).trim_end_matches('&');
+            let ty = ty.strip_prefix("const ").unwrap_or(ty);
+            let _ = write!(self.out.text, "refers to an unnamed {ty}");
+            if !c.detail.is_empty() && kids(c).is_none() {
+                let _ = write!(self.out.text, ", {}", plain(self.m.cells.get(c.detail)));
+            }
+        } else {
+            value(&mut self.out.text, self.m, c, self.opts.event_step);
+            if let Some(owner) = c.end_of {
+                let owner = self.out.target_name(self.m, owner);
+                self.out.text.push_str(match c.pointer {
+                    PointerState::OnePast => " of ",
+                    // One address, two readings: say both.
+                    _ => ", also the end of ",
+                });
+                self.out.text.push_str(&owner);
+            }
+        }
+        if c.is_reference
+            && matches!(c.pointer, PointerState::Target(_) | PointerState::Unnamed)
+            && (self.opts.address)(i)
+        {
+            if let Some(Addr::Num(t)) = c.target_address {
+                let _ = write!(self.out.text, " {t:#x}");
+            }
+        }
+        (start, self.out.text.len())
+    }
+    fn chip(&mut self, i: u32, chip: Chip, right: &mut f32, y: f32, opacity: f32) {
+        let w = self.chip_w(chip.text());
+        *right -= w;
+        self.out.chips.push(ChipLayout {
+            cell: i,
+            rect: rect(*right, y, w, self.px(17.4)),
+            chip,
+            opacity,
+        });
+        *right -= self.px(6.);
+    }
     fn place(&mut self, i: u32, ctx: Ctx, x: f32, y: f32, w: f32) -> f32 {
-        let m = self.m;
-        let c = *m.cells.cell(i);
-        self.out.id_to_cell.insert(c.id, i);
+        let c = self.m.cells.cell(i);
         if ctx.direct == Direct::StackTop {
             if let Some(spec) = (self.opts.dp_table)(i) {
                 return self.dp_panel(i, &spec, x, y, w);
             }
         }
-        if let Some(f) = ctx.frame {
-            self.out.frame_of.insert(i, f);
-        }
-        let st = style(ctx);
-        let b = if st.border == Border::All {
-            self.px(1.)
+        let k = self.k;
+        let line = 18. * k;
+        let inner = kids(c);
+        let kind = container(self.m, c);
+        let is_pair = ctx.direct == Direct::Pair;
+        let is_map = matches!(
+            kind,
+            "map" | "unordered_map" | "multimap" | "unordered_multimap"
+        ) && c.placeholders != Some(true);
+        let border = if is_pair {
+            Border::Bottom
+        } else if inner.is_some() && ctx.direct == Direct::StackTop {
+            Border::All
         } else {
-            0.
+            Border::None
         };
-        let bb = if st.border == Border::None {
-            0.
-        } else {
-            self.px(1.)
-        };
-        let (px, py) = (self.px(st.pad_x), self.px(st.pad_y));
-        let cx = x + b + px;
-        let cy = y + b + py;
-        let cw = (w - 2. * b - 2. * px).max(0.);
-        // The head.
-        let (items, parts) = self.head_items(i, st);
-        let gap = self.px(8.);
-        let (placed, _) = flex_row(&items, cw, gap);
-        let line = self.line(DATA_PX);
-        let mut heights = Vec::with_capacity(items.len());
-        let mut lines_of = Vec::with_capacity(items.len());
-        let name = text(m, c.name);
-        for (n, p) in placed.iter().enumerate() {
-            let h = if n == 0 {
-                if name.is_empty() {
-                    0.
-                } else if st.caption {
-                    self.line(CAPTION_PX)
+        let pad = 8. * k;
+        let cy = y + 4. * k;
+        let has_port = c.kind == Kind::Reference
+            && !self.no_ports
+            && !matches!(c.pointer, PointerState::OnePast | PointerState::Unnamed);
+        let left = x + pad + if has_port && ctx.heap { 14. * k } else { 0. };
+        let mut right = x + w - pad - if has_port && !ctx.heap { 14. * k } else { 0. };
+        let port = has_port.then(|| {
+            rect(
+                if ctx.heap {
+                    x + pad
                 } else {
-                    line
-                }
-            } else if n == 1 && parts.has_type {
-                let ty = text(m, c.ty.unwrap_or_default());
-                let lines = wrap_lines(ty, p.w - self.px(10.), TYPE_PX * self.k).len();
-                lines_of.push(lines);
-                self.line(TYPE_PX) * lines as f32 + self.px(2.)
-            } else if n == 1 + parts.has_type as usize {
-                let port_w = if parts.port { self.px(15.) } else { 0. };
-                let mut lines = wrap_lines(&parts.value, p.w, DATA_PX * self.k);
-                if parts.port {
-                    let last = lines.last().cloned().unwrap_or(0..0);
-                    let chars: String = parts
-                        .value
-                        .chars()
-                        .skip(last.start)
-                        .take(last.len())
-                        .collect();
-                    if lines.len() > 1 && self.tw(&chars, DATA_PX) + port_w > p.w + 0.01 {
-                        lines.push(0..0);
-                    }
-                }
-                if parts.value.is_empty() && !parts.port {
-                    0.
-                } else {
-                    line * lines.len() as f32
-                }
-            } else {
-                match parts.trailing[n - 2 - parts.has_type as usize] {
-                    None => self.px(2.) + normal_line(BADGE_PX * self.k),
-                    Some(_) => self.px(15.4 + 2.),
-                }
-            };
-            heights.push(h);
-        }
-        let (ys, head_h) = flex_lines(&placed, &heights, gap, false);
-        let at = |n: usize| Rect {
-            left: cx + placed[n].x,
-            top: cy + ys[n].0,
-            right: cx + placed[n].x + placed[n].w,
-            bottom: cy + ys[n].0 + ys[n].1,
-        };
-        let name_rect = at(0);
-        let type_rect = parts.has_type.then(|| at(1));
-        let vi = 1 + parts.has_type as usize;
-        let value_rect = at(vi);
-        let clamped = placed[vi].w > cw + 0.01;
-        self.right = self.right.max(value_rect.right);
-        let port = parts.port.then(|| {
-            let line_top = value_rect.bottom - line;
-            let s = self.px(9.);
-            Rect {
-                left: value_rect.right - s,
-                top: line_top + self.px(5.21),
-                right: value_rect.right,
-                bottom: line_top + self.px(5.21) + s,
-            }
+                    x + w - pad - 9. * k
+                },
+                cy + 4.5 * k,
+                9. * k,
+                9. * k,
+            )
         });
         if let Some(p) = port {
             self.out.ports.insert(i, p);
-            if c.unresolved == Some(true) {
+            if bad_pointer(c) {
                 self.out.unresolved.push((i, p));
+            }
+            if (self.opts.changed)(i) {
+                self.out.changed.insert(i);
+            }
+            if self.m.cells.get(c.name) == "this" {
+                self.out.implicit.insert(i);
             }
         }
         let mut badge = None;
-        for (n, t) in parts.trailing.iter().enumerate() {
-            let r = at(vi + 1 + n);
-            match t {
-                None => badge = Some(r),
-                Some(chip) => self.out.chips.push(ChipLayout {
-                    cell: i,
-                    rect: r,
-                    chip: *chip,
-                    opacity: ctx.opacity,
-                }),
-            }
+        let mut top = cy;
+        let chips_right = right;
+        if let Some(on) = (self.opts.char_view)(i) {
+            self.chip(i, Chip::CharView(on), &mut right, top, ctx.opacity)
         }
-        // The children.
-        let mut bottom = cy + head_h;
-        let mut children = None;
-        if let Some((mode, shown, hidden, linear)) = self.children_mode(i, ctx) {
-            let top = bottom + self.px(6.);
-            let h = self.place_children(i, ctx, mode, shown, hidden, linear, cx, top, cw);
-            children = Some((
-                Rect {
-                    left: cx,
-                    top,
-                    right: cx + cw,
-                    bottom: top + h,
+        if let Some(chip) = (self.opts.dp)(i) {
+            self.chip(
+                i,
+                if chip == DpChip::Promote {
+                    Chip::Dp
+                } else {
+                    Chip::Raw
                 },
-                mode,
-            ));
+                &mut right,
+                top,
+                ctx.opacity,
+            )
+        }
+        if kind == "priority_queue" {
+            self.chip(i, Chip::Tree, &mut right, top, ctx.opacity);
+            right -= 69. * k;
+            badge = Some(rect(right, top, 69. * k, line));
+            right -= 6. * k;
+        }
+        if right - left < 105. * k && right != chips_right {
+            top += 22. * k;
+            right = chips_right;
+        }
+        let avail = (right - left).max(1.);
+        let label = self.m.cells.get(c.name);
+        let span = self.body(i);
+        let shown = &self.out.text[span.0..span.1];
+        let vw = self.tw(shown, DATA_PX);
+        let nw = self.tw(label, DATA_PX);
+        let ty = if c.kind == Kind::Reference || !c.pointer_type.is_empty() {
+            Some(if !c.pointer_type.is_empty() {
+                self.m.cells.get(c.pointer_type)
+            } else {
+                c.container_kind
+                    .or(c.ty)
+                    .map(|s| self.m.cells.get(s))
+                    .unwrap_or("")
+            })
+        } else if c.kind == Kind::Scalar {
+            c.ty.map(|s| self.m.cells.get(s))
+        } else {
+            None
+        };
+        let tw = ty.map_or(0., |s| self.tw(s, TYPE_PX));
+        let col = (88. * k).min(avail * 0.33);
+        let name_w = if is_pair { 0. } else { nw.min(avail) };
+        let mut vx = left + col;
+        let mut vy = top;
+        if nw > col - 6. * k || vw > avail - col {
+            vx = left;
+            vy += line;
+        }
+        let lines = if c.kind == Kind::Reference {
+            let per = (avail / (DATA_PX * k * 0.6)).floor().max(1.) as usize;
+            shown.chars().count().div_ceil(per).max(1)
+        } else {
+            1
+        };
+        let mut bottom = vy + line * lines as f32;
+        let type_rect = ty.map(|_| {
+            let mut t = top;
+            if tw + 6. * k > avail - name_w || (vy == top && vx + vw + 6. * k > right - tw) {
+                t = bottom;
+                bottom += line;
+            }
+            rect((right - tw).max(left), t, tw.min(avail), line)
+        });
+        let value_rect = rect(vx, vy, vw.min(right - vx), line * lines as f32);
+        let name_rect = rect(left, top, name_w, line);
+        let clamped = vw > value_rect.width() + 0.1;
+        if is_pair {
+            bottom = cy;
+        }
+        let mut target = rect(x, y, w, bottom - y + 4. * k);
+        if self.incoming.contains(&i) {
+            self.out
+                .addresses
+                .push((i, rect(left, bottom, avail, 15. * k)));
+            bottom += 15. * k;
+            target.bottom = bottom + 2. * k;
+        }
+        self.out.targets.insert(i, target);
+        let mut children = None;
+        if let Some(ch) = inner {
+            let top = bottom + if is_pair { 0. } else { 4. * k };
+            let inset = if is_pair { 0. } else { pad };
+            let cw = (w - inset * 2.).max(1.);
+            let (h, mode) = self.children(i, ctx, ch, x + inset, top, cw, is_map);
+            children = Some((rect(x + inset, top, cw, h), mode));
             bottom = top + h;
         }
-        let rect = Rect {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: bottom + py + bb,
-        };
-        let composite = children.is_some();
+        let r = rect(x, y, w, bottom + 4. * k - y);
         self.out.boxes.push(BoxLayout {
             cell: i,
-            rect,
-            border: st.border,
+            rect: r,
+            border,
             name_rect,
-            caption: st.caption,
+            caption: ctx.direct == Direct::Bento,
             type_rect,
             value_rect,
             port,
@@ -1264,32 +1037,485 @@ impl Engine<'_, '_> {
             children,
             char_box: false,
             opacity: ctx.opacity,
-            tinted: !composite && (self.opts.changed)(i),
+            tinted: inner.is_none() && (self.opts.changed)(i),
             clamped,
+            span,
+            index: None,
+            hide_head: is_pair,
         });
-        self.out.targets.insert(i, rect);
-        rect.height()
+        r.height()
     }
-
+    /// The columns that let every item of a sequence of small records read
+    /// on one line, or `None` when an item has to keep its own rows: a
+    /// field is not a plain value, an arrow lands on it, or it is too wide.
+    fn field_columns(&self, rows: std::ops::Range<u32>, w: f32) -> Option<FieldColumns> {
+        let k = self.k;
+        let mut label = 0f32;
+        let mut fields: Vec<(f32, f32)> = Vec::new();
+        for j in rows.clone() {
+            let row = self.m.cells.cell(j);
+            let cells = kids(row)?;
+            let record =
+                row.kind == Kind::Struct || matches!(container(self.m, row), "pair" | "tuple");
+            if !record || self.incoming.contains(&j) || cells.len == 0 {
+                return None;
+            }
+            if j == rows.start {
+                fields.resize(cells.len as usize, (0., 0.));
+            } else if fields.len() != cells.len as usize {
+                return None;
+            }
+            label = label.max(self.tw(self.m.cells.get(row.name), DATA_PX));
+            for (v, f) in (cells.start..).zip(&mut fields) {
+                if !self.simple(v) || self.incoming.contains(&v) {
+                    return None;
+                }
+                let c = self.m.cells.cell(v);
+                f.0 = f.0.max(self.tw(self.m.cells.get(c.name), CAPTION_PX));
+                f.1 =
+                    f.1.max(self.tw(plain(self.m.cells.get(c.display_value)), DATA_PX));
+            }
+        }
+        let label = (label + 12. * k).max(36. * k);
+        let need = |f: &(f32, f32)| f.0 + f.1 + 22. * k;
+        (!fields.is_empty() && label + fields.iter().map(need).sum::<f32>() <= w - 8. * k)
+            .then_some(FieldColumns { label, fields })
+    }
+    /// One item of a sequence of small records: `[0]  first 3  second 1`.
+    fn field_row(&mut self, j: u32, ctx: Ctx, columns: &FieldColumns, x: f32, y: f32, w: f32) {
+        let k = self.k;
+        let row = rect(x, y, w, 26. * k);
+        let line = 18. * k;
+        let blank = BoxLayout {
+            cell: j,
+            rect: row,
+            border: Border::None,
+            name_rect: Rect::default(),
+            caption: false,
+            type_rect: None,
+            value_rect: Rect::default(),
+            port: None,
+            badge: None,
+            children: None,
+            char_box: false,
+            opacity: ctx.opacity,
+            tinted: false,
+            clamped: false,
+            span: (0, 0),
+            index: None,
+            hide_head: false,
+        };
+        let cells = kids(self.m.cells.cell(j)).unwrap();
+        let mut left = x + 8. * k + columns.label;
+        for (v, &(name, value)) in (cells.start..).zip(&columns.fields) {
+            let gap = 6. * k;
+            let tile = rect(left - gap, y + k, name + gap + value + 2. * gap, 24. * k);
+            let span = self.body(v);
+            self.out.targets.insert(v, tile);
+            self.out.boxes.push(BoxLayout {
+                cell: v,
+                rect: tile,
+                name_rect: rect(left, y + 5.5 * k, name, 15. * k),
+                caption: true,
+                value_rect: rect(left + name + gap, y + 4. * k, value, line),
+                tinted: (self.opts.changed)(v),
+                span,
+                ..blank
+            });
+            left += name + value + 22. * k;
+        }
+        self.out.targets.insert(j, row);
+        self.out.boxes.push(BoxLayout {
+            name_rect: rect(x + 8. * k, y + 4. * k, columns.label - 6. * k, line),
+            children: Some((row, ChildrenKind::Bento)),
+            ..blank
+        });
+    }
+    fn pitch(&self, ch: CellRange) -> f32 {
+        let k = self.k;
+        let mut width = 24. * k;
+        for j in ch.start..ch.start + ch.len {
+            let c = self.m.cells.cell(j);
+            width = width.max(self.tw(plain(self.m.cells.get(c.display_value)), DATA_PX) + 10. * k);
+            width = width.max(((j - ch.start).max(1).ilog10() + 1) as f32 * 6. * k + 8. * k);
+        }
+        width
+    }
+    fn simple(&self, i: u32) -> bool {
+        let c = self.m.cells.cell(i);
+        c.kind == Kind::Scalar && c.pointer_type.is_empty()
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn strip(
+        &mut self,
+        i: u32,
+        ctx: Ctx,
+        ch: CellRange,
+        x: f32,
+        y: f32,
+        w: f32,
+        chars: bool,
+        matrix: Option<MatrixStrip>,
+    ) -> f32 {
+        let k = self.k;
+        let n = ch.len as usize;
+        let pitch = matrix.map_or_else(|| self.pitch(ch), |m| m.pitch).min(w);
+        let cols = ((w / pitch).floor() as usize).max(1);
+        let offset = matrix.map_or(0, |m| m.first);
+        let shown = if matrix.is_some()
+            || (self.opts.expanded)(i)
+            || (chars && (ch.start..ch.start + ch.len).any(self.opts.changed))
+        {
+            n
+        } else {
+            n.min(COLLAPSE_AT.div_ceil(cols) * cols)
+        };
+        // Reserve the same approach between rows as the pointer walks.
+        // Addresses are captions below the strip, never part of its pitch.
+        let addressed = (ch.start..ch.start + shown as u32).any(|j| self.incoming.contains(&j));
+        let mut top = y;
+        for start in (0..shown).step_by(cols) {
+            let end = (start + cols).min(shown);
+            let head = if matrix.is_none_or(|m| m.header) {
+                16. * k
+            } else {
+                0.
+            };
+            let h = 24. * k;
+            for j in start..end {
+                let cell = ch.start + j as u32;
+                let left = x + ((j - start) as f32) * pitch;
+                let r = rect(left, top + head, pitch, h);
+                let span = self.body(cell);
+                let vr = rect(left, r.top + 3. * k, pitch, 18. * k);
+                self.out.boxes.push(BoxLayout {
+                    cell,
+                    rect: r,
+                    border: Border::All,
+                    name_rect: rect(left, top, pitch, head),
+                    caption: true,
+                    type_rect: None,
+                    value_rect: vr,
+                    port: None,
+                    badge: None,
+                    children: None,
+                    char_box: chars,
+                    opacity: ctx.opacity,
+                    tinted: (self.opts.changed)(cell),
+                    clamped: false,
+                    span,
+                    index: Some(offset + j),
+                    hide_head: false,
+                });
+                self.out.targets.insert(cell, r);
+                if self.incoming.contains(&cell) {
+                    self.out.vertical.insert(cell);
+                }
+            }
+            top += head
+                + h
+                + if addressed {
+                    crate::connectors::band(self.out.destinations.len(), k)
+                } else {
+                    0.
+                };
+        }
+        if addressed {
+            let mut left = x;
+            for cell in ch.start..ch.start + shown as u32 {
+                if !self.incoming.contains(&cell) {
+                    continue;
+                }
+                let Some(Addr::Num(n)) = self.m.cells.cell(cell).address else {
+                    continue;
+                };
+                let digits = (64 - n.leading_zeros()).max(1).div_ceil(4);
+                let chars = digits + 6 + (cell - ch.start + offset as u32).max(1).ilog10();
+                let width = (chars as f32 * 6. + 8.) * k;
+                if left > x && left + width > x + w {
+                    left = x;
+                    top += 16. * k;
+                }
+                self.out
+                    .addresses
+                    .push((cell, rect(left, top, width.min(w), 16. * k)));
+                left += width;
+            }
+            if left > x {
+                top += 16. * k;
+            }
+        }
+        if shown < n {
+            top += self.more_line(i, x, top + 4. * k, n - shown, ctx.opacity) + 4. * k;
+        }
+        top - y
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn children(
+        &mut self,
+        i: u32,
+        ctx: Ctx,
+        ch: CellRange,
+        x: f32,
+        y: f32,
+        w: f32,
+        kv: bool,
+    ) -> (f32, ChildrenKind) {
+        use ChildrenKind::*;
+        let c = self.m.cells.cell(i);
+        let n = ch.len as usize;
+        let kind = container(self.m, c);
+        let expanded = (self.opts.expanded)(i);
+        let ids = ch.start..ch.start + ch.len;
+        let chars = kind == "string";
+        if (sequence(self.m, c) || chars) && ids.clone().all(|j| self.simple(j)) {
+            return (
+                self.strip(i, ctx, ch, x, y, w, chars, None),
+                if chars { StringChars } else { Grid },
+            );
+        }
+        let bento = c.kind == Kind::Struct || matches!(kind, "pair" | "tuple");
+        let mut depth = 0;
+        let mut nested = c;
+        while sequence(self.m, nested) && depth < 4 {
+            depth += 1;
+            let Some(r) = kids(nested) else { break };
+            nested = self.m.cells.cell(r.start)
+        }
+        let mode = if kv {
+            Kv
+        } else if bento {
+            Bento
+        } else {
+            match depth {
+                4 => Linear,
+                3 => Slices,
+                2 => Matrix,
+                1 => Grid,
+                _ => Default,
+            }
+        };
+        let shown = if expanded || bento {
+            n
+        } else {
+            n.min(COLLAPSE_AT)
+        };
+        let mut top = y;
+        let k = self.k;
+        let matrix = mode == Matrix
+            && ids.clone().all(|j| {
+                let row = self.m.cells.cell(j);
+                sequence(self.m, row)
+                    && !self.incoming.contains(&j)
+                    && kids(row).is_some_and(|r| (r.start..r.start + r.len).all(|v| self.simple(v)))
+            });
+        if matrix {
+            let row_cells = |j| kids(self.m.cells.cell(j)).unwrap();
+            let width = row_cells(ch.start).len as usize;
+            let rectangular = ids.clone().all(|j| row_cells(j).len as usize == width);
+            let col = ids
+                .clone()
+                .take(shown)
+                .map(|j| self.tw(self.m.cells.get(self.m.cells.cell(j).name), DATA_PX) + 10. * k)
+                .fold(36. * k, f32::max);
+            let available = (w - col).max(1.);
+            let pitch = ids
+                .clone()
+                .take(shown)
+                .map(|j| self.pitch(row_cells(j)))
+                .fold(0., f32::max)
+                .min(available);
+            // Wrap a rectangular matrix in blocks of columns, so each
+            // header still describes every cell vertically beneath it.
+            let columns = if rectangular {
+                ((available / pitch).floor() as usize).max(1)
+            } else {
+                width
+            };
+            for first in (0..width).step_by(columns) {
+                if first > 0 {
+                    top += 6. * k;
+                }
+                for j in ids.clone().take(shown) {
+                    let start = top;
+                    let mut cells = kids(self.m.cells.cell(j)).unwrap();
+                    let header = !rectangular || j == ch.start;
+                    if rectangular {
+                        cells.start += first as u32;
+                        cells.len = (width - first).min(columns) as u32;
+                    }
+                    top += self.strip(
+                        j,
+                        ctx,
+                        cells,
+                        x + col,
+                        start,
+                        available,
+                        false,
+                        rectangular.then_some(MatrixStrip {
+                            pitch,
+                            first,
+                            header,
+                        }),
+                    );
+                    let label = rect(
+                        x,
+                        start + if header { 19. * k } else { 3. * k },
+                        col,
+                        18. * k,
+                    );
+                    if first > 0 {
+                        self.out.row_labels.push((j, first, label));
+                        continue;
+                    }
+                    let r = rect(x, start, w, top - start);
+                    self.out.targets.insert(j, r);
+                    self.out.boxes.push(BoxLayout {
+                        cell: j,
+                        rect: r,
+                        border: Border::None,
+                        name_rect: label,
+                        caption: false,
+                        type_rect: None,
+                        value_rect: rect(x, start, 0., 0.),
+                        port: None,
+                        badge: None,
+                        children: Some((r, Grid)),
+                        char_box: false,
+                        opacity: ctx.opacity,
+                        tinted: false,
+                        clamped: false,
+                        span: (0, 0),
+                        index: None,
+                        hide_head: false,
+                    });
+                }
+            }
+            if shown < n {
+                top += self.more_line(i, x, top, n - shown, ctx.opacity);
+            }
+            return (top - y, Matrix);
+        }
+        let fields = if matches!(mode, Grid | Default) {
+            self.field_columns(ch.start..ch.start + shown as u32, w)
+        } else {
+            None
+        };
+        for j in ids.take(shown) {
+            let row = self.m.cells.cell(j);
+            if let Some(columns) = &fields {
+                self.field_row(j, ctx, columns, x, top, w);
+                top += 26. * k;
+                continue;
+            }
+            // Scalar map entries read across in key/value order. A pointer
+            // or targeted field keeps a full row and its routing channel.
+            if kv && !self.incoming.contains(&j) {
+                if let Some(pair) = kids(row).filter(|r| {
+                    r.len == 2
+                        && (r.start..r.start + 2)
+                            .all(|v| self.simple(v) && !self.incoming.contains(&v))
+                }) {
+                    let r = rect(x, top, w, 25. * k);
+                    let width = (w * 0.45).min(104. * k);
+                    for (v, left, ww) in [
+                        (pair.start, x, width),
+                        (pair.start + 1, x + width, w - width),
+                    ] {
+                        let span = self.body(v);
+                        let tile = rect(left, top, ww, 24. * k);
+                        self.out.targets.insert(v, tile);
+                        self.out.boxes.push(BoxLayout {
+                            cell: v,
+                            rect: tile,
+                            border: Border::None,
+                            name_rect: Rect::default(),
+                            caption: false,
+                            type_rect: None,
+                            value_rect: rect(left + 4. * k, top + 3. * k, ww - 8. * k, 18. * k),
+                            port: None,
+                            badge: None,
+                            children: None,
+                            char_box: false,
+                            opacity: ctx.opacity,
+                            tinted: (self.opts.changed)(v),
+                            clamped: false,
+                            span,
+                            index: None,
+                            hide_head: false,
+                        });
+                    }
+                    self.out.targets.insert(j, r);
+                    self.out.boxes.push(BoxLayout {
+                        cell: j,
+                        rect: r,
+                        border: Border::Bottom,
+                        name_rect: Rect::default(),
+                        caption: false,
+                        type_rect: None,
+                        value_rect: Rect::default(),
+                        port: None,
+                        badge: None,
+                        children: Some((r, Kv)),
+                        char_box: false,
+                        opacity: ctx.opacity,
+                        tinted: false,
+                        clamped: false,
+                        span: (0, 0),
+                        index: None,
+                        hide_head: true,
+                    });
+                    top = r.bottom;
+                    continue;
+                }
+            }
+            let direct = if kv {
+                Direct::Pair
+            } else if bento {
+                Direct::Bento
+            } else {
+                Direct::None
+            };
+            let sub = Ctx { direct, ..ctx };
+            top += self.place(j, sub, x, top, w);
+        }
+        if shown < n {
+            top += self.more_line(i, x, top, n - shown, ctx.opacity);
+        }
+        (top - y, mode)
+    }
     /// A chip on its own line box after block children (`.more-toggle` is
     /// inline-block in a 12 px / 1.5 line): the box is 18.06 px tall at M
     /// and the chip 0.66 px below its top. Returns the line height.
     #[allow(clippy::too_many_arguments)]
-    fn more_line(
-        &mut self,
-        i: u32,
-        x: f32,
-        y: f32,
-        count: usize,
-        chars: bool,
-        opacity: f32,
-    ) -> f32 {
-        let label = if chars {
-            format!("show {count} chars")
-        } else {
-            format!("… {count} more")
-        };
+    fn more_line(&mut self, i: u32, x: f32, y: f32, count: usize, opacity: f32) -> f32 {
+        let label = format!("… {count} more");
         let w = self.chip_w(&label);
+        let first = self.out.folded_targets.len();
+        if !self.incoming.is_empty() {
+            let r = kids(self.m.cells.cell(i)).unwrap();
+            for child in r.start + r.len - count as u32..r.start + r.len {
+                self.collect_folded(i, child);
+            }
+        }
+        let hits = &self.out.folded_targets[first..];
+        let extra = hits.len() as f32 * self.px(16.);
+        for (n, &(_, j)) in hits.iter().enumerate() {
+            self.out.addresses.push((
+                j,
+                rect(
+                    x + self.px(14.),
+                    y + self.px(18. + n as f32 * 16.),
+                    self.px(110.),
+                    self.px(16.),
+                ),
+            ));
+        }
+        let w = if hits.is_empty() {
+            w
+        } else {
+            w.max(self.px(128.))
+        };
         let top = y + self.px(0.66);
         self.out.more.push(MoreLayout {
             cell: i,
@@ -1297,308 +1523,21 @@ impl Engine<'_, '_> {
                 left: x + self.px(6.),
                 top,
                 right: x + self.px(6.) + w,
-                bottom: top + self.px(17.4),
+                bottom: top + self.px(17.4) + extra,
             },
             count,
-            chars,
             opacity,
         });
-        self.px(18.06)
+        self.px(18.06) + extra
     }
-
-    #[allow(clippy::too_many_arguments)]
-    fn place_children(
-        &mut self,
-        i: u32,
-        ctx: Ctx,
-        mode: ChildrenKind,
-        shown: usize,
-        hidden: usize,
-        linear: bool,
-        x: f32,
-        y: f32,
-        w: f32,
-    ) -> f32 {
-        let c = *self.m.cells.cell(i);
-        let all = kids(&c).unwrap_or_default();
-        let ids: Vec<u32> = all.indices().take(shown).map(|j| j as u32).collect();
-        let cctx = Self::child_ctx(ctx, mode, linear);
-        match mode {
-            ChildrenKind::StringCollapsed => {
-                self.more_line(i, x + self.px(9.), y, hidden, true, ctx.opacity)
-            }
-            ChildrenKind::StringChars => {
-                let items: Vec<FlexItem> = ids
-                    .iter()
-                    .map(|&j| {
-                        let w = self.char_w(text(self.m, self.m.cells.cell(j).display_value))
-                            - self.px(1.);
-                        FlexItem {
-                            max: w,
-                            min: w,
-                            margin: Margin::Px(0.),
-                        }
-                    })
-                    .collect();
-                let (placed, _) = flex_row(&items, w, 0.);
-                let hs = vec![self.px(24.); ids.len()];
-                let (ys, h) = flex_lines(&placed, &hs, 0., false);
-                for (n, &j) in ids.iter().enumerate() {
-                    let cell = *self.m.cells.cell(j);
-                    self.out.id_to_cell.insert(cell.id, j);
-                    if let Some(f) = ctx.frame {
-                        self.out.frame_of.insert(j, f);
-                    }
-                    let rect = Rect {
-                        left: x + placed[n].x,
-                        top: y + ys[n].0,
-                        right: x + placed[n].x + placed[n].w + self.px(1.),
-                        bottom: y + ys[n].0 + ys[n].1,
-                    };
-                    let value = Rect {
-                        left: rect.left + self.px(7.),
-                        top: rect.top + self.px(3.),
-                        right: rect.right - self.px(7.),
-                        bottom: rect.bottom - self.px(3.),
-                    };
-                    self.out.boxes.push(BoxLayout {
-                        cell: j,
-                        rect,
-                        border: Border::All,
-                        name_rect: Rect {
-                            right: rect.left,
-                            bottom: rect.top,
-                            ..rect
-                        },
-                        caption: false,
-                        type_rect: None,
-                        value_rect: value,
-                        port: None,
-                        badge: None,
-                        children: None,
-                        char_box: true,
-                        opacity: ctx.opacity,
-                        tinted: (self.opts.changed)(j),
-                        clamped: false,
-                    });
-                    self.out.targets.insert(j, rect);
-                }
-                h
-            }
-            ChildrenKind::Grid | ChildrenKind::Bento => {
-                let mut items = Vec::with_capacity(ids.len() + 1);
-                for &j in &ids {
-                    let (max, min) = self.measure(j, cctx);
-                    items.push(FlexItem {
-                        max,
-                        min,
-                        margin: Margin::Px(0.),
-                    });
-                }
-                if hidden > 0 {
-                    let mw = self.chip_w(&format!("… {hidden} more"));
-                    items.push(FlexItem {
-                        max: mw,
-                        min: mw,
-                        margin: Margin::Px(self.px(6.)),
-                    });
-                }
-                let gap = self.px(4.);
-                let (placed, _) = flex_row(&items, w, gap);
-                // Heights need widths, and the first placement fixes them.
-                let mut hs = Vec::with_capacity(items.len());
-                let mut runs = Vec::with_capacity(ids.len());
-                for (n, &j) in ids.iter().enumerate() {
-                    let start = self.mark();
-                    hs.push(self.place(j, cctx, x + placed[n].x, y, placed[n].w));
-                    runs.push((start, self.mark()));
-                }
-                if hidden > 0 {
-                    hs.push(self.px(17.4));
-                }
-                let (ys, h) = flex_lines(&placed, &hs, gap, true);
-                for (n, (start, end)) in runs.into_iter().enumerate() {
-                    // Move the child's subtree to its line and stretch it.
-                    let own = end.boxes - 1;
-                    self.shift(start, end, ys[n].0);
-                    self.stretch(own, ys[n].1);
-                }
-                if hidden > 0 {
-                    let n = ids.len();
-                    let top = y + ys[n].0;
-                    self.out.more.push(MoreLayout {
-                        cell: i,
-                        rect: Rect {
-                            left: x + placed[n].x,
-                            top,
-                            right: x + placed[n].x + placed[n].w,
-                            bottom: top + ys[n].1,
-                        },
-                        count: hidden,
-                        chars: false,
-                        opacity: ctx.opacity,
-                    });
-                }
-                h
-            }
-            ChildrenKind::Matrix => {
-                let mut cols: Vec<(f32, f32)> = Vec::new();
-                for &r in &ids {
-                    let row = self.m.cells.cell(r).children.unwrap_or_default();
-                    for (ci, j) in row.indices().enumerate() {
-                        let (a, b) = self.measure(j as u32, cctx);
-                        if cols.len() <= ci {
-                            cols.push((0., 0.));
-                        }
-                        cols[ci].0 = cols[ci].0.max(a);
-                        cols[ci].1 = cols[ci].1.max(b);
-                    }
-                }
-                let gap = self.px(4.);
-                let n = cols.len().max(1) as f32;
-                let total: f32 = cols.iter().map(|c| c.0).sum::<f32>() + gap * (n - 1.);
-                let widths: Vec<f32> = if total <= w {
-                    // Auto tracks stretch to share the free space evenly.
-                    cols.iter().map(|c| c.0 + (w - total) / n).collect()
-                } else {
-                    let span: f32 = cols.iter().map(|c| c.0 - c.1).sum();
-                    let excess = total - w;
-                    cols.iter()
-                        .map(|c| {
-                            let give = if span > 0. {
-                                excess * (c.0 - c.1) / span
-                            } else {
-                                0.
-                            };
-                            (c.0 - give).max(c.1)
-                        })
-                        .collect()
-                };
-                let mut top = y;
-                for (ri, &r) in ids.iter().enumerate() {
-                    if ri > 0 {
-                        top += gap;
-                    }
-                    let row = self.m.cells.cell(r).children.unwrap_or_default();
-                    let mut cx = x;
-                    let mut owns = Vec::new();
-                    let mut row_h: f32 = 0.;
-                    for (ci, j) in row.indices().enumerate() {
-                        row_h = row_h.max(self.place(j as u32, cctx, cx, top, widths[ci]));
-                        owns.push(self.out.boxes.len() - 1);
-                        cx += widths[ci] + gap;
-                    }
-                    for own in owns {
-                        self.stretch(own, row_h);
-                    }
-                    top += row_h;
-                }
-                top - y
-            }
-            ChildrenKind::Slices => {
-                let gap = self.px(8.);
-                let mut top = y;
-                for (n, &j) in ids.iter().enumerate() {
-                    if n > 0 {
-                        top += gap;
-                    }
-                    top += self.place(j, cctx, x, top, w);
-                }
-                if hidden > 0 {
-                    if !ids.is_empty() {
-                        top += gap;
-                    }
-                    self.out.more.push(MoreLayout {
-                        cell: i,
-                        rect: Rect {
-                            left: x,
-                            top,
-                            right: x + w,
-                            bottom: top + self.px(17.4),
-                        },
-                        count: hidden,
-                        chars: false,
-                        opacity: ctx.opacity,
-                    });
-                    top += self.px(17.4);
-                }
-                top - y
-            }
-            ChildrenKind::Kv | ChildrenKind::Linear | ChildrenKind::Default => {
-                let inset = if mode.rule() { self.px(9.) } else { 0. };
-                let mut top = y;
-                for &j in &ids {
-                    top += self.place(j, cctx, x + inset, top, w - inset);
-                }
-                if hidden > 0 {
-                    top += self.more_line(i, x + inset, top, hidden, false, ctx.opacity);
-                }
-                top - y
-            }
+    fn collect_folded(&mut self, owner: u32, i: u32) {
+        if self.incoming.contains(&i) {
+            self.out.folded_targets.push((owner, i));
         }
-    }
-
-    /// Stretches box `own` to `h` tall (`align-items: stretch`).
-    fn stretch(&mut self, own: usize, h: f32) {
-        let b = &mut self.out.boxes[own];
-        b.rect.bottom = b.rect.top + h;
-        let (id, r) = (b.cell, b.rect);
-        self.out.targets.insert(id, r);
-    }
-
-    /// How far each output list has grown: a subtree placed between two
-    /// marks owns exactly the items pushed between them.
-    fn mark(&self) -> Mark {
-        Mark {
-            boxes: self.out.boxes.len(),
-            chips: self.out.chips.len(),
-            more: self.out.more.len(),
-            unresolved: self.out.unresolved.len(),
-        }
-    }
-
-    /// Moves the subtree placed between `from` and `to` (its boxes, ports,
-    /// targets, chips and more chips) down by `dy`. Linear in the
-    /// subtree's size, so a long flex row stays linear overall.
-    fn shift(&mut self, from: Mark, to: Mark, dy: f32) {
-        if dy == 0. {
-            return;
-        }
-        let mv = |r: &mut Rect| {
-            r.top += dy;
-            r.bottom += dy;
-        };
-        for b in &mut self.out.boxes[from.boxes..to.boxes] {
-            mv(&mut b.rect);
-            mv(&mut b.name_rect);
-            mv(&mut b.value_rect);
-            if let Some(r) = &mut b.type_rect {
-                mv(r)
+        if let Some(r) = kids(self.m.cells.cell(i)) {
+            for j in r.start..r.start + r.len {
+                self.collect_folded(owner, j)
             }
-            if let Some(r) = &mut b.port {
-                mv(r)
-            }
-            if let Some(r) = &mut b.badge {
-                mv(r)
-            }
-            if let Some((r, _)) = &mut b.children {
-                mv(r)
-            }
-            if let Some(r) = self.out.ports.get_mut(&b.cell) {
-                mv(r)
-            }
-            if let Some(r) = self.out.targets.get_mut(&b.cell) {
-                mv(r)
-            }
-        }
-        for (_, r) in &mut self.out.unresolved[from.unresolved..to.unresolved] {
-            mv(r)
-        }
-        for ch in &mut self.out.chips[from.chips..to.chips] {
-            mv(&mut ch.rect)
-        }
-        for mo in &mut self.out.more[from.more..to.more] {
-            mv(&mut mo.rect)
         }
     }
 
@@ -1678,7 +1617,12 @@ impl Engine<'_, '_> {
         );
         let raw_w = adv("raw", 11.) + 14.;
         let raw = r(head.right - 6. - raw_w, head.top + 2., raw_w, 17.4);
-        let scroll_h = (spec.canvas.1 + 24.).min(SHAPE_SCROLL_MAX);
+        let band = crate::connectors::band(self.out.destinations.len(), self.k);
+        let extra = (band - crate::shape::S_V_GAP).max(0.);
+        let level = crate::shape::SNODE_H + crate::shape::S_V_GAP;
+        let bottom_pad = band.max(12.);
+        let height = spec.canvas.1 + 12. + bottom_pad + (spec.canvas.1 / level).floor() * extra;
+        let scroll_h = height.min(SHAPE_SCROLL_MAX);
         let scroll = r(head.left, head.bottom, w - 2., scroll_h);
         let origin = Point {
             x: scroll.left + 12.,
@@ -1716,8 +1660,18 @@ impl Engine<'_, '_> {
             .nodes
             .iter()
             .map(|&(cell, n)| {
-                let a = n.translated(origin);
+                let a = n.translated(Point {
+                    x: origin.x,
+                    y: origin.y + (n.top / level).floor() * extra,
+                });
                 self.out.targets.insert(cell, a);
+                self.out.vertical.insert(cell);
+                let c = self.m.cells.cell(cell);
+                if let Some(r) = kids(c).filter(|r| c.kind == Kind::Array && r.len == 1) {
+                    self.out.targets.insert(r.start, a);
+                    self.out.vertical.insert(r.start);
+                    self.out.shape_alias.insert(r.start, cell);
+                }
                 self.out.id_to_cell.insert(self.m.cells.cell(cell).id, cell);
                 (cell, a)
             })
@@ -1735,7 +1689,7 @@ impl Engine<'_, '_> {
             title,
             raw,
             scroll,
-            content: (spec.canvas.0 + 24., spec.canvas.1 + 24.),
+            content: (spec.canvas.0 + 24., height),
             origin,
             nodes,
             detail,
@@ -1923,14 +1877,6 @@ impl Engine<'_, '_> {
     }
 }
 
-struct HeadParts {
-    has_type: bool,
-    value: String,
-    port: bool,
-    /// After the value: `None` for the badge, else a chip.
-    trailing: Vec<Option<Chip>>,
-}
-
 /// Lays out the memory view `viewport_w` wide at data font `font` px.
 pub fn layout_memory(
     m: &VisualMemory,
@@ -1943,8 +1889,7 @@ pub fn layout_memory(
         m,
         k,
         opts,
-        measured: vec![None; m.cells.len()],
-        depth: vec![None; m.cells.len()],
+        incoming: HashSet::default(),
         out: MemoryLayout {
             k,
             ..Default::default()
@@ -1956,19 +1901,83 @@ pub fn layout_memory(
     e.out.boxes.reserve(expected);
     e.out.targets.reserve(expected);
     e.out.id_to_cell.reserve(expected);
+    for (fi, range) in m
+        .frames
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (Some(i), f.cells))
+        .chain([(None, m.heap), (None, m.globals)])
+    {
+        for j in range.indices() {
+            e.index(j as u32, fi);
+        }
+    }
+    for link in &m.links {
+        if let (Some(&i), Some(&j)) = (
+            e.out.id_to_cell.get(&link.from_id),
+            e.out.id_to_cell.get(&link.to_id),
+        ) {
+            if m.cells.cell(i).pointer == PointerState::None {
+                e.out.destinations.insert(i, j);
+                e.incoming.insert(j);
+            }
+        }
+    }
+    let mut peek = HashSet::default();
+    for (&i, &j) in &e.out.destinations {
+        // Include 'this' so its target already has a visible address
+        // when the learner selects it. Only the arrow is initially hidden.
+        if e.out
+            .frame_of
+            .get(&i)
+            .is_none_or(|&f| f + 1 == m.frames.len() || (opts.caller_open)(f))
+        {
+            let mut root = j;
+            while let Some(&p) = e.out.parents.get(&root) {
+                root = p;
+            }
+            peek.insert(root);
+        }
+    }
     let px = |v: f32| v * k;
     // `.panes`: the stack pane (its share, with a dotted right border),
     // the 6 px divider, the heap pane.
-    let width = viewport_w.max(px(2. * 164.) + shell::DIVIDER);
+    let empty = m.heap.len == 0 && opts.shapes.is_empty() && opts.shapes_off.is_empty();
+    if empty {
+        e.out.heap_note = heap_note(m.heap_use);
+    }
+    let width = if empty {
+        viewport_w.max(px(230.))
+    } else {
+        viewport_w.max(px(450.) + shell::DIVIDER)
+    };
     let panes = shell::columns(0., width, opts.split.clamp(0.2, 0.8));
-    let (stack_w, heap_x) = (panes.left, panes.right);
+    let (stack_w, heap_x) = if empty {
+        (width, width)
+    } else {
+        let left = panes
+            .left
+            .clamp(px(210.), width - px(210.) - shell::DIVIDER);
+        (left, left + shell::DIVIDER)
+    };
     let heap_w = width - heap_x;
     let title_h = px(TITLE_PX * 1.5);
     let content_top = px(10.) + title_h + px(10.);
 
     // The stack pane: the globals box, then one box per call frame.
     let fx = px(10.);
-    let fw = stack_w - px(20.) - px(1.);
+    let gutter = if e.out.destinations.is_empty()
+        && !m
+            .cells
+            .all_cells()
+            .iter()
+            .any(|c| c.kind == Kind::Reference || !c.pointer_type.is_empty())
+    {
+        0.
+    } else {
+        px(36.)
+    };
+    let fw = stack_w - px(20.) - gutter;
     let header_h = px(4. + TITLE_PX * 1.5 + 4. + 1.);
     let mut y = content_top;
     let mut boxes: Vec<(Option<usize>, Vec<u32>, Vec<u32>)> = Vec::new();
@@ -1982,7 +1991,7 @@ pub fn layout_memory(
     for (fi, f) in m.frames.iter().enumerate() {
         let (mut vis, mut int) = (Vec::new(), Vec::new());
         for j in f.cells.indices() {
-            if m.cells.cell(j as u32).internal == Some(true) {
+            if m.cells.cell(j as u32).internal == Some(true) && !peek.contains(&(j as u32)) {
                 int.push(j as u32)
             } else {
                 vis.push(j as u32)
@@ -1990,9 +1999,30 @@ pub fn layout_memory(
         }
         boxes.push((Some(fi), vis, int));
     }
-    for (n, (frame, vis, int)) in boxes.into_iter().enumerate() {
+    for (n, (frame, mut vis, mut int)) in boxes.into_iter().rev().enumerate() {
+        let folded = frame.is_some_and(|f| f + 1 < m.frames.len() && !(opts.caller_open)(f));
+        if folded {
+            vis.retain(|i| peek.contains(i));
+            int.clear();
+        }
+        let only_title = folded && vis.is_empty();
         if n > 0 {
             y += px(10.);
+        }
+        let (near, far) = opts.skipped;
+        let gap = if n == 1 && near > 0 {
+            Some((
+                opts.page.saturating_sub(1),
+                format!("↑ {near} newer callers"),
+            ))
+        } else if frame == Some(0) && far > 0 {
+            Some((opts.page + 1, format!("↓ {far} older callers")))
+        } else {
+            None
+        };
+        if let Some((page, label)) = gap {
+            e.out.pages.push((rect(fx, y, fw, px(22.)), page, label));
+            y += px(28.);
         }
         let open = frame.is_some_and(|f| (opts.internals)(f));
         let cells_top = y + px(1.) + header_h + px(4.);
@@ -2009,7 +2039,11 @@ pub fn layout_memory(
             left: fx,
             top: y,
             right: fx + fw,
-            bottom: bottom + px(4. + 1.),
+            bottom: if only_title {
+                y + header_h + px(1.)
+            } else {
+                bottom + px(5.)
+            },
         };
         e.out.frames.push(FrameLayout {
             rect,
@@ -2020,6 +2054,7 @@ pub fn layout_memory(
                 bottom: y + px(1.) + header_h,
             },
             frame,
+            folded,
             active: frame.is_some() && frame == m.frames.len().checked_sub(1),
             internals,
         });
@@ -2049,8 +2084,10 @@ pub fn layout_memory(
     // The heap pane: shape panels (8 px apart), then its `.frame-cells`
     // (4 px 8 px padding) of the plain cells no shape drew.
     let mut hy = content_top;
+    let heap_left = heap_x + gutter;
+    let heap_w = heap_w - gutter;
     for spec in opts.shapes {
-        let panel = e.shape_panel(spec, heap_x + px(10.), hy, heap_w - px(20.));
+        let panel = e.shape_panel(spec, heap_left + px(10.), hy, heap_w - px(20.));
         hy = panel.rect.bottom + 8.;
         e.out.shapes.push(panel);
     }
@@ -2064,7 +2101,7 @@ pub fn layout_memory(
         });
         hy += h;
     }
-    let hx = heap_x + px(10. + 8.);
+    let hx = heap_left + px(10. + 8.);
     let hw = heap_w - px(20. + 16.);
     hy += px(4.);
     for j in m.heap.indices() {
@@ -2115,6 +2152,40 @@ pub fn layout_memory(
         right: heap_x,
         bottom: height,
     };
+    // Hidden targets retain their own logical ids. Walk only their
+    // ancestor chains to find the nearest visible disclosure control.
+    let more: HashMap<_, _> = e.out.more.iter().map(|r| (r.cell, r.rect)).collect();
+    for &j in &e.incoming {
+        if e.out.targets.contains_key(&j) {
+            continue;
+        }
+        let mut root = j;
+        let mut hit = None;
+        while let Some(&p) = e.out.parents.get(&root) {
+            root = p;
+            if let Some(&r) = more.get(&p) {
+                hit = Some(r);
+                break;
+            }
+        }
+        if hit.is_none() {
+            if let Some(&f) = e.out.frame_of.get(&root) {
+                hit = e
+                    .out
+                    .frames
+                    .iter()
+                    .find(|fr| fr.frame == Some(f))
+                    .map(|fr| {
+                        fr.internals
+                            .filter(|_| m.cells.cell(root).internal == Some(true))
+                            .map_or(fr.title_rect, |r| r.rect)
+                    });
+            }
+        }
+        if let Some(r) = hit {
+            e.out.targets.insert(j, r);
+        }
+    }
     e.out.content_size = (width.max(e.right), height);
     e.out
 }
@@ -2122,27 +2193,6 @@ pub fn layout_memory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn flex_row_wraps_and_shares_auto_margins() {
-        let item = |w: f32, margin| FlexItem {
-            max: w,
-            min: w,
-            margin,
-        };
-        // The pq head: name, value, badge (6 px), chip (auto) in 300 px.
-        let items = [
-            item(14.41, Margin::Px(0.)),
-            item(280.81, Margin::Auto),
-            item(67.61, Margin::Px(6.)),
-            item(53.63, Margin::Auto),
-        ];
-        let (p, lines) = flex_row(&items, 300., 8.);
-        assert_eq!(lines, 3);
-        assert_eq!(p.iter().map(|p| p.line).collect::<Vec<_>>(), [0, 1, 2, 2]);
-        assert!((p[1].x - 19.19).abs() < 0.01);
-        assert!((p[2].x - 6.).abs() < 0.01);
-        assert!((p[3].x - 246.37).abs() < 0.01);
-    }
     #[test]
     fn wrap_breaks_after_spaces_only() {
         let t = "__normal_iterator<int*, std::vector<int, std::allocator<int> > >";

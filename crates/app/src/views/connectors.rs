@@ -1,12 +1,9 @@
-//! Pointer arrows over the memory canvas (`viz/Connectors.tsx`): a blue
-//! 1.5 px Bézier from a reference's port to its target's left edge, with an
-//! arrowhead; 3 px while selected, at .38 opacity from a suspended frame.
-//! The desktop adds a short dashed red stub at an unresolved pointer's port.
+//! Pointer channels, exact arrow tips and scene geometry.
 use crate::{
     scene::{Line, NodeStyle, SceneRecorder},
     theme::Theme,
 };
-use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke};
+use eframe::egui::{self, Pos2, Rect, Shape, Stroke};
 use layout::{Edge, Point, CONNECTOR_W};
 
 /// `.connector.inactive`.
@@ -19,23 +16,12 @@ fn p(q: Point) -> Pos2 {
 /// The stroke width and opacity an edge is drawn with.
 pub fn look(edge: &Edge, k: f32, selected: bool) -> (f32, f32) {
     let w = if selected { 3. } else { CONNECTOR_W } * k;
-    let o = if edge.inactive && !selected {
+    let o = if edge.resolved && !edge.changed && !selected {
         INACTIVE
     } else {
         1.
     };
     (w, o)
-}
-
-/// The arrow marker (`<marker markerWidth=7 refX=9>` in stroke-width
-/// units): a triangle 7 stroke widths long whose tip sits 0.7 past the end.
-fn head(to: Pos2, w: f32) -> [Pos2; 3] {
-    let s = 7. * w;
-    [
-        Pos2::new(to.x + 0.1 * s, to.y),
-        Pos2::new(to.x - 0.9 * s, to.y - s / 2.),
-        Pos2::new(to.x - 0.9 * s, to.y + s / 2.),
-    ]
 }
 
 pub fn paint(painter: &egui::Painter, edges: &[Edge], k: f32, selected: &dyn Fn(&Edge) -> bool) {
@@ -50,14 +36,13 @@ pub fn paint(painter: &egui::Painter, edges: &[Edge], k: f32, selected: &dyn Fn(
         let stroke = Stroke::new(w, color);
         if edge.resolved {
             let pts = edge.points().map(p);
-            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                pts,
-                false,
-                Color32::TRANSPARENT,
-                stroke,
-            ));
+            let tip = pts[4];
+            let d = (tip - pts[3]).normalized();
+            let n = egui::vec2(-d.y, d.x);
+            let base = tip - d * 7. * k;
+            painter.add(Shape::line(pts.to_vec(), stroke));
             painter.add(Shape::convex_polygon(
-                head(pts[3], w).to_vec(),
+                vec![tip, base + n * 4. * k, base - n * 4. * k],
                 color,
                 Stroke::NONE,
             ));

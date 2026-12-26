@@ -22,8 +22,63 @@ pub struct PointerDecoder;
 /// The target type of a pointer or reference type (after typedefs).
 pub fn target_of(m: &DwarfModel, ty: TypeId) -> Option<TypeId> {
     match m.ty(m.strip_typedefs(ty)) {
-        Type::Pointer { target, .. } | Type::Reference { target } => Some(*target),
+        Type::Pointer { target, .. } | Type::Reference { target, .. } => Some(*target),
         _ => None,
+    }
+}
+
+/// Built once per declared type and arena, even for a large array of pointers.
+fn spelling(model: &DwarfModel, ty: TypeId, depth: u8) -> String {
+    if depth == 32 {
+        return "?".into();
+    }
+    // `const` of a pointer follows it; of anything else it comes first.
+    let (mut constant, mut inner) = (false, ty);
+    while let Type::Qual { target, is_const } = model.ty(inner) {
+        constant |= is_const;
+        inner = *target;
+    }
+    let core = model.strip_typedefs(ty);
+    let pointer = |target: TypeId, sign: &str| {
+        let to = spelling(model, target, depth + 1);
+        // `int (*)[3]`: the sign goes before the bounds.
+        match to.split_once('[') {
+            Some((elem, dims))
+                if matches!(model.ty(model.strip_typedefs(target)), Type::Array { .. }) =>
+            {
+                format!("{elem} ({sign})[{dims}")
+            }
+            _ => format!("{to}{sign}"),
+        }
+    };
+    let name = match model.ty(core) {
+        Type::Pointer { target, .. } => {
+            let p = pointer(*target, "*");
+            return if constant { format!("{p} const") } else { p };
+        }
+        Type::Reference { target, rvalue } => {
+            return pointer(*target, if *rvalue { "&&" } else { "&" })
+        }
+        Type::Array { elem, dims } => {
+            let mut s = spelling(model, *elem, depth + 1);
+            for d in dims {
+                s.push_str(&format!("[{d}]"));
+            }
+            s
+        }
+        _ => {
+            let mut label = String::new();
+            super::stl::write_short_type(
+                &mut label,
+                &super::stl::pretty_type(model.type_name(inner)),
+            );
+            label
+        }
+    };
+    if constant {
+        format!("const {name}")
+    } else {
+        name
     }
 }
 
@@ -36,10 +91,21 @@ impl Decoder for PointerDecoder {
         let target = target_of(cx.model, ty).unwrap_or(TypeId::VOID);
         cx.begin(at, name);
         let (ty_s, ty_q) = cx.type_strs(ty, "pointer");
+        let shown = *cx
+            .st
+            .pointer_names
+            .entry(ty)
+            .or_insert_with(|| cx.arena.intern(&spelling(cx.model, ty, 0)));
+        let is_reference = matches!(
+            cx.model.ty(cx.model.strip_typedefs(ty)),
+            Type::Reference { .. }
+        );
         {
             let c = cx.arena.cell_mut(at);
             c.address = Some(Addr::Num(addr));
             c.ty = Some(ty_s);
+            c.pointer_type = shown;
+            c.is_reference = is_reference;
         }
         let mut b = [0u8; 8];
         let v = match cx.check(addr, &mut b) {
@@ -69,6 +135,7 @@ impl Decoder for PointerDecoder {
             c.display_value = dv;
             if v == 0 {
                 c.kind = Kind::Scalar;
+                c.pointer = crate::model::PointerState::Null;
             } else {
                 c.kind = Kind::Reference;
                 c.target_address = Some(Addr::Num(v));
@@ -79,7 +146,15 @@ impl Decoder for PointerDecoder {
                 // A node container's erased node pointer reads its block as
                 // the derived node (see `stl::node`).
                 let (target, ov) = super::stl::node::redirect(cx, target);
-                cx.claim_heap(a, target, ov);
+                let plain = matches!(
+                    cx.model.ty(cx.model.strip_typedefs(target)),
+                    Type::Base { .. } | Type::Enum { .. } | Type::Void
+                );
+                if plain && cx.st.variable == at && cx.collects_heap() {
+                    cx.st.plain_claims.push((a, target));
+                } else {
+                    cx.claim_heap(a, target, ov);
+                }
             }
         }
     }
@@ -138,6 +213,9 @@ pub(crate) fn decode_block(cx: &mut DecodeCx, a: Allocation, target: TypeId) {
     cx.leave_prefix(saved_prefix);
     cx.source = saved_source;
     super::aggregate::finish_array(cx, at, a.base, kids, None);
+    if a.live && n > 0 {
+        cx.arena.cell_mut(at).sequence_end = a.base.saturating_add(n * es);
+    }
     cx.st.heap.push((a.base, at));
     cx.st.heap_ix.insert(a.base, (at, target));
 }

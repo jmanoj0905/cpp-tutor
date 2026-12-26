@@ -4,7 +4,7 @@ use crate::{charview, player::StepScheduler};
 use engine::analysis::shapes::{shapes_in, ShapeKind, ShapeModel};
 use engine::{
     diff::{changed, ChangedSet},
-    model::{CellArena, VisualMemory},
+    model::{CellArena, CellRange, Kind, PointerState, VisualMemory},
     Session,
 };
 use layout::{
@@ -38,11 +38,9 @@ pub fn shape_geometry(shape: &ShapeModel) -> ShapeLayoutResult {
             .collect(),
     };
     layout_shape(&model, |id| {
-        shape
-            .nodes
-            .iter()
-            .find(|n| n.id == id)
-            .map_or(44., |n| shape_node_width(&n.label))
+        shape.nodes.iter().find(|n| n.id == id).map_or(44., |n| {
+            shape_node_width(&n.label).max(n.address.len() as f32 * 6. + 12.)
+        })
     })
 }
 use std::{
@@ -61,7 +59,7 @@ struct Key {
 pub struct Frame {
     key: Key,
     pub model: VisualMemory,
-    pub toggles: HashMap<u32, Vec<String>>,
+    pub toggles: HashMap<u32, CellRange>,
     pub geometry: MemoryLayout,
     pub changes: ChangedSet,
     /// The confirmed shapes drawn at the top of the heap pane, in the order
@@ -79,6 +77,9 @@ pub struct Frame {
 pub struct ViewState {
     pub on: HashSet<String>,
     pub expanded: HashSet<String>,
+    pub callers: HashSet<String>,
+    pub caller_page: usize,
+    pub addresses: HashSet<String>,
     pub internals: HashSet<String>,
     pub split: Option<f32>,
     pub dp: HashMap<String, DpChip>,
@@ -100,26 +101,42 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     let (mut arena, mut spare) = old
         .map(|f| (f.model.into_arena(), f.spare))
         .unwrap_or_default();
-    let mut model = session.model_at(key.step, &mut arena);
+    const PAGE: usize = 16;
+    let top = session.row(key.step).frames.len() - 1;
+    let page = view.caller_page.min(top.saturating_sub(2) / PAGE);
+    let end = top - page * PAGE;
+    let callers = end.saturating_sub(PAGE).max(1)..end;
+    let mut model = session.memory_page(key.step, callers.clone(), &[], &mut arena);
     let prev = key
         .step
         .checked_sub(1)
-        .map(|i| session.model_at(i, &mut spare));
+        // The same frames as now: one that is only missing from the page
+        // before would read as new.
+        .map(|i| session.memory_page(i, callers.clone(), &model.depths, &mut spare));
+    // Callers outside the page that a pointer brought in are not skipped.
+    let depths = std::mem::take(&mut model.depths);
+    let drawn = |r: std::ops::Range<usize>| {
+        depths
+            .iter()
+            .filter(|&&d| r.contains(&(d as usize)))
+            .count()
+    };
     let changes = changed(prev.as_ref(), &model);
     if let Some(m) = prev {
         spare = m.into_arena()
     }
-    let toggles: HashMap<u32, Vec<String>> = (0..model.cells.len() as u32)
-        .filter_map(|i| {
-            let ids = charview::toggle_ids(&model, i);
-            (!ids.is_empty()).then_some((i, ids))
-        })
+    let toggles: HashMap<u32, CellRange> = (0..model.cells.len() as u32)
+        .filter_map(|i| Some((i, charview::toggle_range(&model, i)?)))
         .collect();
     charview::apply(&mut model, on);
     let char_view = |i: u32| {
-        toggles
-            .get(&i)
-            .map(|ids: &Vec<String>| ids.iter().all(|id| on.contains(id)))
+        toggles.get(&i).map(|r| {
+            model
+                .cells
+                .cells(*r)
+                .iter()
+                .all(|c| on.contains(model.cells.get(c.id)))
+        })
     };
     let id = |i: u32| model.cells.get(model.cells.cell(i).id);
     let dp = |i: u32| view.dp.get(id(i)).copied();
@@ -131,7 +148,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             .is_some_and(|f| view.internals.contains(model.cells.get(f.id)))
     };
     let changed_leaf = |i: u32| changes.cells.contains(&i) || changes.headers.contains(&i);
-    let shapes: Vec<ShapeModel> = if view.shapes {
+    let mut shapes: Vec<ShapeModel> = if view.shapes {
         shapes_in(&model, session.shape_info())
             .into_iter()
             .filter(|s| !view.shapes_off.contains(&s.type_name))
@@ -144,6 +161,39 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     } else {
         (0..model.cells.len() as u32).map(|i| (id(i), i)).collect()
     };
+    // A diagram represents the whole object. Keep raw cells available
+    // when the exact target is a field or an element inside that object.
+    fn targeted(m: &VisualMemory, targets: &HashSet<u32>, i: u32) -> bool {
+        targets.contains(&i)
+            || m.cells
+                .cell(i)
+                .children
+                .is_some_and(|r| r.indices().any(|j| targeted(m, targets, j as u32)))
+    }
+    let targets: HashSet<u32> = model
+        .cells
+        .all_cells()
+        .iter()
+        .filter_map(|c| match c.pointer {
+            PointerState::Target(j) => Some(j),
+            _ => None,
+        })
+        .collect();
+    if !targets.is_empty() {
+        shapes.retain(|s| {
+            !s.nodes.iter().any(|n| {
+                let Some(&i) = index.get(n.id.as_str()) else {
+                    return false;
+                };
+                let mut c = model.cells.cell(i);
+                if let Some(r) = c.children.filter(|r| c.kind == Kind::Array && r.len == 1) {
+                    c = model.cells.cell(r.start)
+                }
+                c.children
+                    .is_some_and(|r| r.indices().any(|j| targeted(&model, &targets, j as u32)))
+            })
+        });
+    }
     let placed: Vec<Placed> = shapes
         .iter()
         .map(|shape| {
@@ -173,7 +223,10 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
                     Some(r) if c.kind == engine::model::Kind::Array && r.len == 1 => r.start,
                     _ => i,
                 };
-                Some((i, format!("{} @ {}", shape.type_name, n.address)))
+                Some((
+                    i,
+                    format!("{} @ {}", shape.type_name, n.address.to_ascii_lowercase()),
+                ))
             });
             (
                 format!("{} ×{}", shape.type_name, shape.nodes.len()),
@@ -229,6 +282,9 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             else {
                 continue;
             };
+            if !targets.is_empty() && targeted(&model, &targets, cell) {
+                continue;
+            }
             let (spec, paint) = crate::views::dp_panel::prepare(
                 session,
                 &c,
@@ -248,6 +304,14 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
         key.width,
         &MemoryOptions {
             split: view.split.unwrap_or(0.5),
+            page,
+            skipped: (
+                top - end - drawn(end..top),
+                callers.start - 1 - drawn(1..callers.start),
+            ),
+            caller_open: &|i| view.callers.contains(model.cells.get(model.frames[i].id)),
+            address: &|i| view.addresses.contains(id(i)),
+            event_step: &|raw| session.event_step(raw),
             char_view: &char_view,
             dp: &dp,
             expanded: &expanded,
@@ -286,22 +350,40 @@ pub struct Frames {
     scheduler: StepScheduler,
 }
 impl Frames {
+    pub fn set_caller_page(&mut self, page: usize) {
+        self.view.caller_page = page;
+        self.revision += 1;
+    }
+    pub fn toggle_caller(&mut self, id: String) {
+        if !self.view.callers.remove(&id) {
+            self.view.callers.insert(id);
+        }
+        self.revision += 1;
+    }
+    pub fn toggle_address(&mut self, id: String) {
+        if !self.view.addresses.remove(&id) {
+            self.view.addresses.insert(id);
+        }
+        self.revision += 1;
+    }
     pub fn toggle(&mut self, index: u32) {
         if let Some(f) = &self.current {
             let Some(ids) = f.toggles.get(&index) else {
                 return;
             };
-            if ids.iter().all(|id| self.view.on.contains(id)) {
-                for id in ids {
+            let a = &f.model.cells;
+            let keys = || a.cells(*ids).iter().map(|c| a.get(c.id));
+            if keys().all(|id| self.view.on.contains(id)) {
+                for id in keys() {
                     self.view.on.remove(id);
                 }
             } else {
-                self.view.on.extend(ids.iter().cloned())
+                self.view.on.extend(keys().map(str::to_owned));
             }
             self.revision += 1
         }
     }
-    /// Opens a "… N more" / "show N chars" chip for good (the site has no
+    /// Opens a "… N more" chip for good (the site has no
     /// way to fold it again).
     pub fn expand(&mut self, cell_id: &str) {
         if self.view.expanded.insert(cell_id.to_owned()) {
