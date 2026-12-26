@@ -710,3 +710,22 @@ fn the_heap_divider_is_a_setting() {
     let kept = rect(node(&nodes, "divider.memory")).center().x;
     assert!((kept - to.x).abs() <= grip.width(), "{kept}");
 }
+
+/// At the last step of a program that ended, nothing is next.
+#[test]
+fn the_last_line_is_the_end() {
+    let s = fib();
+    let last = s.rows() - 1;
+    let ended = s.row(last).event == engine::steps::Event::Return;
+    let mut app = App::new(s, View::Memory);
+    let tags = |nodes: &[Node]| -> Vec<String> {
+        let tags = nodes.iter().filter(|n| n.id == "code.tag");
+        tags.map(|n| n.text.clone().unwrap()).collect()
+    };
+    assert!(ended);
+    let nodes = app.at(last);
+    assert!(tags(&nodes).contains(&"end".into()), "{:?}", tags(&nodes));
+    assert!(!tags(&nodes).iter().any(|t| t.contains("next")));
+    let nodes = app.at(last - 1);
+    assert!(tags(&nodes).iter().any(|t| t.contains("next")));
+}

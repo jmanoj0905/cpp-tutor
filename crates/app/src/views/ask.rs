@@ -19,6 +19,9 @@ const BUTTON_H: f32 = 29.;
 /// Enter saves and Esc cancels, wherever the focus is.
 pub fn keys(ctx: &Context, s: &mut AppState) {
     let (enter, escape) = ctx.input_mut(|i| {
+        // A key held down since before the question is not an answer.
+        i.events
+            .retain(|e| !matches!(e, Event::Key { repeat: true, .. }));
         let hit = |i: &mut InputState, k| i.consume_key(Modifiers::NONE, k);
         let keys = (hit(i, Key::Enter), hit(i, Key::Escape));
         // Nothing typed reaches the editor behind it.
@@ -40,15 +43,42 @@ pub fn show(ctx: &Context, s: &mut AppState) {
         Intent::Open | Intent::OpenFile(_) => "Opening another file",
         Intent::Example(_) => "Opening an example",
         Intent::Paste => "Pasting other code",
+        Intent::Replace(..) => "",
     };
+    let changed = matches!(intent, Intent::Replace(..));
     let name = s.file_name();
     let name = if name.chars().count() > 26 {
         name.chars().take(25).collect::<String>() + "…"
     } else {
         name
     };
-    let title = format!("Save the changes to {name}?");
-    let body = format!("{why} loses them otherwise.");
+    let (title, body) = if changed {
+        (
+            format!("Replace {name}?"),
+            "Another app changed the file since it was opened.".to_owned(),
+        )
+    } else {
+        (
+            format!("Save the changes to {name}?"),
+            format!("{why} loses them otherwise."),
+        )
+    };
+    // Only what replaces the file on purpose does.
+    let (save, save_tip, other, other_tip) = if changed {
+        (
+            "Save as…",
+            "Keep both: save under another name  (Enter)",
+            "Replace",
+            "Save over the other changes",
+        )
+    } else {
+        (
+            "Save",
+            "Save, then go on  (Enter)",
+            "Discard",
+            "Go on without saving",
+        )
+    };
     let screen = ctx.content_rect();
     let h = 2. * PAD + 2. * LINE + 8. + 14. + BUTTON_H;
     let at = (screen.center() - vec2(W, h) / 2.).floor();
@@ -83,17 +113,11 @@ pub fn show(ctx: &Context, s: &mut AppState) {
             let top = panel.bottom() - PAD - BUTTON_H;
             let mut right = panel.right() - PAD;
             for (id, label, tip, look, means) in [
-                (
-                    "ask.save",
-                    "Save",
-                    "Save, then go on  (Enter)",
-                    Look::SOLID,
-                    Answer::Save,
-                ),
+                ("ask.save", save, save_tip, Look::SOLID, Answer::Save),
                 (
                     "ask.discard",
-                    "Discard",
-                    "Go on without saving",
+                    other,
+                    other_tip,
                     Look::PLAIN,
                     Answer::Discard,
                 ),

@@ -34,6 +34,9 @@ impl eframe::App for Tutor {
         self.state.autosave(ctx);
         self.automation.after(ctx, &mut self.state, t)
     }
+    fn on_exit(&mut self) {
+        self.state.keep_unsaved()
+    }
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
         self.automation.raw_input(raw)
     }

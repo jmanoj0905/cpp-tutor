@@ -221,6 +221,102 @@ fn unsaved_changes_are_asked_about_first() {
     assert!(!a.s.quitting && a.s.unsaved());
 }
 
+/// Someone else's changes to the file are not lost without a word.
+#[test]
+fn a_file_changed_elsewhere_is_asked_about() {
+    let mut a = App::new("changed");
+    let path = a.file("mine.cpp", "int a;\n");
+    let on_disk = || std::fs::read_to_string(&path).unwrap();
+    a.s.open_file(&path);
+    a.s.source = "int mine;\n".into();
+    a.file("mine.cpp", "int theirs;\n");
+    a.s.menu("save");
+    assert_eq!(a.s.ask, Some(Intent::Replace(path.clone(), None)));
+    assert_eq!(on_disk(), "int theirs;\n");
+    let nodes = a.frame(vec![]);
+    let title = find(&nodes, "ask.title").unwrap().text.clone();
+    assert_eq!(title.as_deref(), Some("Replace mine.cpp?"));
+    // Enter keeps both.
+    a.s.answer(Answer::Save);
+    assert_eq!(a.s.file_request.take(), Some(FileRequest::Save));
+    assert_eq!(on_disk(), "int theirs;\n");
+    // On the way out, replacing it goes on to what was wanted.
+    a.s.intend(Intent::Quit);
+    a.s.answer(Answer::Save);
+    assert!(!a.s.quitting);
+    a.click("ask.discard");
+    assert!(a.s.quitting);
+    assert_eq!(on_disk(), "int mine;\n");
+    // Once saved it is not foreign, nor is a file that is gone.
+    a.s.source.push('x');
+    a.s.save();
+    assert!(a.s.ask.is_none() && !a.s.unsaved());
+    std::fs::remove_file(&path).unwrap();
+    a.s.source.push('y');
+    a.s.save();
+    assert_eq!(on_disk(), a.s.source);
+    let left = std::fs::read_dir(&a.dir).unwrap().count();
+    assert_eq!(left, 1, "no temporary files");
+}
+
+/// A failed run does not hide that a file was not saved.
+#[test]
+fn the_banner_says_what_went_wrong_last() {
+    let mut a = App::new("banner");
+    a.s.run = RunState::Failed("Docker died".into());
+    a.s.path = Some(a.dir.join("no/such/file.cpp"));
+    a.s.source.push(' ');
+    a.s.save();
+    let shown = |nodes: &[Node], what: &str| {
+        let mut texts = nodes.iter().filter_map(|n| n.text.as_deref());
+        texts.any(|t| t.contains(what))
+    };
+    assert!(shown(&a.frame(vec![]), "Could not save"));
+}
+
+/// Enter held down since before the question answers nothing.
+#[test]
+fn a_held_key_is_no_answer() {
+    let mut a = App::new("held");
+    a.s.source.push(' ');
+    // egui tells a repeat by the key being down already.
+    let enter = |pressed| Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    a.frame(vec![enter(true)]);
+    a.s.intend(Intent::Quit);
+    a.frame(vec![enter(true)]);
+    assert_eq!(a.s.ask, Some(Intent::Quit));
+    a.frame(vec![enter(false)]);
+    a.frame(vec![enter(true)]);
+    assert!(a.s.ask.is_none());
+}
+
+/// What closes the app without asking loses nothing.
+#[test]
+fn unsaved_work_is_there_at_the_next_start() {
+    let dir = App::new("recover");
+    let store = dir.dir.join("settings.json");
+    let open = || AppState::with_store(&Context::default(), true, Some(store.clone()));
+    let mut s = open();
+    s.keep_unsaved();
+    assert!(!open().unsaved(), "nothing to bring back");
+    s.source = "int precious;\n".into();
+    s.keep_unsaved();
+    let mut s = open();
+    assert_eq!(s.source, "int precious;\n");
+    assert!(s.unsaved() && s.error.is_some());
+    // Thrown away on purpose stays away.
+    s.intend(Intent::Quit);
+    s.answer(Answer::Discard);
+    s.keep_unsaved();
+    assert!(!open().unsaved());
+}
+
 #[test]
 fn closing_the_window_waits_for_an_answer() {
     let mut a = App::new("close");

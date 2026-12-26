@@ -15,6 +15,7 @@ use crate::{
     theme::{css_text, dots, dotted, dotted_in, Theme as T},
 };
 use eframe::egui::{text::CCursor, *};
+use engine::steps::Event;
 use layout::code::{self as geo, Gutter, Tag};
 
 /// What the gutter and the line decorations show.
@@ -28,6 +29,8 @@ struct Marks {
     errors: Vec<i32>,
     /// The next line is the one the program broke on.
     broke: bool,
+    /// Nothing runs after the next line: the program ends there.
+    last: bool,
     /// The editor's cursor line, while editing.
     cursor: Option<i32>,
     relative: bool,
@@ -42,7 +45,8 @@ impl Marks {
         }
     }
     fn tag(&self, i: i32) -> Option<Tag> {
-        Tag::of(i, self.just, self.next, self.broke).filter(|_| self.trace)
+        let tag = Tag::of(i, self.just, self.next, self.broke).filter(|_| self.trace)?;
+        Some(if self.last { tag.at_the_end() } else { tag })
     }
     /// `.cm-activeLine` (editing) over `.cm-error-line` over
     /// `.cm-just-executed`, as the cascade orders them.
@@ -140,6 +144,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             _ => vec![],
         },
         broke: ub,
+        last: state.run.session().is_some_and(|s| {
+            s.is_final() && index + 1 == s.rows() && s.row(index).event == Event::Return
+        }),
         cursor,
         relative: state.settings.line_numbers == LineNumbers::Relative,
     };
@@ -218,6 +225,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         let (galley, galley_at) = if state.editable() {
             let keys = !state.overlay();
             let size = vec2(width - text_x, height - 2. * geo::PAD_Y);
+            // Only a list of errors has places to keep.
+            let listed =
+                matches!(state.run, RunState::CompileError(_)) || state.old_errors.is_some();
+            let before = if listed {
+                state.source.clone()
+            } else {
+                String::new()
+            };
             let (changed, out) = ui
                 .scope(|ui| {
                     let v = ui.visuals_mut();
@@ -254,6 +269,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 editor.model.completion = None;
             }
             if changed {
+                state.keep_errors(&before);
                 state.run = RunState::Idle;
                 state.edited()
             }
@@ -379,7 +395,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 }
             }
             // A breakpoint there still has its dot.
-            if matches!(marks.tag(i), Some(Tag::Next | Tag::RanNext)) {
+            if matches!(marks.tag(i), Some(Tag::Next | Tag::RanNext | Tag::End)) {
                 ui.painter().rect_filled(bar(i), 0., T::INK);
             }
         }
@@ -420,7 +436,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                         NodeStyle::new().fill(T::BLUE),
                     );
                 }
-                if matches!(marks.tag(i), Some(Tag::Next | Tag::RanNext)) {
+                if matches!(marks.tag(i), Some(Tag::Next | Tag::RanNext | Tag::End)) {
                     state.scene.node(
                         || format!("code.next[{i}]"),
                         bar(i),
@@ -591,7 +607,7 @@ fn tag_box(ui: &Ui, state: &mut AppState, tag: Tag, right: f32, top: f32, px: f3
     let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
     let (fill, color) = match tag {
         Tag::Ran => (T::PANEL, T::GREEN),
-        Tag::Next | Tag::RanNext => (T::INK, T::WHITE),
+        Tag::Next | Tag::RanNext | Tag::End => (T::INK, T::WHITE),
         Tag::Error => (T::RED, T::WHITE),
     };
     let font = FontSpec::new(geo::TAG_PX, 700);

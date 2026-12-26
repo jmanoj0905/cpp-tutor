@@ -73,10 +73,11 @@ fn texts(e: &runner::CompileError) -> Vec<Text> {
 
 /// Draws the panel across the top of `area`; returns its height.
 pub fn show(ui: &mut Ui, s: &mut AppState, area: Rect) -> f32 {
-    let RunState::CompileError(error) = &s.run else {
-        return 0.;
+    let (error, old) = match (&s.run, &s.old_errors) {
+        (RunState::CompileError(e), _) => (Arc::clone(e), false),
+        (RunState::Idle, Some(e)) => (Arc::clone(e), true),
+        _ => return 0.,
     };
-    let error = Arc::clone(error);
     let raw = s.raw_errors || error.diagnostics.is_empty();
     let texts = if raw { vec![] } else { texts(&error) };
     let place_w = texts
@@ -117,8 +118,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState, area: Rect) -> f32 {
             .border(Line::dotted(T::RED)),
     );
     let title = match error.diagnostics.len() {
-        0 | 1 => "✖ It does not compile: 1 error".to_owned(),
-        n => format!("✖ It does not compile: {n} errors"),
+        0 | 1 => "1 error".to_owned(),
+        n => format!("{n} errors"),
+    };
+    let title = if old {
+        format!("✖ {title} in the last run")
+    } else {
+        format!("✖ It does not compile: {title}")
     };
     let g = css_galley(ui.ctx(), &title, BOLD, 0., LINE, T::RED, None);
     let at = Rect::from_min_size(panel.min + vec2(PAD, (HEAD_H - LINE) / 2.), g.size());

@@ -93,6 +93,8 @@ pub enum Tag {
     RanNext,
     /// The line the program broke on.
     Error,
+    /// The line the program ended on.
+    End,
 }
 impl Tag {
     pub fn text(self) -> &'static str {
@@ -101,6 +103,7 @@ impl Tag {
             Self::Next => "next",
             Self::RanNext => "ran \u{b7} next",
             Self::Error => "error",
+            Self::End => "end",
         }
     }
     /// `line`'s tag, given the line that just ran, the next one, and whether
@@ -112,6 +115,13 @@ impl Tag {
             (false, true) => Some(Self::Next),
             (true, false) => Some(Self::Ran),
             (false, false) => None,
+        }
+    }
+    /// The same at the last step of a program that ended: nothing is next.
+    pub fn at_the_end(self) -> Self {
+        match self {
+            Self::Next | Self::RanNext => Self::End,
+            tag => tag,
         }
     }
     /// The tag's box on a line whose top is `top`, against the pane's right

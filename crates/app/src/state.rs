@@ -219,6 +219,8 @@ pub struct AppState {
     pub reveal: Option<(u32, Option<u32>)>,
     /// The compiler's own words instead of the list of errors.
     pub raw_errors: bool,
+    /// The errors of the last run, while the program is being corrected.
+    pub old_errors: Option<std::sync::Arc<runner::CompileError>>,
     /// The values of the code under the pointer.
     pub hover: crate::hover::Hover,
     pub(crate) ctx: Context,
@@ -301,7 +303,7 @@ impl AppState {
         let lang = settings.language.into();
         let worker = Worker::new(ctx.clone());
         let _ = worker.tx.send(Job::Check);
-        Self {
+        let mut state = Self {
             panels: Panels::default(),
             scene: crate::scene::SceneRecorder::off(),
             chips: crate::views::dp_panel::ChipStore::open(automated),
@@ -323,6 +325,7 @@ impl AppState {
             quitting: false,
             reveal: None,
             raw_errors: false,
+            old_errors: None,
             hover: Default::default(),
             ctx: ctx.clone(),
             run: RunState::Idle,
@@ -350,7 +353,9 @@ impl AppState {
             image: None,
             generation: Generation::default(),
             token: CancelToken::new(),
-        }
+        };
+        state.recover();
+        state
     }
     /// Notes the window's size, unless it fills the screen.
     pub fn window(&mut self, ctx: &Context) {
@@ -374,6 +379,9 @@ impl AppState {
                 ctx.request_repaint_after(SETTLED)
             }
         }
+    }
+    pub(crate) fn settings_file(&self) -> Option<&std::path::Path> {
+        self.store.path.as_deref()
     }
     /// Writes the settings if they changed. A drag is written when it ends.
     pub fn autosave(&mut self, ctx: &Context) {
@@ -499,6 +507,33 @@ impl AppState {
         self.dispatch(event);
     }
     /// Notes an edit, for record-ahead's pause timer.
+    /// Keeps the list of errors through an edit that made `before` what the
+    /// source is now, each at the line it has moved to.
+    pub fn keep_errors(&mut self, before: &str) {
+        let errors = match &self.run {
+            RunState::CompileError(e) => Some(e.clone()),
+            _ => self.old_errors.take(),
+        };
+        let Some(mut errors) = errors else { return };
+        let count = |s: &str| s.split('\n').count() as i64;
+        let moved = count(&self.source) - count(before);
+        if moved != 0 {
+            let same = |(a, b): &(&str, &str)| a == b;
+            let edited = before.split('\n').zip(self.source.split('\n'));
+            let edited = edited.take_while(same).count() as u32 + 1;
+            let to = |line: &mut Option<u32>| {
+                if let Some(l) = line.as_mut().filter(|l| **l >= edited) {
+                    *l = (*l as i64 + moved).max(edited as i64) as u32
+                }
+            };
+            let e = std::sync::Arc::make_mut(&mut errors);
+            for d in &mut e.diagnostics {
+                to(&mut d.line);
+                d.notes.iter_mut().for_each(|n| to(&mut n.line))
+            }
+        }
+        self.old_errors = Some(errors)
+    }
     pub fn edited(&mut self) {
         self.last_edit = Some(Instant::now());
         self.dispatch(RunEvent::Edited);
@@ -545,6 +580,7 @@ impl AppState {
         self.last_edit = None;
     }
     fn begin_run(&mut self) {
+        self.old_errors = None;
         self.raw_errors = false;
         self.error = None;
         self.recorded = None;

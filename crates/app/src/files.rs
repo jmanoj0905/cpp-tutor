@@ -24,6 +24,8 @@ pub enum Intent {
     /// The clipboard's text.
     Paste,
     Quit,
+    /// Save over a file that was changed elsewhere, then go on.
+    Replace(PathBuf, Option<Box<Intent>>),
 }
 /// The answer to "save the changes first?".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,28 @@ pub enum Answer {
 }
 /// How long the clipboard may take to answer.
 const CLIPBOARD: Duration = Duration::from_millis(1500);
+
+/// Replaces the file in one go, so that a full disk costs neither version.
+fn write_whole(path: &Path, text: &[u8]) -> io::Result<()> {
+    // Through a link, to the file itself.
+    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let new = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    if fs::File::create_new(&new).is_err() {
+        // The folder takes no new files; the file itself may still do.
+        return fs::write(path, text);
+    }
+    let done = fs::write(&new, text)
+        .and_then(|()| match fs::metadata(path) {
+            Ok(old) => fs::set_permissions(&new, old.permissions()),
+            Err(_) => Ok(()),
+        })
+        .and_then(|()| fs::rename(&new, path));
+    if done.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    done
+}
 
 impl AppState {
     /// Whether the editor holds something no file does.
@@ -80,6 +104,13 @@ impl AppState {
                 self.pasting = Some(Instant::now());
                 self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste)
             }
+            Intent::Replace(path, then) => {
+                if self.save_file(&path) {
+                    if let Some(then) = then {
+                        self.carry_out(*then)
+                    }
+                }
+            }
             Intent::Quit => {
                 self.quitting = true;
                 self.ctx.send_viewport_cmd(ViewportCommand::Close)
@@ -93,13 +124,21 @@ impl AppState {
         match answer {
             Answer::Cancel => self.focus = self.editable(),
             Answer::Discard => self.carry_out(intent),
-            Answer::Save => match self.path.clone() {
-                Some(path) => {
-                    if self.save_file(&path) {
+            Answer::Save => match (intent, self.path.clone()) {
+                (Intent::Replace(_, then), _) => {
+                    self.file_request = Some(match then {
+                        Some(then) => FileRequest::SaveThen(*then),
+                        None => FileRequest::Save,
+                    })
+                }
+                (intent, Some(path)) => {
+                    if self.changed_elsewhere(&path) {
+                        self.ask = Some(Intent::Replace(path, Some(Box::new(intent))))
+                    } else if self.save_file(&path) {
                         self.carry_out(intent)
                     }
                 }
-                None => self.file_request = Some(FileRequest::SaveThen(intent)),
+                (intent, None) => self.file_request = Some(FileRequest::SaveThen(intent)),
             },
         }
     }
@@ -125,15 +164,24 @@ impl AppState {
     /// Saves where the program came from, or asks.
     pub fn save(&mut self) {
         match self.path.clone() {
+            Some(path) if self.changed_elsewhere(&path) => {
+                self.ask = Some(Intent::Replace(path, None))
+            }
             Some(path) => {
                 self.save_file(&path);
             }
             None => self.file_request = Some(FileRequest::Save),
         }
     }
+    /// Whether the open file no longer holds what was read from it or last
+    /// saved to it.
+    fn changed_elsewhere(&self, path: &Path) -> bool {
+        fs::read(path)
+            .is_ok_and(|now| now != self.saved.as_bytes() && now != self.source.as_bytes())
+    }
     /// False when it could not be written; the reason is on screen.
     pub fn save_file(&mut self, path: &Path) -> bool {
-        if let Err(e) = fs::write(path, &self.source) {
+        if let Err(e) = write_whole(path, self.source.as_bytes()) {
             self.error = Some(format!("Could not save {} · {e}", path.display()));
             return false;
         }
@@ -143,6 +191,29 @@ impl AppState {
         self.path = Some(path.to_owned());
         self.suggested = None;
         true
+    }
+    fn recovery(&self) -> Option<PathBuf> {
+        Some(self.settings_file()?.with_file_name("unsaved.txt"))
+    }
+    /// The app is closing, perhaps without having asked (the Dock's Quit, a
+    /// logout): what was not saved is there again at the next start.
+    pub fn keep_unsaved(&self) {
+        if self.quitting || !self.unsaved() {
+            return;
+        }
+        if let Some(path) = self.recovery() {
+            let _ = write_whole(&path, self.source.as_bytes());
+        }
+    }
+    /// Brings back what [`keep_unsaved`](Self::keep_unsaved) kept.
+    pub fn recover(&mut self) {
+        let Some(path) = self.recovery() else { return };
+        if let Ok(source) = fs::read_to_string(&path) {
+            let _ = fs::remove_file(&path);
+            self.source = source;
+            self.saved.clear();
+            self.error = Some("These changes were not saved when the app last closed.".into())
+        }
     }
     pub fn open_file(&mut self, path: &Path) {
         match fs::read_to_string(path) {
@@ -192,6 +263,7 @@ impl AppState {
         self.path = None;
         self.suggested = None;
         self.error = None;
+        self.old_errors = None;
         self.replaced = true;
         self.focus = true
     }

@@ -23,7 +23,7 @@ fn defaults_corrupt_legacy_and_roundtrip() {
     s.save(&p).unwrap();
     assert_eq!(Settings::load(&p), s);
     std::fs::remove_file(p).unwrap();
-    std::fs::remove_dir(dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn split_is_clamped_between_20_and_80_percent() {
@@ -128,6 +128,16 @@ fn one_unreadable_setting_costs_only_itself() {
         std::fs::write(dir.file(), text).unwrap();
         assert_eq!(Settings::load(&dir.file()), Settings::default(), "{text}");
     }
+}
+
+/// A file that cannot be read is replaced at the next change, not lost.
+#[test]
+fn an_unreadable_file_is_kept_beside_the_new_one() {
+    let dir = Dir::new("broken");
+    std::fs::write(dir.file(), "{\"split\": 0.3,").unwrap();
+    assert_eq!(Settings::load(&dir.file()), Settings::default());
+    let kept = dir.file().with_extension("json.bak");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "{\"split\": 0.3,");
 }
 
 #[test]

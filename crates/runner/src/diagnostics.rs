@@ -87,6 +87,27 @@ pub(crate) fn parse(stderr: &str, source: &str) -> Vec<Diagnostic> {
     // Whether notes still belong to an error, and list alternatives.
     let (mut open, mut alternatives) = (false, false);
     for text in stderr.lines() {
+        // The source as GCC echoes it, whatever it says: `   5 | code`.
+        let (_, echoed) = split_digits(text.trim_start());
+        if echoed.trim_start().starts_with('|') {
+            continue;
+        }
+        // The way into a header: the program's own line is the last of it.
+        let first = text.strip_prefix("In file included from ");
+        if first.is_some() {
+            from = None
+        }
+        let into = first.or_else(|| text.strip_prefix("                 from "));
+        if let Some(into) = into {
+            // It ends in `,` when there is more.
+            let into = into.trim_end_matches([',', ':']);
+            if let Some((file, line)) = into.rsplit_once(':') {
+                if own(file) {
+                    from = line.parse().ok().map(|l| (l, None))
+                }
+            }
+            continue;
+        }
         if let Some(d) = linker(text, source) {
             if !out.contains(&d) {
                 out.push(d)
@@ -109,7 +130,7 @@ pub(crate) fn parse(stderr: &str, source: &str) -> Vec<Diagnostic> {
             .iter()
             .find_map(|k| at.rest.strip_prefix(k));
         if let Some(message) = error {
-            let (line, column) = match from.take() {
+            let (line, column) = match from {
                 _ if own(at.file) => (Some(at.line), at.column),
                 Some((line, column)) => (Some(line), column),
                 None => (None, None),
@@ -343,5 +364,35 @@ mod tests {
         assert_eq!(byte_of_column("ab", 1), 0);
         assert_eq!(byte_of_column("ab", 99), 2);
         assert_eq!(byte_of_column("", 5), 0);
+    }
+
+    /// What the program itself says is no error, and every error inside a
+    /// header leads to the line that led there.
+    #[test]
+    fn echoed_code_is_no_error_and_headers_lead_back() {
+        let stderr = "\
+usercode.cpp:5:3: error: ‘x’ was not declared in this scope
+    5 |   x(\"undefined reference to y\");
+      |   ^
+In file included from /usr/include/c++/13/vector:66,
+                 from usercode.cpp:2:
+/usr/include/c++/13/bits/stl_vector.h: In instantiation of ‘class std::vector<int&>’:
+usercode.cpp:7:21:   required from here
+/usr/include/c++/13/bits/stl_vector.h:10:5: error: forming pointer to reference type
+/usr/include/c++/13/bits/stl_vector.h:20:5: error: forming reference to reference type
+In file included from usercode.cpp:3:
+/usr/include/odd.h:4:2: error: #error no
+";
+        let got: Vec<_> = parse(stderr, "usercode.cpp")
+            .into_iter()
+            .map(|d| (d.line, d.message))
+            .collect();
+        let want = [
+            (Some(5), "‘x’ was not declared in this scope"),
+            (Some(7), "forming pointer to reference type"),
+            (Some(7), "forming reference to reference type"),
+            (Some(3), "#error no"),
+        ];
+        assert_eq!(got, want.map(|(l, m)| (l, m.to_owned())));
     }
 }

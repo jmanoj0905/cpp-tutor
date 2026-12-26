@@ -177,9 +177,7 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 }
                 area.min.y += 45.;
             }
-            if matches!(s.run, RunState::CompileError(_)) {
-                area.min.y += errors::show(ui, s, area)
-            }
+            area.min.y += errors::show(ui, s, area);
             if let Some(msg) = error_message(s) {
                 area.min.y += error_banner(ui, &mut s.scene, area.min, area.width(), &msg);
             }
@@ -254,10 +252,11 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
 /// What the error banner says: why a run failed, or why something else did
 /// not work (a file that would not open, say).
 fn error_message(s: &AppState) -> Option<String> {
-    match &s.run {
+    // What went wrong last comes first: a file not saved after a failed run.
+    s.error.clone().or(match &s.run {
         RunState::Failed(message) => Some(message.clone()),
-        _ => s.error.clone(),
-    }
+        _ => None,
+    })
 }
 
 /// `pre.error` under the top bar: 13px ink on a pale red wash, a dotted red

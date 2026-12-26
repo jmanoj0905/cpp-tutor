@@ -14,7 +14,10 @@ fn the_lines_that_ran_and_run_next_are_named() {
     assert_eq!(Tag::of(4, Some(4), Some(4), false), Some(Tag::RanNext));
     assert_eq!(Tag::of(1, None, Some(1), false), Some(Tag::Next));
     // Every tag leaves the text room to scroll clear of it.
-    for t in [Tag::Ran, Tag::Next, Tag::RanNext, Tag::Error] {
+    assert_eq!(Tag::RanNext.at_the_end(), Tag::End);
+    assert_eq!(Tag::Next.at_the_end(), Tag::End);
+    assert_eq!(Tag::Ran.at_the_end(), Tag::Ran);
+    for t in [Tag::End, Tag::Ran, Tag::Next, Tag::RanNext, Tag::Error] {
         let (left, top, w, h) = t.rect(500., 100., 14.);
         assert!(left + w < 500. && 500. - left < TAG_ROOM, "{t:?}");
         assert!(top > 100. && top + h < 100. + line_h(14.));

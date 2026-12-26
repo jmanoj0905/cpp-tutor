@@ -145,9 +145,15 @@ impl Settings {
     /// default and costs none of the others.
     pub fn load(path: &Path) -> Self {
         let mut s = Self::default();
-        let file = fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
+        let bytes = fs::read(path).ok();
+        let file = bytes.as_ref().and_then(|b| serde_json::from_slice(b).ok());
+        if bytes.is_some_and(|b| !b.is_empty())
+            && !matches!(file, Some(serde_json::Value::Object(_)))
+        {
+            // The next change writes the file anew: keep what a person may
+            // have put there.
+            let _ = fs::copy(path, path.with_extension("json.bak"));
+        }
         if let Some(serde_json::Value::Object(file)) = file {
             let mut good = serde_json::Map::new();
             for (key, value) in file {

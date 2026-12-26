@@ -137,3 +137,26 @@ collect2: error: ld returned 1 exit status
     let text = get(&nodes, "errors[0]").text.clone().unwrap();
     assert!(text.contains("geo::Shape::area() const"), "{text}");
 }
+
+/// The list stays while its errors are being corrected, each error at the
+/// line it has moved to.
+#[test]
+fn the_list_stays_while_the_program_is_corrected() {
+    let mut a = App::new(STDERR, SOURCE);
+    a.click("errors[0]");
+    a.frame(vec![Event::Text(";".into())]);
+    let nodes = a.frame(vec![]);
+    assert!(matches!(a.1.run, RunState::Idle));
+    let text = |nodes: &[Node], id: &str| get(nodes, id).text.clone().unwrap();
+    assert_eq!(text(&nodes, "errors.title"), "✖ 3 errors in the last run");
+    // Nothing is marked as wrong in code that was not compiled.
+    assert!(!nodes.iter().any(|n| n.id == "code.marker.error"));
+    // A new line above moves the ones below.
+    a.frame(vec![Event::Text("\n".into())]);
+    let nodes = a.frame(vec![]);
+    let places = [0, 1, 2].map(|i| text(&nodes, &format!("errors[{i}].place")));
+    assert_eq!(places, ["4:16", "6:5", "8:9"]);
+    a.click("errors[2]");
+    let line = a.1.source[..a.2.model.sel.head].matches('\n').count() + 1;
+    assert_eq!(line, 8);
+}
