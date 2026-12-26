@@ -330,6 +330,7 @@ fn relative_line_numbers_match_site() {
     use cpp_tutor_app::settings::LineNumbers;
     assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
     let (ctx, mut s, mut ed) = traced(include_str!("../../../tests/fixtures/stl/vector-bool.cpp"));
+    s.settings.line_numbers = LineNumbers::Relative;
     let session = s.run.session().unwrap().clone();
     let label = |nodes: &[Node], line: i32| {
         let n = get(nodes, &format!("code.gutter[{line}]"));
@@ -415,13 +416,13 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
     let bar = get(&nodes, "code.breakpoint[7]");
     assert_eq!((bar.rect[2], bar.fill.clone()), (3., Some(css(Theme::RED))));
     assert_eq!(bar.rect[0], get(&nodes, "code.line[7]").rect[0]);
-    // One red tick per step on the line.
+    // One tick per step on the line.
     let ticks: Vec<&Node> = nodes
         .iter()
         .filter(|n| n.id.starts_with("vcr.tick["))
         .collect();
     assert_eq!(ticks.len(), s.player.hits().len());
-    assert!(!ticks.is_empty() && ticks.iter().all(|t| t.fill == Some(css(Theme::RED))));
+    assert!(!ticks.is_empty() && ticks.iter().all(|t| t.fill == Some(css(Theme::BLUE))));
     assert!(find(&nodes, "vcr.clear").is_some());
     assert!(find(&nodes, "vcr.notice").is_none());
     // Line 2 never runs: a dead breakpoint, grey bar, dimmed line, and the

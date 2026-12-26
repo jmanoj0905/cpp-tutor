@@ -146,13 +146,13 @@ fn steps_show_while_recording_and_the_rest_joins_them() {
     assert_eq!(s.player.len, parts.last().unwrap().rows());
     assert!(!paint(&ctx, &mut s, &mut ed).contains("never reached"));
     s.panels.open(View::CallTree);
-    s.panels.stdout_fraction = Some(0.3);
+    s.settings.output_split = Some(0.3);
     s.dispatch(RunEvent::Indexed(Ok(whole.clone())));
     assert!(matches!(s.run, RunState::Ready(_)));
     assert_eq!((s.player.index, s.player.len), (1, whole.rows()));
     // What the user opened or dragged stays, and the analyses start.
     assert_eq!(s.panels.view, View::CallTree);
-    assert_eq!(s.panels.stdout_fraction, Some(0.3));
+    assert_eq!(s.settings.output_split, Some(0.3));
     assert!(s.panels.work.is_some());
     let text = paint(&ctx, &mut s, &mut ed);
     assert!(text.contains("never reached"), "{text}");

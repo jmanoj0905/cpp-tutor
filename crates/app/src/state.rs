@@ -118,7 +118,6 @@ pub fn graph_available(session: &engine::Session) -> bool {
 }
 #[derive(Default)]
 pub struct Panels {
-    pub stdout_fraction: Option<f32>,
     /// The content height of the region under stdout (tabs and memory) as
     /// last drawn, which the column's flex sizing shrinks with stdout.
     pub below: Option<f32>,
@@ -178,12 +177,24 @@ impl Panels {
         self.found.recursion && !self.tree_seen
     }
 }
+/// The settings file, and what it holds. No file under automation: tests and
+/// screenshots neither read nor write the user's.
+struct Store {
+    path: Option<PathBuf>,
+    saved: Settings,
+    /// The window's size and since when it has had it.
+    window: Option<([f32; 2], Instant)>,
+}
+/// How long a window keeps its size before it is written down.
+const SETTLED: Duration = Duration::from_millis(500);
 pub struct AppState {
     pub panels: Panels,
     /// Off except under `--dump-scene`.
     pub scene: crate::scene::SceneRecorder,
     pub chips: crate::views::dp_panel::ChipStore,
+    /// Changed at will: [`AppState::autosave`] writes what differs.
     pub settings: Settings,
+    store: Store,
     pub source: String,
     pub lang: Lang,
     pub path: Option<PathBuf>,
@@ -222,6 +233,23 @@ pub struct AppState {
     token: CancelToken,
     worker: Worker,
 }
+const SAMPLE_C: &str = r#"#include <stdio.h>
+
+int main(void) {
+    int value = 7;
+    int *pointer = &value;
+    *pointer += 5;
+    printf("%d\n", value);
+    return 0;
+}
+"#;
+/// What the editor starts with.
+pub fn sample(lang: Lang) -> &'static str {
+    match lang {
+        Lang::C => SAMPLE_C,
+        Lang::Cpp => SAMPLE,
+    }
+}
 const SAMPLE: &str = r#"#include <iostream>
 
 int main() {
@@ -234,30 +262,34 @@ int main() {
 "#;
 impl AppState {
     pub fn new(ctx: &Context, automated: bool) -> Self {
+        let store = if automated { None } else { Settings::path() };
+        Self::with_store(ctx, automated, store)
+    }
+    /// [`new`](Self::new) with its settings in the file at `store`.
+    pub fn with_store(ctx: &Context, automated: bool, store: Option<PathBuf>) -> Self {
         // Here rather than in `main`, so every context the views draw in
         // (tests included) has the named weight families they use.
         ctx.set_fonts(crate::theme::fonts());
         // Cmd/Ctrl +, − and 0 step the font size setting (`Action::Font*`),
         // not egui's whole-UI zoom.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let settings = if automated {
-            Settings::default()
-        } else {
-            Settings::path()
-                .as_deref()
-                .map(Settings::load)
-                .unwrap_or_default()
-        };
+        let settings = store.as_deref().map(Settings::load).unwrap_or_default();
+        let lang = settings.language.into();
         let worker = Worker::new(ctx.clone());
         let _ = worker.tx.send(Job::Check);
         Self {
             panels: Panels::default(),
             scene: crate::scene::SceneRecorder::off(),
             chips: crate::views::dp_panel::ChipStore::open(automated),
+            store: Store {
+                path: store,
+                saved: settings.clone(),
+                window: None,
+            },
             settings,
             worker,
-            source: SAMPLE.into(),
-            lang: Lang::Cpp,
+            source: sample(lang).into(),
+            lang,
             path: None,
             run: RunState::Idle,
             player: Player::default(),
@@ -286,12 +318,45 @@ impl AppState {
             token: CancelToken::new(),
         }
     }
-    pub fn persist(&mut self) {
-        if !self.automated {
-            if let Some(p) = Settings::path() {
-                if let Err(e) = self.settings.save(&p) {
-                    self.error = Some(format!("Could not save settings · {e}"))
+    /// Notes the window's size, unless it fills the screen.
+    pub fn window(&mut self, ctx: &Context) {
+        let (size, full) = ctx.input(|i| {
+            let v = i.viewport();
+            let full = v.fullscreen == Some(true) || v.maximized == Some(true);
+            (v.inner_rect.map(|r| [r.width(), r.height()]), full)
+        });
+        let Some(size) = size.filter(|_| !full) else {
+            self.store.window = None;
+            return;
+        };
+        match self.store.window {
+            Some((s, since)) if s == size => {
+                if since.elapsed() >= SETTLED {
+                    self.settings.window = Some(size)
                 }
+            }
+            _ => {
+                self.store.window = Some((size, Instant::now()));
+                ctx.request_repaint_after(SETTLED)
+            }
+        }
+    }
+    /// Writes the settings if they changed. A drag is written when it ends.
+    pub fn autosave(&mut self, ctx: &Context) {
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.save_settings()
+        }
+    }
+    fn save_settings(&mut self) {
+        self.settings.language = self.lang.into();
+        if self.settings == self.store.saved {
+            return;
+        }
+        // Also when that fails: said once, not every frame.
+        self.store.saved = self.settings.clone();
+        if let Some(p) = &self.store.path {
+            if let Err(e) = self.settings.save(p) {
+                self.error = Some(format!("Could not save settings · {e}"))
             }
         }
     }
@@ -602,9 +667,6 @@ impl AppState {
                     FontSmaller => f.smaller(),
                     _ => FontSize::M,
                 };
-                if self.settings.font_size != f {
-                    self.persist()
-                }
             }
             Prev => self.player.prev(),
             Next => self.player.next(),
@@ -649,6 +711,10 @@ impl AppState {
             "lang-c" | "lang-cpp" if self.editable() => {
                 let lang = if id == "lang-c" { Lang::C } else { Lang::Cpp };
                 if self.lang != lang {
+                    // The program it starts with is there in both.
+                    if self.source == sample(self.lang) {
+                        self.source = sample(lang).into()
+                    }
                     self.lang = lang;
                     self.run = RunState::Idle;
                     self.edited();
@@ -689,7 +755,6 @@ impl AppState {
             "next-hit" => self.act(Action::NextHit),
             _ => {}
         }
-        self.persist()
     }
 }
 /// Where stepping over or out of the call at `step` lands, as far as it is
@@ -711,6 +776,7 @@ fn extend(player: &mut Player, session: &engine::Session) {
 }
 impl Drop for AppState {
     fn drop(&mut self) {
+        self.save_settings();
         self.token.cancel();
         self.stop_speculating()
     }

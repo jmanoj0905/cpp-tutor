@@ -371,8 +371,13 @@ mod shell {
                 .hint
         };
         assert_eq!(
-            (hint("font-M"), hint("font-S"), hint("ln-rel")),
-            ("✔", "", "✔")
+            (
+                hint("font-M"),
+                hint("font-S"),
+                hint("ln-rel"),
+                hint("ln-abs")
+            ),
+            ("✔", "", "", "✔")
         );
     }
 

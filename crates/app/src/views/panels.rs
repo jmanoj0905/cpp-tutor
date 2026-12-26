@@ -121,7 +121,7 @@ pub fn right_column(
     let output_h = stdout_pane::height(
         stdout_pane::content_height(ctx, output, font, right.width(), &mut s.output),
         right.height(),
-        s.panels.stdout_fraction,
+        s.settings.output_split,
         fixed,
         s.panels.below,
     );
@@ -140,10 +140,10 @@ pub fn right_column(
         .interact(grip, Id::new("stdout-divider"), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::ResizeVertical);
     if drag.double_clicked() {
-        s.panels.stdout_fraction = None;
+        s.settings.output_split = None;
     } else if drag.dragged() {
         if let Some(at) = drag.interact_pointer_pos() {
-            s.panels.stdout_fraction = Some(shell::split_from_pointer(
+            s.settings.output_split = Some(shell::split_from_pointer(
                 at.y,
                 right.top(),
                 right.height(),
