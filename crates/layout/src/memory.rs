@@ -1678,8 +1678,12 @@ pub fn layout_memory(
     }
     let mut peek = HashSet::default();
     for (&i, &j) in &e.out.destinations {
-        if e.out.frame_of.get(&i).copied() == m.frames.len().checked_sub(1)
-            && m.cells.get(m.cells.cell(i).name) != "this"
+        // Include 'this' so its target already has a visible address
+        // when the learner selects it. Only the arrow is initially hidden.
+        if e.out
+            .frame_of
+            .get(&i)
+            .is_none_or(|&f| f + 1 == m.frames.len() || (opts.caller_open)(f))
         {
             let mut root = j;
             while let Some(&p) = e.out.parents.get(&root) {
@@ -1737,7 +1741,7 @@ pub fn layout_memory(
     for (fi, f) in m.frames.iter().enumerate() {
         let (mut vis, mut int) = (Vec::new(), Vec::new());
         for j in f.cells.indices() {
-            if m.cells.cell(j as u32).internal == Some(true) {
+            if m.cells.cell(j as u32).internal == Some(true) && !peek.contains(&(j as u32)) {
                 int.push(j as u32)
             } else {
                 vis.push(j as u32)

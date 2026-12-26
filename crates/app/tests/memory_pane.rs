@@ -933,3 +933,34 @@ fn folded_target_retains_address_identity_and_exact_landing_after_expand() {
         }
     }
 }
+
+#[test]
+fn this_shows_its_arrow_only_when_selected_and_lands_on_an_address() {
+    let mut b = pointers();
+    let i = b.0.frames[1].cells.start;
+    b.0.cells.cell_mut(i).name = b.0.cells.str("this");
+    let j =
+        b.0.cells
+            .cell(b.0.frames[0].cells.start)
+            .children
+            .unwrap()
+            .start
+            + 2;
+    b.0.cells.cell_mut(j).address = Some(Addr::Num(24));
+    let l = layout_memory(&b.0, 12., 714., &Default::default());
+    let pane = Pane::new();
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    let arrow = "conn[frame[1:place(int)]/this]";
+    assert!(!nodes.iter().any(|n| n.id == arrow));
+    let hit = centre(node(&nodes, "frame[1:place(int)]/this/value"));
+    pane.click(&b.0, &l, 0, hit);
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    assert_eq!(
+        node(&nodes, arrow).text.as_deref(),
+        Some("frame[0:main]/a/[2]")
+    );
+    assert_eq!(
+        node(&nodes, "frame[0:main]/a/[2]/address").text.as_deref(),
+        Some("0x18")
+    );
+}

@@ -565,6 +565,8 @@ pub fn paint_with(
                 }
             }
 
+            use std::fmt::Write;
+            let mut scratch = String::with_capacity(24);
             let mut hover_cell = None;
             let mut clicked_cell = None;
             let data = FontSpec::new(DATA_PX * k, 700);
@@ -649,18 +651,18 @@ pub fn paint_with(
                 }
                 rec.node(|| path(b.cell).to_owned(), r, style(node));
                 let name = mem.cells.get(cell.name);
-                let index;
-                let mut label = if let Some(n) = b.index {
-                    index = n.to_string();
-                    &index
+                let label = if let Some(n) = b.index {
+                    scratch.clear();
+                    let _ = write!(scratch, "{n}");
+                    scratch.as_str()
+                } else if name.starts_with("0x") && cell.source == engine::model::Source::Heap {
+                    scratch.clear();
+                    scratch.push_str(name);
+                    scratch.make_ascii_lowercase();
+                    scratch.as_str()
                 } else {
                     name
                 };
-                let lower;
-                if name.starts_with("0x") && cell.source == engine::model::Source::Heap {
-                    lower = name.to_ascii_lowercase();
-                    label = &lower;
-                }
                 if !label.is_empty() && !b.hide_head && b.name_rect.width() > 0. {
                     let (font, color, lh) = if b.caption {
                         (FontSpec::mono(CAPTION_PX * k), Theme::INK_SOFT, 15. * k)
@@ -798,7 +800,7 @@ pub fn paint_with(
                         vr,
                         NodeStyle::new().text(&shown, data, color).opacity(op),
                     );
-                    if reference {
+                    if reference && layout.destinations.contains_key(&b.cell) {
                         let resp = ui
                             .interact(
                                 r,
@@ -808,6 +810,8 @@ pub fn paint_with(
                             .on_hover_cursor(CursorIcon::PointingHand);
                         if resp.hovered() {
                             hover_cell = Some(b.cell);
+                            resp.clone()
+                                .on_hover_text_at_pointer(pointer_hint(mem, layout, b.cell));
                         }
                         if resp.clicked() {
                             if cell.is_reference {
@@ -816,7 +820,6 @@ pub fn paint_with(
                                 clicked_cell = Some(b.cell);
                             }
                         }
-                        resp.on_hover_text_at_pointer(pointer_hint(mem, layout, b.cell));
                     } else if shown != full {
                         ui.interact(vr, Id::new(("full-value", b.cell)), Sense::hover())
                             .on_hover_text(full);
@@ -1002,12 +1005,14 @@ pub fn paint_with(
                 if !painter.clip_rect().intersects(r) {
                     continue;
                 }
-                let address = format!("{n:#x}");
+                scratch.clear();
+                let _ = write!(scratch, "{n:#x}");
+                let address = scratch.as_str();
                 let font = FontSpec::mono(TYPE_PX * k);
                 css_text(
                     &painter,
                     r.min,
-                    &address,
+                    address,
                     font,
                     0.,
                     r.height(),
@@ -1017,7 +1022,7 @@ pub fn paint_with(
                 rec.node(
                     || format!("{}/address", path(j)),
                     r,
-                    NodeStyle::new().text(&address, font, Theme::BLUE),
+                    NodeStyle::new().text(address, font, Theme::BLUE),
                 );
             }
             // Pointer arrows, over everything.
@@ -1025,7 +1030,9 @@ pub fn paint_with(
             let mut edges = layout::edges(layout, &mem.links, scroll);
             edges.retain_mut(|e| {
                 if layout.implicit.contains(&e.from_cell)
-                    && !picked(e.from_cell)
+                    && !selected
+                        .as_ref()
+                        .is_some_and(|s| s.from == mem.cells.get(mem.cells.cell(e.from_cell).id))
                     && clicked_cell != Some(e.from_cell)
                 {
                     return false;
