@@ -78,6 +78,9 @@ pub struct GraphScene {
     pub implicit_node_count: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dist: Vec<(String, String)>,
+    /// What the program calls the list `dist` is read from.
+    #[serde(skip)]
+    pub dist_name: Option<String>,
 }
 impl GraphScene {
     pub fn empty(kind: GraphKind) -> Self {
@@ -90,6 +93,7 @@ impl GraphScene {
             cols: None,
             implicit_node_count: None,
             dist: vec![],
+            dist_name: None,
         }
     }
 }

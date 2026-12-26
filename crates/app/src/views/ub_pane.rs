@@ -37,11 +37,11 @@ fn address(d: &UbDiagnosis) -> Option<String> {
     })
 }
 
-/// The panel's layout `width` wide at `step` (0-based, as the site shows it).
+/// The panel's layout `width` wide at the step with index `step`.
 pub fn layout(d: &UbDiagnosis, width: f32, step: usize) -> UbLayout {
     let title = d.title.to_uppercase();
     let address = address(d);
-    let step = format!("step {step}");
+    let step = format!("step {}", panels::step_number(step));
     panels::ub(width, &texts(d, &title, address.as_deref(), &step))
 }
 
@@ -71,7 +71,7 @@ pub fn show(ui: &mut Ui, rect: Rect, d: &UbDiagnosis, step: usize, rec: &mut Sce
     );
     let at = rect.min - vec2(0., scroll.y);
     let title = d.title.to_uppercase();
-    let step_text = format!("step {step}");
+    let step_text = format!("step {}", panels::step_number(step));
     let address = address(d);
     let ctx = ui.ctx().clone();
     let inner = p.with_clip_rect(rect.shrink(1.).intersect(p.clip_rect()));

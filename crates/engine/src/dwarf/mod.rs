@@ -815,6 +815,7 @@ impl<'d, 'a> Builder<'d, 'a> {
             Some(v) => self.loc_expr(unit, v)?,
             None => LocExpr::None,
         };
+        let ret = self.type_attr(unit, die)?;
         let lo = ranges.iter().map(|r| r.0).min().unwrap();
         let hi = ranges.iter().map(|r| r.1).max().unwrap();
         let first = self.m.scopes.len() as u32;
@@ -827,6 +828,7 @@ impl<'d, 'a> Builder<'d, 'a> {
             lo,
             hi,
             frame_base,
+            ret,
             scopes,
         });
         // Functions nested in this one get their own contiguous scope range.

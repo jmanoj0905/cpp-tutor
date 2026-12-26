@@ -3,13 +3,22 @@
 use crate::metrics::{box_width, Metrics};
 use std::collections::HashMap;
 
-pub const NODE_W: f32 = 132.0;
+/// The narrowest box. The labels of most recursions need little more, and
+/// narrow boxes let more of the tree be read at once.
+pub const NODE_W: f32 = 76.0;
 pub const NODE_H: f32 = 34.0;
 pub const H_GAP: f32 = 14.0;
 pub const V_GAP: f32 = 30.0;
 pub const MIN_ZOOM: f32 = 0.2;
 pub const MAX_ZOOM: f32 = 3.0;
 const PAD_X: f32 = 10.0;
+/// Text is 12px at a zoom of 1. Below 9px it is hard to read: the tree does
+/// not open smaller than this, and zoomed out further its text stays 9px.
+pub const READABLE_TEXT: f32 = 9.0;
+pub const READABLE_ZOOM: f32 = READABLE_TEXT / 12.0;
+/// Kept free around the tree; above it, room for the zoom buttons.
+const MARGIN: f32 = 24.0;
+const MARGIN_TOP: f32 = 44.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
@@ -67,6 +76,31 @@ fn place(node: &Node, depth: usize, x_offset: f32, out: &mut HashMap<usize, Node
     band
 }
 
+/// Which of `n` spans cross `left..=right`, when neither their left ends nor
+/// their right ends ever go back: the boxes of one level of a tree, and the
+/// lines down to them.
+pub fn crossing(
+    n: usize,
+    span: impl Fn(usize) -> (f32, f32),
+    left: f32,
+    right: f32,
+) -> std::ops::Range<usize> {
+    let first = |past: &dyn Fn(usize) -> bool| {
+        let (mut lo, mut hi) = (0, n);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if past(mid) {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        lo
+    };
+    let from = first(&|i| span(i).1 >= left);
+    from..first(&|i| span(i).0 > right).max(from)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
     /// World coordinate at the screen's top-left.
@@ -119,6 +153,30 @@ impl Camera {
             x: rect.x + rect.w / 2.0 - visible_w / 2.0,
             y: rect.y + rect.h / 2.0 - visible_h / 2.0,
             zoom,
+        }
+    }
+
+    /// Where the tree opens: all of it (its root at the top, never larger
+    /// than life) when that can be read, else around the current `call`.
+    pub fn open(all: Rect, call: Rect, viewport: Size) -> Self {
+        let zoom = ((viewport.w - 2.0 * MARGIN) / all.w.max(1.0))
+            .min((viewport.h - MARGIN - MARGIN_TOP) / all.h.max(1.0))
+            .min(1.0);
+        if zoom >= READABLE_ZOOM {
+            return Self {
+                x: all.x + (all.w - viewport.w / zoom) / 2.0,
+                y: all.y - MARGIN_TOP / zoom,
+                zoom,
+            };
+        }
+        let around =
+            |at: f32, view: f32, from: f32, to: f32| (at - view / 2.0).min(to - view).max(from);
+        let (right, bottom) = (all.x + all.w + MARGIN, all.y + all.h + MARGIN);
+        let (x, y) = (call.x + call.w / 2.0, call.y + call.h / 2.0);
+        Self {
+            x: around(x, viewport.w, all.x - MARGIN, right),
+            y: around(y, viewport.h, all.y - MARGIN_TOP, bottom),
+            zoom: 1.0,
         }
     }
 

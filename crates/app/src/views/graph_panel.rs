@@ -9,10 +9,13 @@ use crate::{
 };
 use eframe::egui::*;
 use engine::{
-    analysis::graph::{graph_as, GraphKind, GraphScene},
+    analysis::graph::{graph_as, GraphEdge, GraphKind, GraphScene},
     Session,
 };
-use layout::graph::{label_point, positions, trim_endpoint};
+use layout::{
+    graph::{positions, route, spacing, Link, Outline, Path, Route, CIRCLE_MAX},
+    panels::step_number,
+};
 use std::collections::HashMap;
 
 /// A node's state at this step, as the site's `.graph-node.is-*` classes.
@@ -75,19 +78,346 @@ const W: f32 = 320.;
 const PAD: f32 = 24.;
 const NODE_R: f32 = 14.;
 const BOX: Vec2 = vec2(34., 22.);
-const ARC_BOW: f32 = 34.;
+/// A character and a line of the diagram's text.
+const CHAR_W: f32 = 7.2;
+const LINE_H: f32 = 16.;
+/// The longest variable name written by a node.
+const NAME: usize = 10;
 /// `--graph-max`.
 const MAX: f32 = 560.;
+
+/// How an edge draws: its width, its colour, and whether it is dashed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeLook {
+    pub width: f32,
+    pub color: Color32,
+    pub dashed: bool,
+}
+pub fn edge_look(on_path: bool, dangling: bool) -> EdgeLook {
+    EdgeLook {
+        width: if on_path && !dangling { 2.5 } else { 1. },
+        color: if dangling { T::RED } else { T::BLUE },
+        dashed: dangling,
+    }
+}
+fn look_of(e: &GraphEdge) -> EdgeLook {
+    edge_look(e.on_path, e.dangling == Some(true))
+}
+
+/// Something written by a node.
+struct Note {
+    node: usize,
+    what: &'static str,
+    text: String,
+    at: layout::Rect,
+}
+/// Where everything goes, in the viewBox: worked out once a step.
+struct Drawing {
+    points: Vec<(f32, f32)>,
+    /// Half a node's width and height.
+    half: (f32, f32),
+    /// How much smaller than usual text is, among crowded nodes.
+    text: f32,
+    /// Each edge between two nodes shown, by its index.
+    routes: Vec<(usize, Route)>,
+    notes: Vec<Note>,
+    /// The name of the values by the nodes, where it had no room there.
+    caption: Option<String>,
+    cues: Vec<NodeCues>,
+    order: Vec<Option<usize>>,
+    dist: Vec<Option<String>>,
+}
+fn overlaps(a: &layout::Rect, b: &layout::Rect) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+fn short_name(name: &str) -> String {
+    if name.chars().count() <= NAME {
+        return name.to_owned();
+    }
+    let mut s: String = name.chars().take(NAME - 1).collect();
+    s.push('…');
+    s
+}
+fn edge_text(e: &GraphEdge) -> Option<String> {
+    match (e.weight, &e.label) {
+        (Some(w), _) => Some(w.to_string()),
+        (None, l) => l.clone(),
+    }
+}
+impl Drawing {
+    fn new(g: &GraphScene) -> Drawing {
+        let ids: HashMap<&str, usize> = g
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.as_str(), i))
+            .collect();
+        let ends: Vec<_> = g
+            .edges
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| Some((i, *ids.get(e.from.as_str())?, *ids.get(e.to.as_str())?, e)))
+            .collect();
+        let slots: Vec<_> = ends.iter().map(|&(_, a, b, e)| (a, b, e.slot)).collect();
+        // Pointers are named over a node, the first row's too.
+        let pad = match g.kind {
+            GraphKind::Tree | GraphKind::List | GraphKind::Trie => PAD + 10.,
+            _ => PAD,
+        };
+        let points: Vec<_> = positions(g.kind.as_str(), g.nodes.len(), &slots, g.rows.zip(g.cols))
+            .into_iter()
+            .map(|(x, y)| (pad + x * (W - 2. * pad), pad + y * (W - 2. * pad)))
+            .collect();
+        let list = g.kind == GraphKind::List;
+        let full = if list {
+            (BOX.x / 2., BOX.y / 2.)
+        } else {
+            (NODE_R, NODE_R)
+        };
+        // Crowded nodes shrink, so that they never cover the lines between.
+        let scale = (0.4 * spacing(&points) / full.0).clamp(0.2, 1.);
+        let half = (full.0 * scale, full.1 * scale);
+        let text = scale.max(0.6);
+        let (cw, lh) = (CHAR_W * text, LINE_H * text);
+
+        let mut cues = vec![NodeCues::default(); points.len()];
+        let o = &g.overlays;
+        let boxed = matches!(g.kind, GraphKind::Grid | GraphKind::List);
+        let mut mark = |list: &[String], set: fn(&mut NodeCues)| {
+            for i in list.iter().filter_map(|id| ids.get(id.as_str())) {
+                set(&mut cues[*i])
+            }
+        };
+        mark(&o.current, |c| c.current = true);
+        mark(&o.visited, |c| c.visited = true);
+        mark(&o.frontier, |c| c.frontier = true);
+        mark(&o.detached, |c| c.detached = true);
+        if boxed {
+            mark(&o.flashed, |c| c.flashed = true);
+        }
+        let mut order = vec![None; points.len()];
+        for (id, n) in &o.order {
+            if let Some(&i) = ids.get(id.as_str()) {
+                order[i] = Some(*n)
+            }
+        }
+        let mut dist = vec![None; points.len()];
+        if g.kind != GraphKind::Grid {
+            for (id, v) in &g.dist {
+                if let Some(&i) = ids.get(id.as_str()) {
+                    dist[i] = Some(v.clone())
+                }
+            }
+        }
+        let mut fingers = vec![None; points.len()];
+        for (id, names) in o.fingers.iter().filter(|f| !f.1.is_empty()) {
+            if let Some(&i) = ids.get(id.as_str()) {
+                fingers[i] = Some(names.join(" "))
+            }
+        }
+
+        let nodes: Vec<layout::Rect> = points
+            .iter()
+            .map(|c| layout::Rect {
+                left: c.0 - half.0,
+                top: c.1 - half.1,
+                right: c.0 + half.0,
+                bottom: c.1 + half.1,
+            })
+            .collect();
+        // Nodes in a ring write on its outside, where no line runs.
+        let ring =
+            matches!(g.kind, GraphKind::Adjlist | GraphKind::Matrix) && points.len() <= CIRCLE_MAX;
+        let width = |t: &str| t.chars().count() as f32 * cw + 2.;
+        let write = |name: Option<&str>, outward: bool| {
+            let mut notes = Vec::new();
+            for (i, &(x, y)) in points.iter().enumerate() {
+                let mut lines = Vec::new();
+                if let Some(v) = &dist[i] {
+                    lines.push((
+                        "dist",
+                        match name {
+                            Some(n) => format!("{n} {v}"),
+                            None => v.clone(),
+                        },
+                    ))
+                }
+                if let Some(n) = order[i].filter(|_| ring || list) {
+                    lines.push(("order", format!("#{n}")))
+                }
+                let above = ring && y < W / 2. - 1.;
+                let high = lines.len() as f32 * lh;
+                let wide = lines.iter().map(|l| width(&l.1)).fold(0., f32::max);
+                // Above or below the node, or straight away from the ring.
+                let (cx, cy) = if outward {
+                    let (dx, dy) = (x - W / 2., y - W / 2.);
+                    let len = dx.hypot(dy).max(1.);
+                    let (dx, dy) = (dx / len, dy / len);
+                    let off = ((half.0 + 2. + wide / 2.) / dx.abs())
+                        .min((half.1 + 2. + high / 2.) / dy.abs());
+                    (x + dx * off, y + dy * off)
+                } else {
+                    let off = half.1 + 2. + high / 2.;
+                    (x, if above { y - off } else { y + off })
+                };
+                // The value stands next to its node.
+                if above {
+                    lines.reverse()
+                }
+                for (k, (what, text)) in lines.into_iter().enumerate() {
+                    let top = cy - high / 2. + k as f32 * lh;
+                    let w = width(&text);
+                    notes.push(Note {
+                        node: i,
+                        what,
+                        text,
+                        at: layout::Rect {
+                            left: cx - w / 2.,
+                            top,
+                            right: cx + w / 2.,
+                            bottom: top + lh,
+                        },
+                    })
+                }
+                if let Some(n) = order[i].filter(|_| !ring && !list) {
+                    // Beside it: the lines of a tree run up and down. The
+                    // cells of a grid stand side by side.
+                    let text = format!("#{n}");
+                    let left = x + half.0 + 1.;
+                    let top = if g.kind == GraphKind::Grid {
+                        y - half.1 - lh * 0.8
+                    } else {
+                        y - lh / 2.
+                    };
+                    notes.push(Note {
+                        node: i,
+                        what: "order",
+                        at: layout::Rect {
+                            left,
+                            top,
+                            right: left + width(&text),
+                            bottom: top + lh,
+                        },
+                        text,
+                    })
+                }
+                if let Some(names) = &fingers[i] {
+                    let w = width(names);
+                    let top = y - half.1 - 2. - lh;
+                    notes.push(Note {
+                        node: i,
+                        what: "finger",
+                        text: names.clone(),
+                        at: layout::Rect {
+                            left: x - w / 2.,
+                            top,
+                            right: x + w / 2.,
+                            bottom: top + lh,
+                        },
+                    })
+                }
+            }
+            notes
+        };
+        let name = g.dist_name.as_deref().map(short_name);
+        let clear = |notes: &[Note]| {
+            notes.iter().enumerate().all(|(i, a)| {
+                a.at.left >= 0.
+                    && a.at.right <= W
+                    && !notes[i + 1..].iter().any(|b| overlaps(&a.at, &b.at))
+                    && !nodes.iter().any(|b| overlaps(&a.at, b))
+            })
+        };
+        let mut notes = write(name.as_deref(), false);
+        let mut caption = None;
+        if (ring || points.len() > CIRCLE_MAX) && notes.iter().any(|n| n.what == "dist") {
+            // Too close together: move the notes outwards, then name the
+            // values once for all of them.
+            let crowded = |notes: &[Note]| points.len() > CIRCLE_MAX || !clear(notes);
+            if ring && crowded(&notes) {
+                notes = write(name.as_deref(), true)
+            }
+            if let Some(name) = name.filter(|_| crowded(&notes)) {
+                notes = write(None, ring);
+                caption = Some(format!("by each node: {name}"));
+            }
+        }
+
+        let links: Vec<_> = ends
+            .iter()
+            .map(|&(_, from, to, e)| Link {
+                from,
+                to,
+                directed: e.directed,
+                bow: e.cycle_back,
+                label: edge_text(e).map(|t| (t.chars().count() as f32 * cw + 4., lh)),
+            })
+            .collect();
+        let outline = if boxed {
+            Outline::Box(half.0, half.1)
+        } else {
+            Outline::Circle(half.0)
+        };
+        let mut taken = nodes;
+        taken.extend(notes.iter().map(|n| n.at));
+        let routes = route(&points, outline, &links, &taken);
+        let routes = ends.iter().map(|e| e.0).zip(routes).collect();
+        Drawing {
+            points,
+            half,
+            text,
+            routes,
+            notes,
+            caption,
+            cues,
+            order,
+            dist,
+        }
+    }
+
+    /// What pointing at a node says.
+    fn about(&self, g: &GraphScene, i: usize) -> String {
+        let c = self.cues[i];
+        let mut s = format!("node {}", g.nodes[i].label);
+        for (on, text) in [
+            (c.current, "current"),
+            (c.flashed, "just changed"),
+            (c.frontier, "waiting in the queue or stack"),
+            (c.visited, "reached"),
+            (c.detached, "no variable leads to it"),
+            (g.nodes[i].terminal, "a word ends here"),
+        ] {
+            if on {
+                s.push('\n');
+                s.push_str(text)
+            }
+        }
+        if let Some(n) = self.order[i] {
+            s.push_str(&format!("\n#{n} in the order they were reached"))
+        }
+        if let Some(v) = &self.dist[i] {
+            s.push_str(&format!(
+                "\n{} {v}",
+                g.dist_name.as_deref().unwrap_or("value")
+            ))
+        }
+        s
+    }
+}
+
+/// Nothing when the program has no such graph at the step.
+type Shown = Option<(GraphScene, Drawing)>;
 
 #[derive(Default)]
 pub struct State {
     mode: usize,
-    cache: Option<(usize, usize, Option<GraphScene>)>,
+    /// The step and mode shown, and what they draw.
+    cache: Option<(usize, usize, Shown)>,
     pub selected: Option<String>,
 }
 
 /// A dash-`1 1` outline: dots around a circle, or a dotted box.
-fn dotted_shape(p: &Painter, r: Rect, circle: bool, width: f32, color: Color32) {
+pub(super) fn dotted_shape(p: &Painter, r: Rect, circle: bool, width: f32, color: Color32) {
     if !circle {
         if width <= 1. {
             dotted_in(p, r, color)
@@ -104,6 +434,15 @@ fn dotted_shape(p: &Painter, r: Rect, circle: bool, width: f32, color: Color32) 
         let pt = |a: f32| r.center() + vec2(a.cos(), a.sin()) * radius;
         p.line_segment([pt(a0), pt(a1)], Stroke::new(width, color));
     }
+}
+
+/// What is written by a node no variable leads to is as faint as the node.
+fn faded(p: &Painter, c: NodeCues) -> Painter {
+    let mut p = p.clone();
+    if c.detached {
+        p.multiply_opacity(0.4);
+    }
+    p
 }
 
 pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut SceneRecorder) {
@@ -123,7 +462,15 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
         state.mode = i;
     }
     if !matches!(state.cache, Some((i, m, _)) if i == step && m == state.mode) {
-        let scene = graph_as(s, step, MODES[state.mode]);
+        let scene = graph_as(s, step, MODES[state.mode]).map(|g| {
+            // A graph too big to show is not laid out either.
+            let drawing = if g.implicit_node_count.is_some() {
+                Drawing::new(&GraphScene::empty(g.kind))
+            } else {
+                Drawing::new(&g)
+            };
+            (g, drawing)
+        });
         state.cache = Some((step, state.mode, scene));
     }
     let content = Rect::from_min_max(
@@ -142,7 +489,7 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
             NodeStyle::new().text(text, font, T::INK_SOFT),
         );
     };
-    let Some((_, _, Some(g))) = &state.cache else {
+    let Some((_, _, Some((g, d)))) = &state.cache else {
         empty(ui, rec, "nothing to show for this view");
         return;
     };
@@ -175,112 +522,69 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
     let view = Rect::from_center_size(svg.center(), vec2(W, W) * k);
     rec.node(|| "graph.canvas".into(), svg, NodeStyle::new());
     let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    let ids: HashMap<_, _> = g
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (&n.id, i))
-        .collect();
-    let edges: Vec<_> = g
-        .edges
-        .iter()
-        .filter_map(|e| Some((*ids.get(&e.from)?, *ids.get(&e.to)?, e.slot)))
-        .collect();
-    let coords = positions(g.kind.as_str(), g.nodes.len(), &edges, g.rows.zip(g.cols));
     // viewBox → screen.
-    let at = |(x, y): (f32, f32)| {
-        view.min + vec2(PAD + x * (W - 2. * PAD), PAD + y * (W - 2. * PAD)) * k
-    };
-    let points: Vec<Pos2> = coords.iter().map(|&c| at(c)).collect();
-    let list = g.kind == GraphKind::List;
+    let at = |(x, y): (f32, f32)| view.min + vec2(x, y) * k;
+    let area_of =
+        |r: &layout::Rect| Rect::from_min_max(at((r.left, r.top)), at((r.right, r.bottom)));
     let boxed = matches!(g.kind, GraphKind::Grid | GraphKind::List);
-    let rim = (if list { BOX.x / 2. } else { NODE_R } + 2.) * k;
     let font = FontSpec::mono(12.);
-    let sfont = FontSpec::mono(12. * k);
-    // SVG text: centred on (x, y) (`dominant-baseline: central`), or on its
-    // alphabetic baseline; its box is the font's 1.3 em at the scale.
-    let ascent = (1.02 * 12. * k).round();
-    let text_h = layout::normal_line(12. * k);
+    let sfont = FontSpec::mono(12. * d.text * k);
+    let text_h = layout::normal_line(sfont.size);
+    // Text centred in its place, on white where lines may run under it.
     let label = |p: &Painter,
                  rec: &mut SceneRecorder,
-                 id: String,
+                 id: &dyn Fn() -> String,
                  c: Pos2,
                  t: &str,
-                 baseline: bool,
-                 left: bool,
-                 color: Color32| {
-        let w = t.chars().count() as f32 * 0.6 * 12. * k;
-        let x = if left { c.x } else { c.x - w / 2. };
-        let y = if baseline {
-            c.y - ascent
-        } else {
-            c.y - text_h / 2.
-        };
-        let r = Rect::from_min_size(pos2(x, y), vec2(w, text_h));
-        let g = css_galley(&ctx, t, sfont, 0., text_h, color, None);
+                 back: Option<Rect>| {
+        if let Some(back) = back {
+            p.rect_filled(back, 0., T::PANEL);
+        }
+        let w = t.chars().count() as f32 * 0.6 * sfont.size;
+        let r = Rect::from_center_size(c, vec2(w, text_h));
+        let g = css_galley(&ctx, t, sfont, 0., text_h, T::INK, None);
         p.galley(
             r.min + vec2(0., half_leading(&ctx, sfont, text_h)),
             g,
-            color,
+            T::INK,
         );
-        rec.node(|| id, r, NodeStyle::new().text(t, font, color));
+        rec.node(id, r, NodeStyle::new().text(t, font, T::INK));
     };
-    for (i, e) in g.edges.iter().enumerate() {
-        let (Some(&a), Some(&b)) = (ids.get(&e.from), ids.get(&e.to)) else {
-            continue;
+    for (i, route) in &d.routes {
+        let e = &g.edges[*i];
+        let look = look_of(e);
+        let mut line: Vec<Pos2> = match &route.path {
+            Path::Line(a, b) => vec![at(*a), at(*b)],
+            Path::Curve(points) => points.iter().map(|&q| at(q)).collect(),
+            Path::Hidden => continue,
         };
-        let (a, b) = (points[a], points[b]);
-        let off = if e.directed {
-            if e.from < e.to {
-                8.
-            } else {
-                -8.
-            }
-        } else {
-            0.
-        } * k;
-        let end = if e.directed {
-            let (x, y) = trim_endpoint((a.x, a.y), (b.x, b.y), rim);
-            pos2(x, y)
-        } else {
-            b
-        };
-        let (w, color) = if e.dangling == Some(true) {
-            (1., T::RED)
-        } else if e.on_path {
-            (2.5, T::BLUE)
-        } else {
-            (1., T::BLUE)
-        };
-        let stroke = Stroke::new(w * k, color);
-        let bounds = if e.cycle_back {
-            let (bx, by) = label_point((a.x, a.y), (b.x, b.y), ARC_BOW * k);
-            let bow = pos2(bx, by);
-            p.add(epaint::QuadraticBezierShape::from_points_stroke(
-                [a, bow, end],
-                false,
-                Color32::TRANSPARENT,
-                stroke,
-            ));
-            Rect::from_points(&[a, bow, end])
-        } else {
-            p.line_segment([a, end], stroke);
-            Rect::from_two_pos(a, end)
-        };
-        if e.directed {
-            let d = (end - a).normalized();
-            let n = vec2(-d.y, d.x);
-            let s = 7. * k * w.max(1.) * 0.6;
+        let bounds = Rect::from_points(&line);
+        if e.directed && line.len() > 1 {
+            let tip = line[line.len() - 1];
+            let s = 7. * k * look.width * 0.6;
+            // From where the arrow's back meets the line.
+            let back = line.iter().rposition(|q| q.distance(tip) >= s).unwrap_or(0);
+            let dir = (tip - line[back]).normalized();
+            let n = vec2(-dir.y, dir.x);
+            let base = tip - dir * s;
             p.add(Shape::convex_polygon(
-                vec![end, end - d * s + n * s * 0.5, end - d * s - n * s * 0.5],
+                vec![tip, base + n * s * 0.5, base - n * s * 0.5],
                 T::INK,
                 Stroke::NONE,
             ));
+            line.truncate(back + 1);
+            line.push(base);
         }
-        let style = if e.dangling == Some(true) {
-            Line::dashed(w, color)
+        let stroke = Stroke::new(look.width * k, look.color);
+        if look.dashed {
+            p.extend(Shape::dashed_line(&line, stroke, 4. * k, 3. * k));
         } else {
-            Line::solid(w, color)
+            p.add(Shape::line(line, stroke));
+        }
+        let style = if look.dashed {
+            Line::dashed(look.width, look.color)
+        } else {
+            Line::solid(look.width, look.color)
         };
         // A zero-width (vertical or horizontal) line has no box to compare.
         if bounds.width() > 0.01 && bounds.height() > 0.01 {
@@ -290,56 +594,35 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
                 NodeStyle::new().border(style),
             );
         }
-        let (lx, ly) = label_point((a.x, a.y), (b.x, b.y), off);
-        if let Some(wt) = e.weight {
-            label(
-                &p,
-                rec,
-                format!("graph.edge[{i}].weight"),
-                pos2(lx, ly),
-                &wt.to_string(),
-                false,
-                false,
-                T::INK,
-            );
-        }
-        if let Some(l) = &e.label {
-            label(
-                &p,
-                rec,
-                format!("graph.edge[{i}].label"),
-                pos2(lx, ly),
-                l,
-                false,
-                false,
-                T::INK,
-            );
+    }
+    // Over every line, so none runs through a weight.
+    for (i, route) in &d.routes {
+        let e = &g.edges[*i];
+        if let Some((r, t)) = route.label.as_ref().zip(edge_text(e)) {
+            let what = if e.weight.is_some() {
+                "weight"
+            } else {
+                "label"
+            };
+            let r = area_of(r);
+            let id = || format!("graph.edge[{i}].{what}");
+            label(&p, rec, &id, r.center(), &t, Some(r));
         }
     }
-    let o = &g.overlays;
-    let order: HashMap<_, _> = o.order.iter().map(|(id, n)| (id, *n)).collect();
     let mut clicked = None;
-    for (i, (n, &c)) in g.nodes.iter().zip(&points).enumerate() {
-        let size = if list {
-            BOX
-        } else {
-            vec2(2. * NODE_R, 2. * NODE_R)
-        } * k;
-        let r = Rect::from_center_size(c, size);
+    for (i, n) in g.nodes.iter().enumerate() {
+        let c = at(d.points[i]);
+        let r = Rect::from_center_size(c, vec2(d.half.0, d.half.1) * 2. * k);
         let look = node_look(NodeCues {
-            current: o.current.contains(&n.id),
-            visited: o.visited.contains(&n.id),
-            frontier: o.frontier.contains(&n.id),
-            flashed: o.flashed.contains(&n.id) && boxed,
-            detached: o.detached.contains(&n.id),
             selected: state.selected.as_ref() == Some(&n.id),
+            ..d.cues[i]
         });
         let mut np = p.clone();
         np.multiply_opacity(look.opacity);
         if boxed {
             np.rect_filled(r, 0., look.fill);
         } else {
-            np.circle_filled(c, size.x / 2., look.fill);
+            np.circle_filled(c, r.width() / 2., look.fill);
         }
         let ring = look.ring.unwrap_or(Stroke::new(1., T::INK));
         dotted_shape(&np, r, !boxed, ring.width * k.min(1.5), ring.color);
@@ -357,7 +640,7 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
         );
         if n.terminal {
             // `.graph-terminal-ring`: an inner ring, 4 units in.
-            let tr = Rect::from_center_size(c, vec2(2. * (NODE_R - 4.), 2. * (NODE_R - 4.)) * k);
+            let tr = Rect::from_center_size(c, r.size() * (NODE_R - 4.) / NODE_R);
             np.circle_stroke(c, tr.width() / 2., Stroke::new(k, T::INK));
             rec.node(
                 || format!("graph.node[{i}].ring"),
@@ -365,85 +648,28 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
                 NodeStyle::new().border(Line::solid(1., T::INK)),
             );
         }
-        let tp = if o.detached.contains(&n.id) {
-            let mut q = p.clone();
-            q.multiply_opacity(0.4);
-            q
-        } else {
-            p.clone()
-        };
-        label(
-            &tp,
-            rec,
-            format!("graph.node[{i}].label"),
-            c,
-            &n.label,
-            false,
-            false,
-            T::INK,
-        );
-        let half = size.y / 2.;
-        if let Some((_, names)) = o.fingers.iter().find(|(id, _)| id == &n.id) {
-            if !names.is_empty() {
-                let y = (c.y - half - 5. * k).max(view.top() + 9. * k);
-                label(
-                    &tp,
-                    rec,
-                    format!("graph.node[{i}].finger"),
-                    pos2(c.x, y),
-                    &names.join(" "),
-                    true,
-                    false,
-                    T::INK,
-                );
-            }
-        }
-        if let Some(ord) = order.get(&n.id) {
-            let t = ord.to_string();
-            if list {
-                label(
-                    &tp,
-                    rec,
-                    format!("graph.node[{i}].order"),
-                    pos2(c.x, c.y + half + 9. * k),
-                    &t,
-                    true,
-                    false,
-                    T::INK,
-                );
-            } else {
-                label(
-                    &tp,
-                    rec,
-                    format!("graph.node[{i}].order"),
-                    pos2(c.x + NODE_R * k, c.y - NODE_R * k),
-                    &t,
-                    true,
-                    true,
-                    T::INK,
-                );
-            }
-        }
-        if g.kind != GraphKind::Grid {
-            if let Some((_, v)) = g.dist.iter().find(|(id, _)| id == &n.id) {
-                label(
-                    &tp,
-                    rec,
-                    format!("graph.node[{i}].dist"),
-                    pos2(c.x, c.y + (NODE_R + 9.) * k),
-                    v,
-                    true,
-                    false,
-                    T::INK,
-                );
-            }
-        }
-        if ui
+        let id = || format!("graph.node[{i}].label");
+        label(&faded(&p, d.cues[i]), rec, &id, c, &n.label, None);
+        let response = ui
             .interact(r, Id::new(("graph-node", i)), Sense::click())
-            .clicked()
-        {
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_ui(|ui| {
+                ui.label(d.about(g, i));
+            });
+        if response.clicked() {
             clicked = Some(n.id.clone())
         }
+    }
+    for n in &d.notes {
+        let r = area_of(&n.at);
+        let id = || format!("graph.node[{}].{}", n.node, n.what);
+        let p = faded(&p, d.cues[n.node]);
+        label(&p, rec, &id, r.center(), &n.text, Some(r));
+    }
+    if let Some(t) = &d.caption {
+        let w = t.chars().count() as f32 * 0.6 * sfont.size;
+        let c = view.min + vec2(w / 2., text_h / 2.);
+        label(&p, rec, &|| "graph.caption".into(), c, t, None);
     }
     if let Some(id) = clicked {
         state.selected = Some(id)
@@ -455,7 +681,7 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
             vec2(content.width(), detail_h),
         );
         rec.node(|| "graph.detail".into(), row, NodeStyle::new());
-        let t = format!("node {id} — inspected at step {step}");
+        let t = format!("node {id} — inspected at step {}", step_number(step));
         let f = FontSpec::mono(15.);
         let tr = Rect::from_min_size(
             row.min + vec2(0., 1.),
@@ -472,6 +698,108 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
             Rect::from_min_size(pos2(tr.right(), row.top() + 3.), super::node_detail::CLOSE);
         if close_button(ui, rec, "graph.detail.close".into(), close, 0) {
             state.selected = None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::analysis::graph::GraphNode;
+
+    fn scene(kind: GraphKind, n: usize, edges: &[(usize, usize)]) -> GraphScene {
+        let mut g = GraphScene::empty(kind);
+        g.nodes = (0..n)
+            .map(|i| GraphNode {
+                id: i.to_string(),
+                label: i.to_string(),
+                row: None,
+                col: None,
+                terminal: false,
+            })
+            .collect();
+        g.edges = edges
+            .iter()
+            .map(|(a, b)| GraphEdge {
+                from: a.to_string(),
+                to: b.to_string(),
+                directed: true,
+                dangling: None,
+                weight: None,
+                slot: None,
+                on_path: false,
+                cycle_back: false,
+                label: None,
+            })
+            .collect();
+        g
+    }
+    fn covers_no_node(d: &Drawing) {
+        for n in &d.notes {
+            for (i, c) in d.points.iter().enumerate() {
+                let node = layout::Rect {
+                    left: c.0 - d.half.0,
+                    top: c.1 - d.half.1,
+                    right: c.0 + d.half.0,
+                    bottom: c.1 + d.half.1,
+                };
+                assert!(
+                    !overlaps(&n.at, &node),
+                    "{} of {} covers node {i}: {:?} {node:?}",
+                    n.text,
+                    n.node,
+                    n.at
+                );
+            }
+            assert!(n.at.top >= 0. && n.at.bottom <= W, "{} is cut", n.text);
+        }
+    }
+
+    #[test]
+    fn names_of_pointers_and_visits_leave_nodes_visible() {
+        for kind in [GraphKind::Tree, GraphKind::List, GraphKind::Trie] {
+            let mut g = scene(kind, 3, &[(0, 1), (1, 2)]);
+            g.overlays.fingers = (0..3)
+                .map(|i| (i.to_string(), vec!["root".into()]))
+                .collect();
+            g.overlays.order = (0..3).map(|i| (i.to_string(), i + 1)).collect();
+            let d = Drawing::new(&g);
+            assert_eq!(d.notes.len(), 6);
+            covers_no_node(&d);
+        }
+    }
+
+    #[test]
+    fn values_without_room_for_their_name_are_named_once() {
+        let mut g = scene(GraphKind::Matrix, 5, &[]);
+        g.dist_name = Some("minimumEffort".into());
+        g.dist = (0..5).map(|i| (i.to_string(), "∞".into())).collect();
+        let d = Drawing::new(&g);
+        assert_eq!(d.notes[0].text, "minimumEf… ∞");
+        assert_eq!(d.caption, None);
+        assert!(d.about(&g, 0).ends_with("minimumEffort ∞"));
+        covers_no_node(&d);
+        let mut g = scene(GraphKind::Matrix, 25, &[]);
+        g.dist_name = Some("dist".into());
+        g.dist = (0..25).map(|i| (i.to_string(), "7".into())).collect();
+        let d = Drawing::new(&g);
+        assert_eq!(d.notes[0].text, "7");
+        assert_eq!(d.caption.as_deref(), Some("by each node: dist"));
+        covers_no_node(&d);
+    }
+
+    /// Every edge of a crowded graph still has a line to see.
+    #[test]
+    fn crowded_nodes_make_room_for_the_lines_between_them() {
+        for (kind, n) in [
+            (GraphKind::Adjlist, 30),
+            (GraphKind::Adjlist, 90),
+            (GraphKind::List, 20),
+        ] {
+            let next: Vec<_> = (1..n).map(|i| (i - 1, i)).collect();
+            let d = Drawing::new(&scene(kind, n, &next));
+            assert_eq!(d.routes.len(), n - 1);
+            assert!(d.routes.iter().all(|(_, r)| r.path != Path::Hidden));
         }
     }
 }

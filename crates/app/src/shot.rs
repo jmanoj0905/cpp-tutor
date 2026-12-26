@@ -427,6 +427,9 @@ impl Automation {
                     }
                     s.panels.open(view.0);
                     s.panels.tree_mode = view.1;
+                    if std::env::args().any(|a| a == "--legend") {
+                        cpp_tutor_app::views::legend::set_open(ctx, true);
+                    }
                     s.player.goto(*step - 1);
                 }
                 if let Some(img) = ctx.input(|i| {

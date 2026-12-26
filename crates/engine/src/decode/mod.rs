@@ -47,6 +47,7 @@ pub mod scalar;
 pub mod stl;
 
 pub use registry::Registry;
+pub(crate) use scalar::returned_value;
 
 use crate::dwarf::{eval_location, DwarfModel, LocExpr, Regs, Type, TypeId};
 use crate::frames::{frames_at, CallSites, Frame, Symbols};

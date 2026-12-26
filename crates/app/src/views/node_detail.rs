@@ -10,10 +10,12 @@ use crate::{
 use eframe::egui::*;
 use engine::{
     analysis::calls::{
-        final_label, inspect_variable, settled_entry_step, CallTreeNode, InspectedCell,
+        final_label, inspect_variable, readable, settled_entry_step, CallResult, CallTreeNode,
+        InspectedCell,
     },
     Session,
 };
+use layout::panels::step_number;
 
 const EM: f32 = 7.2;
 /// `line-height: normal` at 12px.
@@ -66,7 +68,7 @@ fn inspected_lines(cell: &InspectedCell, depth: usize, out: &mut Vec<String>) {
         "  ".repeat(depth),
         cell.name,
         ty,
-        cell.value
+        readable(&cell.value)
     ));
     for c in &cell.children {
         inspected_lines(c, depth + 1, out)
@@ -88,7 +90,7 @@ pub fn show(
         .iter()
         .map(|a| Row {
             key: a.name.clone(),
-            value: a.value.clone(),
+            value: readable(&a.value),
             arg: true,
         })
         .collect();
@@ -98,19 +100,27 @@ pub fn show(
             value: if node.exit_step.is_none() {
                 "not returned yet".into()
             } else {
-                node.return_value.clone().unwrap_or_else(|| "?".into())
+                match &node.result {
+                    CallResult::Void => "nothing".into(),
+                    CallResult::Value(v) => v.clone(),
+                    CallResult::Unknown => "?".into(),
+                }
             },
             arg: false,
         });
     }
     rows.push(Row {
         key: "frame".into(),
-        value: node.address.clone(),
+        value: readable(&node.address),
         arg: false,
     });
     let steps = match node.exit_step {
-        Some(e) => format!("called at step {} · returned at step {e}", node.enter_step),
-        None => format!("called at step {}", node.enter_step),
+        Some(e) => format!(
+            "called at step {} · returned at step {}",
+            step_number(node.enter_step),
+            step_number(e)
+        ),
+        None => format!("called at step {}", step_number(node.enter_step)),
     };
     // Expanded arguments: their decoded value as text lines.
     let mut expansions: Vec<Option<Vec<String>>> = Vec::new();
@@ -121,7 +131,7 @@ pub fn show(
                 Some(v) => {
                     let mut lines = vec![format!(
                         "at step {}{}",
-                        v.step,
+                        step_number(v.step),
                         if v.deref { " · dereferenced" } else { "" }
                     )];
                     inspected_lines(&v.cell, 0, &mut lines);

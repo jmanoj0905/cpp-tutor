@@ -8,6 +8,9 @@ use crate::{
 };
 use std::sync::Arc;
 
+mod lookup;
+pub use lookup::LogRows;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallArgument {
     pub name: String,
@@ -23,11 +26,25 @@ pub struct CallTreeNode {
     pub address: String,
     pub enter_step: usize,
     pub exit_step: Option<usize>,
+    /// The return register as an `int`, as the site showed it. Views show
+    /// [`CallTreeNode::result`].
     pub return_value: Option<String>,
+    pub result: CallResult,
     /// The frame's place on the stack. Not the depth in the tree when
     /// library frames were joined above it.
     pub depth: usize,
     pub children: Vec<Arc<CallTreeNode>>,
+}
+
+/// What a call gave back.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CallResult {
+    /// It has not returned, it threw, or the recording does not say.
+    #[default]
+    Unknown,
+    /// The function returns nothing.
+    Void,
+    Value(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -37,6 +54,7 @@ pub struct CallTree {
     /// id is its place here.
     pub nodes: Vec<Arc<CallTreeNode>>,
     pub has_recursion: bool,
+    index: lookup::Index,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +91,9 @@ struct Draft {
     enter_step: usize,
     exit_step: Option<usize>,
     return_value: Option<String>,
+    result: CallResult,
+    /// Whether it reached a return statement.
+    ran_return: bool,
     depth: usize,
     args_step: usize,
     parent: Option<usize>,
@@ -160,15 +181,21 @@ pub fn build_call_tree(s: &Session) -> CallTree {
                 enter_step: step,
                 exit_step: None,
                 return_value: None,
+                result: CallResult::Unknown,
+                ran_return: false,
                 depth,
                 args_step: step,
                 children: Vec::new(),
             });
             live.push(id);
         }
+        if let Some(&id) = live.last() {
+            drafts[id].ran_return |= s.line_returns(row.line);
+        }
         if row.event == Event::Return {
             if let Some(&id) = live.last() {
                 drafts[id].return_value = row.ret_value.map(|v| v.to_string());
+                drafts[id].result = s.call_result(step, drafts[id].ran_return);
             }
         }
         // Only the last eligible top-of-stack snapshot survives in the label.
@@ -207,6 +234,7 @@ pub fn build_call_tree(s: &Session) -> CallTree {
             enter_step: d.enter_step,
             exit_step: d.exit_step,
             return_value: d.return_value,
+            result: d.result,
             depth: d.depth,
             children: d.children,
         });
@@ -219,10 +247,60 @@ pub fn build_call_tree(s: &Session) -> CallTree {
     }
     nodes.reverse();
     roots.reverse();
-    CallTree {
-        roots,
-        nodes,
-        has_recursion: recursive,
+    CallTree::new(roots, nodes, recursive)
+}
+
+/// One call of a tree that no recording made, for tests.
+#[doc(hidden)]
+pub struct Call {
+    pub parent: Option<usize>,
+    pub enter_step: usize,
+    pub exit_step: Option<usize>,
+    pub label: String,
+}
+
+impl CallTree {
+    fn new(
+        roots: Vec<Arc<CallTreeNode>>,
+        nodes: Vec<Arc<CallTreeNode>>,
+        has_recursion: bool,
+    ) -> CallTree {
+        CallTree {
+            index: lookup::Index::new(&roots, &nodes),
+            roots,
+            nodes,
+            has_recursion,
+        }
+    }
+
+    /// `calls` in the order they began.
+    #[doc(hidden)]
+    pub fn from_calls(calls: Vec<Call>) -> CallTree {
+        let mut children = vec![Vec::new(); calls.len() + 1];
+        let mut nodes = Vec::with_capacity(calls.len());
+        for (id, c) in calls.into_iter().enumerate().rev() {
+            let mut mine: Vec<Arc<CallTreeNode>> = std::mem::take(&mut children[id + 1]);
+            mine.reverse();
+            let node = Arc::new(CallTreeNode {
+                id,
+                func_name: c.label.clone(),
+                label: c.label,
+                args: Vec::new(),
+                address: String::new(),
+                enter_step: c.enter_step,
+                exit_step: c.exit_step,
+                return_value: None,
+                result: CallResult::Void,
+                depth: 0,
+                children: mine,
+            });
+            children[c.parent.map_or(0, |p| p + 1)].push(node.clone());
+            nodes.push(node);
+        }
+        nodes.reverse();
+        let mut roots = std::mem::take(&mut children[0]);
+        roots.reverse();
+        CallTree::new(roots, nodes, false)
     }
 }
 
@@ -297,6 +375,12 @@ fn compact_value(cell: &Cell, arena: &CellArena) -> String {
     match cell.kind {
         crate::model::Kind::Struct | crate::model::Kind::Container => "{…}".into(),
         crate::model::Kind::Array => "[…]".into(),
+        // C's own name for it, which the memory view shows as a number.
+        _ if cell.ty.is_some_and(|t| arena.get(t) == "_Bool") => match value {
+            "0" => "false".into(),
+            "1" => "true".into(),
+            v => v.to_owned(),
+        },
         _ => value.strip_prefix("-> ").unwrap_or(value).to_owned(),
     }
 }
@@ -325,12 +409,58 @@ pub fn node_state(n: &CallTreeNode, step: usize) -> NodeState {
     }
 }
 
+/// The call as a view writes it before it returns.
+pub fn call_label(n: &CallTreeNode) -> String {
+    readable(&n.label)
+}
+
+/// The call and what it gave back: nothing after the name when the function
+/// returns nothing, `?` when the recording does not say.
 pub fn final_label(n: &CallTreeNode) -> String {
-    if n.exit_step.is_some() && !n.is_library() {
-        format!("{} → {}", n.label, n.return_value.as_deref().unwrap_or("?"))
-    } else {
-        n.label.clone()
+    let label = call_label(n);
+    match &n.result {
+        _ if n.exit_step.is_none() || n.is_library() => label,
+        CallResult::Void => label,
+        CallResult::Value(v) => format!("{label} → {v}"),
+        CallResult::Unknown => format!("{label} → ?"),
     }
+}
+
+/// Decoded text for a person: addresses in lower case as `printf` and
+/// `cout` write them, a null pointer as `null`, and words for a variable
+/// without a value. What the program itself quoted stays as it is.
+pub fn readable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut word = false;
+    while let Some(c) = rest.chars().next() {
+        let mut take = c.len_utf8();
+        let mut shown = None;
+        if c == '"' || c == '\'' {
+            let mut escaped = false;
+            let close = rest.char_indices().skip(1).find(|&(_, x)| {
+                let end = x == c && !escaped;
+                escaped = x == '\\' && !escaped;
+                end
+            });
+            take = close.map_or(rest.len(), |(i, _)| i + 1);
+        } else if let Some(hex) = rest.strip_prefix("0x").filter(|_| !word) {
+            let digits = hex.bytes().take_while(u8::is_ascii_hexdigit).count();
+            take = 2 + digits;
+            shown = (digits > 0).then(|| match &hex[..digits] {
+                "0" => "null".to_owned(),
+                h => format!("0x{}", h.to_ascii_lowercase()),
+            });
+        } else if rest.starts_with("<UNINITIALIZED>") {
+            (take, shown) = ("<UNINITIALIZED>".len(), Some("not set yet".into()));
+        } else if rest.starts_with("<UNALLOCATED>") {
+            (take, shown) = ("<UNALLOCATED>".len(), Some("not allocated".into()));
+        }
+        word = c.is_alphanumeric() || c == '_';
+        out.push_str(shown.as_deref().unwrap_or(&rest[..take]));
+        rest = &rest[take..];
+    }
+    out
 }
 
 pub fn count_descendants(n: &CallTreeNode) -> usize {
