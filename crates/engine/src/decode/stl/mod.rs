@@ -840,6 +840,32 @@ fn tokens(b: &[u8], mut j: usize, toks: &[&str]) -> Option<usize> {
     Some(j)
 }
 
+/// Append the learner-facing spelling without repeating a nested
+/// sequence's default allocator. Keep explicit custom policies intact.
+pub fn write_short_type(out: &mut String, mut ty: &str) {
+    let mut close = 0;
+    while let Some((k @ ("vector" | "list" | "deque" | "priority_queue"), _)) =
+        ty.trim_start_matches("std::").split_once('<')
+    {
+        let alloc = template_arg(ty, 1);
+        let elem = template_arg(ty, 0);
+        if !ty.ends_with('>')
+            || elem.is_empty()
+            || (!alloc.is_empty() && !alloc.starts_with("std::allocator<"))
+        {
+            break;
+        }
+        out.push_str(k);
+        out.push('<');
+        close += 1;
+        ty = elem;
+    }
+    out.push_str(ty.strip_prefix("std::").unwrap_or(ty));
+    for _ in 0..close {
+        out.push('>');
+    }
+}
+
 /// `prettyType`: every `std::__cxx11::basic_string<char, std::char_traits
 /// <char>, std::allocator<char> >` (either prefix optional) becomes
 /// `string`.

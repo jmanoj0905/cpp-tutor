@@ -627,7 +627,7 @@ fn value(out: &mut String, m: &VisualMemory, c: &Cell, step: &dyn Fn(u32) -> Opt
             }
         } else {
             let name = dv.split_once(" · ").map_or(dv, |(head, _)| head);
-            out.push_str(if name.is_empty() { kind } else { name });
+            engine::decode::stl::write_short_type(out, if name.is_empty() { kind } else { name });
         }
         let _ = write!(out, ", {n} item{}", if n == 1 { "" } else { "s" });
     } else {

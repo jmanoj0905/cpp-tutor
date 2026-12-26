@@ -49,13 +49,9 @@ fn spelling(model: &DwarfModel, ty: TypeId, depth: u8) -> String {
         }
         _ => {
             let t = model.type_name(ty).trim_start_matches("std::");
-            match t.split_once('<') {
-                Some((k @ ("vector" | "deque" | "list"), _)) => format!(
-                    "{k}<{}>",
-                    super::stl::pretty_type(super::stl::template_arg(t, 0))
-                ),
-                _ => super::stl::pretty_type(t),
-            }
+            let mut label = String::new();
+            super::stl::write_short_type(&mut label, &super::stl::pretty_type(t));
+            label
         }
     }
 }

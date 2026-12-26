@@ -312,3 +312,18 @@ int main() {
     assert_eq!(m.cells.get(m.cells.cell(j).display_value), "150");
     check_arrow(&m, "p", j);
 }
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn nested_vector_type_is_readable_on_both_ends() {
+    let s = record(include_str!("../../../tests/fixtures/graph/dijkstra.cpp"));
+    let m = at(&s, "int currDist =");
+    let r = m.cells.cell(local(&m, "adj"));
+    assert_eq!(m.cells.get(r.pointer_type), "vector<vector<int>>&");
+    let engine::model::PointerState::Target(j) = r.pointer else {
+        panic!("unresolved {r:?}")
+    };
+    assert_eq!(
+        layout::value_text(&m, m.cells.cell(j)).0,
+        "vector<vector<int>>, 3 items"
+    );
+}
