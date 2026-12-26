@@ -275,3 +275,373 @@ fn an_object_being_constructed_is_not_a_dangling_pointer() {
     let m = s.model_at(i, &mut engine::model::CellArena::default());
     assert_eq!(m.cells.cells(m.frames[1].cells)[0].unresolved, Some(true));
 }
+
+/// What each call gave back, read with the function's own type.
+#[test]
+#[ignore = "needs Docker"]
+fn results_read_as_the_function_declares_them() {
+    use engine::analysis::calls::CallResult;
+    let s = recorded(
+        r#"#include <cstdint>
+#include <string>
+#include <vector>
+enum Color { Red, Green = 5 };
+struct Pair { int a, b; };
+int cell = 7;
+bool yes(int x) { return x > 0; }
+bool no(int x) {
+    return x < 0;
+}
+bool flip(bool b) { return !b; }
+char letter() { return 'q'; }
+short small() { return -3; }
+unsigned big() { return 4000000000u; }
+long long wide() { return 5000000000LL; }
+uint8_t byte() { return 200; }
+Color tint() { return Green; }
+int* where() { return &cell; }
+int* nowhere() { return nullptr; }
+int& same() { return cell; }
+double half() { return 0.5; }
+Pair both() { return {1, 2}; }
+std::vector<int> many() { return {1, 2, 3}; }
+void nothing(int x) { cell = x; }
+void early(int x) {
+    if (x > 0) return;
+    cell = 1;
+}
+void chained() { return nothing(3); }
+int split(int a, int b) {
+    return a +
+           b;
+}
+auto deduced(int x) { return x * 2; }
+auto quiet(int x) { cell = x; }
+const char* label() { return "hi"; }
+struct Box {
+    int v;
+    Box(int x) : v(x) {}
+    ~Box() { cell = v; }
+    bool full() const { return v > 1; }
+};
+int fell(int x) {
+    if (x > 100) return 1;
+}
+int main() {
+    int n = yes(1) + no(1) + flip(true) + letter() + small();
+    n += big() > 1; n += wide() > 1; n += byte() + tint();
+    n += *where() + (nowhere() == nullptr) + same();
+    n += half() > 0; n += both().a; n += many().size();
+    nothing(9);
+    early(1);
+    early(-1);
+    chained();
+    n += split(20, 22) + deduced(4);
+    quiet(2);
+    n += label()[0];
+    {
+        Box b(4);
+        n += b.full();
+    }
+    auto show = [](int x) { cell = x; };
+    show(1);
+    auto even = [](int x) { return x % 2 == 0; };
+    n += even(3);
+    fell(1);
+    return n > 0 ? 0 : 1;
+}
+"#,
+        runner::Lang::Cpp,
+    );
+    let tree = s.call_tree();
+    let of = |name: &str| {
+        let n = tree.nodes.iter().find(|n| n.func_name == name);
+        n.unwrap_or_else(|| panic!("no {name}")).result.clone()
+    };
+    let value = |v: &str| CallResult::Value(v.into());
+    for (name, want) in [
+        ("yes", value("true")),
+        ("no", value("false")),
+        ("flip", value("false")),
+        ("letter", value("'q'")),
+        ("small", value("-3")),
+        ("big", value("4000000000")),
+        ("wide", value("5000000000")),
+        ("byte", value("200")),
+        ("tint", value("5")),
+        ("nowhere", value("null")),
+        // Not in the register the recorder keeps.
+        ("half", CallResult::Unknown),
+        // An object, shown as an argument is.
+        ("both", value("{…}")),
+        ("many", value("{…}")),
+        ("nothing", CallResult::Void),
+        ("early", CallResult::Void),
+        ("chained", CallResult::Void),
+        ("split", value("42")),
+        ("deduced", value("8")),
+        ("quiet", CallResult::Void),
+        ("Box::Box", CallResult::Void),
+        ("Box::~Box", CallResult::Void),
+        ("Box::full", value("true")),
+        // It ran off its end: whatever the register held is not a result.
+        ("fell", CallResult::Unknown),
+    ] {
+        assert_eq!(of(name), want, "{name}");
+    }
+    let CallResult::Value(at) = of("where") else {
+        panic!()
+    };
+    assert!(at.starts_with("0x") && at == at.to_lowercase(), "{at}");
+    assert_eq!(of("same"), value(&at));
+    assert!(matches!(of("label"), CallResult::Value(v) if v.starts_with("0x")));
+    let lambdas: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|n| n.func_name.contains("lambda"))
+        .map(|n| n.result.clone())
+        .collect();
+    assert_eq!(lambdas, [CallResult::Void, value("false")]);
+    // As the views write them.
+    let label = |name: &str| final_label(tree.nodes.iter().find(|n| n.func_name == name).unwrap());
+    assert_eq!(label("flip"), "flip(true) → false");
+    assert_eq!(label("nothing"), "nothing(9)");
+    assert_eq!(label("half"), "half() → ?");
+    let where_is = tree.nodes.iter().find(|n| n.func_name == "Box::Box");
+    assert!(where_is.unwrap().args[0].value.starts_with("0x"));
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn addresses_in_a_label_read_like_the_programs_output() {
+    let s = recorded(
+        "int first(int *p, int *q, const char *s) { return q ? 0 : *p; }\nint main() {\n    int a = 3;\n    return first(&a, nullptr, \"0xAB\") - 3;\n}\n",
+        runner::Lang::Cpp,
+    );
+    let label = final_label(&s.call_tree().nodes[1]);
+    let inside = &label["first(".len()..label.find(')').unwrap()];
+    let args: Vec<_> = inside.split(", ").collect();
+    assert!(args[0].starts_with("0x") && args[0] == args[0].to_lowercase());
+    assert_eq!(args[1], "null");
+    assert!(label.ends_with(" → 3"), "{label}");
+}
+
+/// A call that threw gave nothing back.
+#[test]
+#[ignore = "needs Docker"]
+fn a_call_that_threw_has_no_result() {
+    use engine::analysis::calls::CallResult;
+    let s = recorded(
+        "int risky(int x) {\n    if (x > 0) throw x;\n    return x;\n}\nint main() {\n    int r = risky(0);\n    try {\n        r = risky(1);\n    } catch (int e) {\n        r = e;\n    }\n    return r - 1;\n}\n",
+        runner::Lang::Cpp,
+    );
+    let calls: Vec<_> = s
+        .call_tree()
+        .nodes
+        .iter()
+        .filter(|n| n.func_name == "risky")
+        .map(|n| n.result.clone())
+        .collect();
+    assert_eq!(calls, [CallResult::Value("0".into()), CallResult::Unknown]);
+}
+
+// ---- Looking calls up by step and by row ----------------------------------
+
+use engine::analysis::calls::{Call, CallTree};
+use std::collections::HashMap;
+
+/// A call tree of `n` calls in which nothing is regular, and its step count.
+fn irregular(n: usize) -> (CallTree, usize) {
+    let mut seed = 0x9e37_79b9_u32;
+    let mut random = |m: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % m
+    };
+    let mut calls: Vec<Call> = Vec::new();
+    let mut live: Vec<usize> = Vec::new();
+    let mut step = 0;
+    while calls.len() < n {
+        if live.len() > 1 && random(5) < 2 {
+            // Several can return between two steps.
+            for _ in 0..1 + random(3) {
+                if live.len() > 1 {
+                    calls[live.pop().unwrap()].exit_step = Some(step);
+                }
+            }
+        } else {
+            let id = calls.len();
+            calls.push(Call {
+                parent: live.last().copied(),
+                enter_step: step + 1,
+                exit_step: None,
+                label: format!("f({id})"),
+            });
+            live.push(id);
+        }
+        step += 1 + random(3) as usize;
+    }
+    (CallTree::from_calls(calls), step + 2)
+}
+/// The rows as they were always found: by walking every unfolded call.
+fn walked(t: &CallTree, step: usize, folds: &HashMap<usize, bool>) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut stack: Vec<_> = t.roots.iter().rev().map(|n| (n, 0)).collect();
+    while let Some((n, depth)) = stack.pop() {
+        out.push((n.id, depth));
+        let folded = folds.get(&n.id).copied();
+        if !folded.unwrap_or_else(|| n.exit_step.is_some_and(|e| e < step)) {
+            stack.extend(n.children.iter().rev().map(|c| (c, depth + 1)));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_log_finds_the_rows_a_walk_of_every_call_finds() {
+    let (t, steps) = irregular(300);
+    let mut folds = HashMap::new();
+    for round in 0..40 {
+        for step in (round % 3..steps).step_by(7) {
+            let want = walked(&t, step, &folds);
+            let rows = t.log_rows(step, &folds);
+            assert_eq!(rows.len(), want.len(), "step {step} {folds:?}");
+            for (i, &(id, depth)) in want.iter().enumerate() {
+                assert_eq!(rows.get(i), Some((id, depth)), "step {step} row {i}");
+                assert_eq!(rows.find(id), Some(i), "step {step} call {id}");
+            }
+            assert_eq!(rows.get(want.len()), None);
+            for n in &t.nodes {
+                assert_eq!(t.state(n.id, step), node_state(n, step));
+                if !want.iter().any(|r| r.0 == n.id) {
+                    assert_eq!(rows.find(n.id), None, "hidden call {}", n.id);
+                }
+            }
+            let current = t
+                .nodes
+                .iter()
+                .find(|n| node_state(n, step) == NodeState::Current);
+            assert_eq!(t.current(step), current.map(|n| n.id), "step {step}");
+        }
+        // Another click on some fold, visible or not.
+        let id = round * 7919 % 300;
+        let was = folds.get(&id).copied().unwrap_or(round % 2 == 0);
+        folds.insert(id, !was);
+    }
+}
+
+#[test]
+fn a_recorded_tree_is_looked_up_like_a_made_one() {
+    let s = session();
+    let t = s.call_tree();
+    for step in 0..s.rows() {
+        let want = walked(t, step, &HashMap::new());
+        let rows = t.log_rows(step, &HashMap::new());
+        let got: Vec<_> = (0..rows.len()).map(|i| rows.get(i).unwrap()).collect();
+        assert_eq!(got, want, "step {step}");
+        for n in &t.nodes {
+            assert_eq!(t.state(n.id, step), node_state(n, step));
+        }
+    }
+}
+
+/// A frame of the log costs the same after a thousand calls and after a
+/// million, whatever the user folded, wherever the player is.
+#[test]
+fn finding_rows_does_not_depend_on_the_number_of_calls() {
+    let (t, steps) = irregular(1_000_000);
+    let folds: HashMap<_, _> = (0..20).map(|i| (i * 49_999, i % 2 == 0)).collect();
+    let start = Instant::now();
+    for k in 0..2_000 {
+        let step = k * 7919 % steps;
+        let rows = t.log_rows(step, &folds);
+        assert!(rows.pieces() <= 2 * folds.len() + 1);
+        let first = rows.len() / 2;
+        for i in first..first + 40 {
+            std::hint::black_box(rows.get(i));
+        }
+        if let Some(current) = t.current(step) {
+            std::hint::black_box((rows.find(current), t.state(current, step)));
+        }
+    }
+    // One walk of a million calls takes longer than a millisecond.
+    assert!(
+        start.elapsed().as_millis() < 500,
+        "2000 frames took {:?}",
+        start.elapsed()
+    );
+}
+
+/// The stack of a runaway recursion is no dearer than a shallow one.
+#[test]
+fn finding_rows_does_not_depend_on_the_depth_of_the_stack() {
+    let n = 5_000;
+    let calls = (0..n).map(|i| Call {
+        parent: (i as usize).checked_sub(1),
+        enter_step: i,
+        exit_step: None,
+        label: "down()".into(),
+    });
+    let t = CallTree::from_calls(calls.collect());
+    for step in [0, 1, 17, 2_500, n - 1] {
+        let rows = t.log_rows(step, &HashMap::new());
+        assert_eq!(rows.len(), n);
+        for i in [0, 1, step, n - 1] {
+            assert_eq!(rows.get(i), Some((i, i)));
+            assert_eq!(rows.find(i), Some(i));
+        }
+    }
+    // Climbing from the innermost call to each row would take seconds.
+    let rows = t.log_rows(n - 1, &HashMap::new());
+    let start = Instant::now();
+    for _ in 0..200 {
+        for i in 0..n {
+            std::hint::black_box(rows.get(i));
+        }
+    }
+    assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn c_booleans_read_as_words_too() {
+    let s = recorded(
+        "#include <stdbool.h>\nbool flip(bool b) { return !b; }\nint main(void) {\n    return flip(true) + flip(false) - 1;\n}\n",
+        runner::Lang::C,
+    );
+    let calls = &s.call_tree().nodes[1..];
+    let labels: Vec<_> = calls.iter().map(|n| final_label(n)).collect();
+    assert_eq!(labels, ["flip(true) → false", "flip(false) → true"]);
+}
+
+/// A longer recording of the same run keeps every call's number, so what
+/// the user folded while it recorded stays folded.
+#[test]
+fn a_growing_recording_keeps_its_calls_and_their_folds() {
+    let (whole, steps) = irregular(400);
+    let calls = |upto: usize| {
+        let began = whole.nodes.iter().take_while(|n| n.enter_step < upto);
+        let calls = began.map(|n| Call {
+            parent: whole.parent(n.id),
+            enter_step: n.enter_step,
+            exit_step: n.exit_step.filter(|&e| e + 1 < upto),
+            label: n.label.clone(),
+        });
+        CallTree::from_calls(calls.collect())
+    };
+    let folds: HashMap<_, _> = (0..400).step_by(9).map(|i| (i, i % 2 == 0)).collect();
+    for upto in (steps / 5..=steps).step_by(steps / 5) {
+        let part = calls(upto);
+        for step in [upto / 3, upto / 2, upto - 1] {
+            let rows = part.log_rows(step, &folds);
+            let want = walked(&part, step, &folds);
+            assert!((0..want.len()).all(|i| rows.get(i) == Some(want[i])));
+            assert_eq!(part.current(step), whole.current(step));
+            // The same calls, down to the newest.
+            let all = whole.log_rows(step, &folds);
+            let now = part.current(step).and_then(|c| rows.find(c));
+            assert_eq!(now, whole.current(step).and_then(|c| all.find(c)));
+        }
+    }
+}

@@ -32,6 +32,8 @@ pub struct Func {
     pub lo: u64,
     pub hi: u64,
     pub frame_base: LocExpr,
+    /// `DW_AT_type`: what it returns; [`TypeId::VOID`] for nothing.
+    pub ret: TypeId,
     /// Indexes the model's scope table: the function body first, then its
     /// lexical blocks in DIE pre-order.
     pub scopes: Range<u32>,

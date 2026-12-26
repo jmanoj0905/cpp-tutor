@@ -1,6 +1,6 @@
 //! Owned facade over one recording for the desktop player.
 
-use crate::analysis::Analyses;
+use crate::analysis::{calls::CallResult, Analyses};
 use crate::decode::{Inputs, StepDecoder};
 use crate::frames::{CallSites, FrameId};
 use crate::model::{CellArena, VisualMemory};
@@ -242,6 +242,8 @@ pub struct Session {
     rows: Blocks<SessionRow>,
     label: Option<String>,
     source: Arc<str>,
+    /// The source lines that belong to a return statement.
+    returning: OnceLock<Vec<bool>>,
     decoder: Mutex<StepDecoder>,
     analyses: OnceLock<Analyses>,
 }
@@ -294,6 +296,7 @@ impl Session {
             revision,
             is_final,
             stdout: OnceLock::new(),
+            returning: OnceLock::new(),
             decoder: Mutex::new(StepDecoder::default()),
             analyses: OnceLock::new(),
         }
@@ -364,6 +367,54 @@ impl Session {
             .model
             .vars_in_scope(func, self.trace.step(raw).ip);
         vars.find(|v| v.is_param).is_some_and(|v| v.is_artificial)
+    }
+
+    /// What the call on top of the stack gave back at `step`, the last it
+    /// ran. `ran_return` says whether it reached a return statement: one
+    /// that ran off its end leaves something meaningless in the register.
+    pub(crate) fn call_result(&self, step: usize, ran_return: bool) -> CallResult {
+        let row = self.row(step);
+        let Some(func) = row.frames.top.func else {
+            return CallResult::Unknown;
+        };
+        let model = &self.program.model;
+        let ty = model.func(func).ret;
+        let core = model.strip_typedefs(ty);
+        // The definition of an `auto` function that returns nothing has no
+        // type of its own, only the declaration's.
+        if matches!(model.ty(core), crate::dwarf::Type::Void)
+            || matches!(model.type_name(core), "auto" | "decltype(auto)")
+        {
+            return CallResult::Void;
+        }
+        let last = self.trace.step(row.raw as usize);
+        // One that threw never came to its `ret`.
+        let returned = last.flags & tracelog::format::FLAG_RET != 0;
+        (returned && ran_return)
+            .then(|| crate::decode::returned_value(model, ty, last.ret_reg))
+            .flatten()
+            .map_or(CallResult::Unknown, CallResult::Value)
+    }
+
+    /// Whether the source line is part of a return statement. One that
+    /// spans lines may run on its last line only.
+    pub(crate) fn line_returns(&self, line: i32) -> bool {
+        self.returning
+            .get_or_init(|| {
+                let part = |c: char| c.is_alphanumeric() || c == '_';
+                let mut open = false;
+                let lines = self.source.split('\n').map(|line| {
+                    let code = line.split("//").next().unwrap_or(line);
+                    let last = code.split(|c| !part(c)).rfind(|w| *w == "return");
+                    let from = last.map(|w| w.as_ptr() as usize - code.as_ptr() as usize);
+                    let found = open || from.is_some();
+                    open = found && !code[from.unwrap_or(0)..].contains(';');
+                    found
+                });
+                lines.collect()
+            })
+            .get((line as usize).wrapping_sub(1))
+            .is_some_and(|&r| r)
     }
 
     /// Fast path for fully defined int parameters. Other types, missing

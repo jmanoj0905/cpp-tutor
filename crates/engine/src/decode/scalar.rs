@@ -408,6 +408,47 @@ fn push_char(t: &mut String, code: f64) {
     }
 }
 
+/// What a function returning `ty` gave back, from the return register;
+/// `None` when that register does not hold it (a floating-point number, or
+/// an integer it is too narrow for).
+pub(crate) fn returned_value(m: &DwarfModel, ty: TypeId, reg: u64) -> Option<String> {
+    const DW_ATE_BOOLEAN: u8 = 0x02;
+    const DW_ATE_UNSIGNED: u8 = 0x07;
+    const DW_ATE_UNSIGNED_CHAR: u8 = 0x08;
+    const DW_ATE_UTF: u8 = 0x10;
+    let core = m.strip_typedefs(ty);
+    // What the caller finds above a narrow value is not part of it.
+    let unused = |size: u64| 64 - 8 * size as u32;
+    let signed = |size: u64| ((reg << unused(size)) as i64) >> unused(size);
+    let unsigned = |size: u64| (reg << unused(size)) >> unused(size);
+    match m.ty(core) {
+        Type::Base { size, enc, .. } if (1..=8).contains(size) => match *enc {
+            DW_ATE_BOOLEAN => match unsigned(*size) {
+                0 => Some("false".into()),
+                1 => Some("true".into()),
+                _ => None,
+            },
+            DW_ATE_SIGNED_CHAR | DW_ATE_UNSIGNED_CHAR if m.type_name(core) == "char" => {
+                let mut out = String::new();
+                push_char(&mut out, signed(1) as f64);
+                Some(out)
+            }
+            DW_ATE_SIGNED | DW_ATE_SIGNED_CHAR => Some(signed(*size).to_string()),
+            DW_ATE_UNSIGNED | DW_ATE_UNSIGNED_CHAR | DW_ATE_UTF => {
+                Some(unsigned(*size).to_string())
+            }
+            _ => None,
+        },
+        Type::Enum { size, .. } if (1..=8).contains(size) => Some(signed(*size).to_string()),
+        Type::Pointer { size: 8, .. } | Type::Reference { .. } => Some(match reg {
+            0 => "null".into(),
+            at => format!("0x{at:x}"),
+        }),
+        Type::Struct { .. } => Some("{…}".into()),
+        _ => None,
+    }
+}
+
 /// The `__return__` local `attach_return_values` adds to a returning frame:
 /// `["C_DATA", "<register>", "int", value]`, marked internal.
 pub fn return_cell(cx: &mut DecodeCx, at: u32, v: i32) {
