@@ -1,5 +1,6 @@
 //! A single consumer of monotonically growing private log lengths. No
 //! published version borrows the file, decoder, or state of the producer.
+use crate::analysis::boundaries::CallSteps;
 use crate::decode::Inputs;
 use crate::frames::{CallSites, FrameWalk};
 use crate::output::Output;
@@ -7,7 +8,10 @@ use crate::program::{LoadError, LoaderState, Program};
 use crate::steps::stream::{EndFacts, RawPoint, StepBuilder};
 use crate::{ForwardReplay, IndexError, LogRange, Session, SessionError, Trace, TraceBuilder};
 use runner::{Limits, LiveFiles, Recording, StopReason};
-use std::{os::unix::fs::FileExt, sync::Arc};
+use std::{
+    os::unix::fs::FileExt,
+    sync::{Arc, Mutex},
+};
 use tracelog::{LogError, LogReader};
 
 #[derive(Debug, Clone, Copy)]
@@ -29,6 +33,7 @@ pub struct LiveSession {
     output: Output,
     revision: u64,
     corrupt: bool,
+    calls: Arc<Mutex<CallSteps>>,
 }
 
 struct State {
@@ -84,6 +89,7 @@ impl LiveSession {
             output: Output::default(),
             revision: 0,
             corrupt: false,
+            calls: Arc::default(),
         }
     }
 
@@ -176,7 +182,7 @@ impl LiveSession {
         }
         let state = self.state.as_ref()?;
         self.revision += 1;
-        Some(Arc::new(Session::new(
+        let session = Session::new(
             self.source.clone(),
             state.program.clone(),
             state.builder.snapshot(),
@@ -186,7 +192,10 @@ impl LiveSession {
             None,
             self.revision,
             false,
-        )))
+        );
+        self.calls.lock().unwrap().extend(&session);
+        let _ = session.analyses().steps.set(self.calls.clone());
+        Some(Arc::new(session))
     }
 
     pub fn finish(mut self, rec: &Recording) -> Result<Session, SessionError> {
