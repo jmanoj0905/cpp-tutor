@@ -279,3 +279,47 @@ fn heap_wrapper_and_object_land_on_the_same_shape_node() {
     assert_eq!(l.targets.get(&object), Some(&l.targets[&root]));
     assert!(l.vertical.contains(&object));
 }
+
+#[test]
+fn pointer_addresses_do_not_resize_or_rewrap_indexed_values() {
+    use engine::model::{Addr, PointerState};
+    let mut m = VisualMemory::default();
+    let tops = m.cells.alloc(2);
+    let mut b = B(&mut m);
+    let ch = b.scalars("a", 40, Some("int"), |i| i.to_string());
+    b.kids(tops.start, ch, "vector");
+    let p = tops.start + 1;
+    m.cells.cell_mut(p).kind = Kind::Reference;
+    frame(&mut m, tops);
+    let lay = |m: &VisualMemory| {
+        layout_memory(
+            m,
+            12.,
+            350.,
+            &MemoryOptions {
+                expanded: &|_| true,
+                ..Default::default()
+            },
+        )
+    };
+    let first = lay(&m);
+    for j in [ch.start, ch.start + 12, ch.start + 39] {
+        m.cells.cell_mut(j).address = Some(Addr::Num(0x1fff000abc));
+        m.cells.cell_mut(p).pointer = PointerState::Target(j);
+        let l = lay(&m);
+        for (a, b) in first
+            .boxes
+            .iter()
+            .zip(&l.boxes)
+            .filter(|(a, _)| a.index.is_some())
+        {
+            assert_eq!(a.rect.width(), b.rect.width());
+            assert_eq!(a.rect.left, b.rect.left);
+            assert_eq!(a.rect.height(), b.rect.height());
+        }
+        let r = l.addresses.iter().find(|(i, _)| *i == j).unwrap().1;
+        assert!(r.width() >= 72.);
+        assert!(r.top > l.targets[&j].bottom);
+        assert!(r.right <= l.stack.rect.right);
+    }
+}

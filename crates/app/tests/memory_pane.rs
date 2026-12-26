@@ -961,6 +961,6 @@ fn this_shows_its_arrow_only_when_selected_and_lands_on_an_address() {
     );
     assert_eq!(
         node(&nodes, "frame[0:main]/a/[2]/address").text.as_deref(),
-        Some("0x18")
+        Some("[2] 0x18")
     );
 }

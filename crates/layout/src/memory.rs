@@ -651,6 +651,12 @@ impl MemoryLayout {
     pub fn value(&self, b: &BoxLayout) -> &str {
         &self.text[b.span.0..b.span.1]
     }
+    pub fn strip_index(&self, m: &VisualMemory, i: u32) -> Option<u32> {
+        if !self.vertical.contains(&i) {
+            return None;
+        }
+        Some(i - m.cells.cell(*self.parents.get(&i)?).children?.start)
+    }
     pub fn frame_name(m: &VisualMemory, fi: usize) -> String {
         let f = m.frames[fi];
         let mut name = function(m.cells.get(f.name)).to_owned();
@@ -957,12 +963,6 @@ impl Engine<'_, '_> {
             if !chars {
                 width = width.max(((j - ch.start).max(1).ilog10() + 1) as f32 * 6. * k + 8. * k);
             }
-            if self.incoming.contains(&j) {
-                if let Some(Addr::Num(addr)) = c.address {
-                    let digits = (64 - addr.leading_zeros()).max(1).div_ceil(4);
-                    width = width.max((6. * (digits + 2) as f32 + 8.) * k);
-                }
-            }
         }
         width
     }
@@ -997,12 +997,14 @@ impl Engine<'_, '_> {
         } else {
             n.min(COLLAPSE_AT.div_ceil(cols) * cols)
         };
+        // Reserve the same approach between rows as the pointer walks.
+        // Addresses are captions below the strip, never part of its pitch.
+        let addressed = (ch.start..ch.start + shown as u32).any(|j| self.incoming.contains(&j));
         let mut top = y;
         for start in (0..shown).step_by(cols) {
             let end = (start + cols).min(shown);
-            let addressed = (start..end).any(|j| self.incoming.contains(&(ch.start + j as u32)));
             let head = if chars { 0. } else { 16. * k };
-            let h = (if addressed { 39. } else { 24. }) * k;
+            let h = 24. * k;
             for j in start..end {
                 let cell = ch.start + j as u32;
                 let left = x + ((j - start) as f32) * pitch;
@@ -1030,10 +1032,6 @@ impl Engine<'_, '_> {
                 });
                 self.out.targets.insert(cell, r);
                 if self.incoming.contains(&cell) {
-                    self.out.addresses.push((
-                        cell,
-                        rect(left + 2. * k, vr.bottom, pitch - 4. * k, 15. * k),
-                    ));
                     self.out.vertical.insert(cell);
                 }
             }
@@ -1044,6 +1042,31 @@ impl Engine<'_, '_> {
                 } else {
                     0.
                 };
+        }
+        if addressed {
+            let mut left = x;
+            for cell in ch.start..ch.start + shown as u32 {
+                if !self.incoming.contains(&cell) {
+                    continue;
+                }
+                let Some(Addr::Num(n)) = self.m.cells.cell(cell).address else {
+                    continue;
+                };
+                let digits = (64 - n.leading_zeros()).max(1).div_ceil(4);
+                let chars = digits + 6 + (cell - ch.start).max(1).ilog10();
+                let width = (chars as f32 * 6. + 8.) * k;
+                if left > x && left + width > x + w {
+                    left = x;
+                    top += 16. * k;
+                }
+                self.out
+                    .addresses
+                    .push((cell, rect(left, top, width.min(w), 16. * k)));
+                left += width;
+            }
+            if left > x {
+                top += 16. * k;
+            }
         }
         if shown < n {
             top += self.more_line(i, x, top + 4. * k, n - shown, false, ctx.opacity) + 4. * k;
@@ -1735,7 +1758,7 @@ pub fn layout_memory(
             .cells
             .all_cells()
             .iter()
-            .any(|c| c.kind == Kind::Reference)
+            .any(|c| c.kind == Kind::Reference || !c.pointer_type.is_empty())
     {
         0.
     } else {

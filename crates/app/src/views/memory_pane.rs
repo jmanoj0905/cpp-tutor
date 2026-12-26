@@ -1006,6 +1006,9 @@ pub fn paint_with(
                     continue;
                 }
                 scratch.clear();
+                if let Some(index) = layout.strip_index(mem, j) {
+                    let _ = write!(scratch, "[{index}] ");
+                }
                 let _ = write!(scratch, "{n:#x}");
                 let address = scratch.as_str();
                 let font = FontSpec::mono(TYPE_PX * k);
