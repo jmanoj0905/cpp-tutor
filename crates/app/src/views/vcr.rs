@@ -2,11 +2,12 @@
 //! breakpoint ticks, square thumb) with "Step N of M" beside it, the notice
 //! about breakpoints never reached, the step buttons, and the breakpoint
 //! buttons while there are breakpoints. Geometry is `layout::vcr`.
+use super::button::{self, Look};
 use crate::{
     keymap::tip,
     scene::{FontSpec, Line, NodeStyle},
     state::AppState,
-    theme::{css_text, dots, dotted_in, Theme as T},
+    theme::{css_text, dots, Theme as T},
 };
 use eframe::egui::*;
 use layout::vcr;
@@ -26,48 +27,6 @@ pub fn height(s: &AppState, width: f32) -> f32 {
         notice(s).as_deref(),
         !s.player.breakpoints.is_empty(),
     )
-}
-
-/// White with a dotted border and 13px ink text, `solid` in ink with white
-/// text; the other way round under the pointer; faint when disabled.
-fn button(
-    ui: &mut Ui,
-    s: &mut AppState,
-    id: &'static str,
-    r: Rect,
-    label: &str,
-    tip: &str,
-    (solid, enabled): (bool, bool),
-) -> bool {
-    let response = ui
-        .interact(r, Id::new(id), Sense::click())
-        .on_hover_cursor(if enabled {
-            CursorIcon::PointingHand
-        } else {
-            CursorIcon::NotAllowed
-        })
-        .on_hover_text(tip);
-    let hot = enabled && response.hovered();
-    let alpha = if enabled { 1. } else { 0.35 };
-    let (fill, ink) = if hot != solid {
-        (T::INK, T::WHITE)
-    } else {
-        (T::PANEL, T::INK)
-    };
-    let p = ui.painter();
-    p.rect_filled(r, 0., fill.gamma_multiply(alpha));
-    dotted_in(p, r, T::INK.gamma_multiply(alpha));
-    let font = FontSpec::mono(13.);
-    let w = label.chars().count() as f32 * 13. * 0.6;
-    let at = pos2(r.center().x - w / 2., r.top() + 6.);
-    css_text(p, at, label, font, 0., 17., ink.gamma_multiply(alpha), None);
-    let mut style = NodeStyle::new()
-        .fill(fill)
-        .border(Line::dotted(T::INK))
-        .text(label, font, ink);
-    style.opacity = alpha;
-    s.scene.node(|| id.into(), r, style);
-    enabled && response.clicked()
 }
 
 pub fn show(ui: &mut Ui, s: &mut AppState) {
@@ -221,8 +180,14 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             "next-hit" if !enabled => "No breakpoint is reached after this step",
             _ => what,
         };
-        let look = (id == "next", enabled);
-        if button(ui, s, node, rect(*r), label, &tip(what, id), look) {
+        let look = if id == "next" {
+            Look::SOLID
+        } else {
+            Look::PLAIN
+        }
+        .enabled(enabled);
+        let tip = tip(what, id);
+        if button::show(ui, &mut s.scene, node, rect(*r), label, &tip, look) {
             s.menu(id)
         }
     }

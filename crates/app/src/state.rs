@@ -1,4 +1,5 @@
 use crate::{
+    files::Intent,
     frames::Frames,
     keymap::Action,
     player::{Elapsed, Player, Until},
@@ -29,10 +30,13 @@ impl Generation {
 }
 /// A file dialog asked for by the menu or the palette; the frame loop
 /// shows it (it blocks, and tests must never open one).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FileRequest {
     Open,
+    /// Ask where to save.
     Save,
+    /// The same, then go on with what was put off for it.
+    SaveThen(Intent),
 }
 #[derive(Default)]
 pub struct Palette {
@@ -197,7 +201,25 @@ pub struct AppState {
     store: Store,
     pub source: String,
     pub lang: Lang,
+    /// The program as its file has it (or as it was before any change).
+    pub saved: String,
     pub path: Option<PathBuf>,
+    /// The name to suggest for a program that is no file yet.
+    pub suggested: Option<&'static str>,
+    /// The editor holds another program than in the last frame.
+    pub replaced: bool,
+    /// What waits for a decision about unsaved changes.
+    pub ask: Option<Intent>,
+    /// When the clipboard was asked for.
+    pub(crate) pasting: Option<Instant>,
+    /// The user is leaving, whatever is unsaved.
+    pub quitting: bool,
+    /// A place in the source to show: line and column, as the compiler
+    /// counts them.
+    pub reveal: Option<(u32, Option<u32>)>,
+    /// The compiler's own words instead of the list of errors.
+    pub raw_errors: bool,
+    pub(crate) ctx: Context,
     pub run: RunState,
     pub player: Player,
     pub elapsed: Elapsed,
@@ -290,7 +312,16 @@ impl AppState {
             worker,
             source: sample(lang).into(),
             lang,
+            saved: sample(lang).into(),
             path: None,
+            suggested: None,
+            replaced: false,
+            ask: None,
+            pasting: None,
+            quitting: false,
+            reveal: None,
+            raw_errors: false,
+            ctx: ctx.clone(),
             run: RunState::Idle,
             player: Player::default(),
             elapsed: Elapsed::default(),
@@ -366,6 +397,10 @@ impl AppState {
     }
     pub fn trace(&self) -> bool {
         self.run.session().is_some()
+    }
+    /// Whether something is open over the window, which then takes no input.
+    pub fn overlay(&self) -> bool {
+        self.palette.is_some() || self.help || self.ask.is_some()
     }
     pub fn editable(&self) -> bool {
         !self.trace() && !self.run.busy()
@@ -507,6 +542,7 @@ impl AppState {
         self.last_edit = None;
     }
     fn begin_run(&mut self) {
+        self.raw_errors = false;
         self.error = None;
         self.recorded = None;
         self.indexed = None;
@@ -698,6 +734,10 @@ impl AppState {
     /// Runs a menu bar item: the same action as the palette command of that
     /// id, without touching the palette or its recents. `palette` toggles it.
     pub fn menu(&mut self, id: &str) {
+        // A question on screen is answered first.
+        if self.ask.is_some() {
+            return;
+        }
         match id {
             "palette" => self.act(Action::TogglePalette),
             "help" => self.act(Action::ToggleHelp),
@@ -706,14 +746,18 @@ impl AppState {
     }
     fn perform(&mut self, id: &str) {
         match id {
-            "open" if self.editable() => self.file_request = Some(FileRequest::Open),
-            "save" if self.editable() => self.file_request = Some(FileRequest::Save),
+            "open" => self.intend(Intent::Open),
+            "paste" => self.intend(Intent::Paste),
+            "save" => self.save(),
+            "save-as" => self.file_request = Some(FileRequest::Save),
+            "quit" => self.intend(Intent::Quit),
             "lang-c" | "lang-cpp" if self.editable() => {
                 let lang = if id == "lang-c" { Lang::C } else { Lang::Cpp };
                 if self.lang != lang {
                     // The program it starts with is there in both.
-                    if self.source == sample(self.lang) {
-                        self.source = sample(lang).into()
+                    if self.source == sample(self.lang) && self.path.is_none() {
+                        self.source = sample(lang).into();
+                        self.saved = self.source.clone()
                     }
                     self.lang = lang;
                     self.run = RunState::Idle;

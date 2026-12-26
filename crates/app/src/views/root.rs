@@ -1,11 +1,10 @@
-use super::{code_pane, divider, editor_pane::Editor, files, help, palette, vcr};
+use super::{ask, code_pane, divider, editor_pane::Editor, help, palette, topbar, vcr};
 use crate::{
     keymap::*,
-    player::Until,
     run::{reads_stdin, RunState},
     scene::{self, FontSpec, Line, NodeStyle, SceneRecorder},
-    state::{AppState, FileRequest, View},
-    theme::{css_galley, css_text, half_leading, text, Theme as T},
+    state::{AppState, View},
+    theme::{css_galley, half_leading, text, Theme as T},
 };
 use eframe::egui::*;
 use layout::shell;
@@ -115,23 +114,26 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
     }
 }
 pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
-    shortcuts(ctx, s, editor);
-    if let Some(request) = s.file_request.take() {
-        files::choose(s, request == FileRequest::Save)
+    if s.ask.is_some() {
+        ask::keys(ctx, s)
+    } else {
+        s.take_paste();
+        shortcuts(ctx, s, editor)
     }
+    s.show_dialog();
     window_title(ctx, s);
     s.rendered = false;
     CentralPanel::default()
         .frame(Frame::NONE.fill(T::PANEL))
         .show(ctx, |ui| {
             let r = ui.max_rect();
-            if s.palette.is_some() || s.help {
+            if s.overlay() {
                 // Inert under an overlay, but not faded: the overlay's
                 // backdrop is the only dimming, as on the site.
                 ui.style_mut().visuals.disabled_alpha = 1.;
                 ui.disable();
             }
-            toolbar(ui, s, r);
+            topbar::show(ui, s, r);
             let mut area = Rect::from_min_max(r.min + vec2(0., shell::TOPBAR_H), r.max);
             if let Some(status) = s.env.as_ref().filter(|st| **st != EnvStatus::Ready) {
                 let msg = format!("{}  {}", status.message(), status.action().unwrap_or(""));
@@ -230,19 +232,6 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                         shown.rect,
                         NodeStyle::new().text(hint, FontSpec::ui_body(&body), T::INK),
                     );
-                } else {
-                    // `.empty-state`: one centred 12px ink-soft line.
-                    let text = "Click Visualize Execution to trace your code.";
-                    let font = FontSpec::mono(12.);
-                    let g = css_galley(ctx, text, font, 0., 12. * shell::LINE, T::INK_SOFT, None);
-                    let at = right.center() - g.size() / 2.;
-                    let lead = half_leading(ctx, font, 12. * shell::LINE);
-                    ui.painter().galley(at + vec2(0., lead), g, T::INK_SOFT);
-                    rec.node(
-                        id("empty"),
-                        right,
-                        NodeStyle::new().text(text, font, T::INK_SOFT),
-                    );
                 }
                 s.rendered = true;
             }
@@ -253,12 +242,14 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
     if s.palette.is_some() {
         palette::show(ctx, s)
     }
+    ask::show(ctx, s);
 }
-/// The message the site's `.error` banner shows: a compile error, a failed
-/// run, or a desktop error (a file that would not open, say).
+/// What the error banner says: why a run failed, or why something else did
+/// not work (a file that would not open, say).
 fn error_message(s: &AppState) -> Option<String> {
     match &s.run {
-        RunState::CompileError { message, .. } | RunState::Failed(message) => Some(message.clone()),
+        RunState::CompileError(e) => Some(e.message.clone()),
+        RunState::Failed(message) => Some(message.clone()),
         _ => s.error.clone(),
     }
 }
@@ -296,147 +287,13 @@ fn error_banner(ui: &mut Ui, rec: &mut SceneRecorder, at: Pos2, width: f32, msg:
     r.height()
 }
 
-/// The window's title names the open file; the site shows none in the page.
+/// The window's title names the program.
 fn window_title(ctx: &Context, s: &AppState) {
-    let name = s.path.as_ref().and_then(|p| p.file_name());
-    let title = match name {
-        Some(n) => format!("{} — cpp-tutor", n.to_string_lossy()),
-        None => "cpp-tutor".to_owned(),
-    };
+    let edited = if s.unsaved() { " — edited" } else { "" };
+    let title = format!("{}{edited} — cpp-tutor", s.file_name());
     let id = Id::new("window-title");
     if ctx.data(|d| d.get_temp::<String>(id)).as_deref() != Some(title.as_str()) {
         ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
         ctx.data_mut(|d| d.insert_temp(id, title));
-    }
-}
-
-/// The site's top bar: the title, the trace hint while recording, and the
-/// Visualize / Stop button. Files, the language and the palette are in the
-/// menu bar and the palette (`menu.rs`).
-fn toolbar(ui: &mut Ui, s: &mut AppState, r: Rect) {
-    let bar = Rect::from_min_size(r.min, vec2(r.width(), shell::TOPBAR_H));
-    ui.painter()
-        .hline(r.x_range(), bar.bottom() - 0.5, Stroke::new(1., T::INK));
-    s.scene.node(
-        || "topbar".into(),
-        bar,
-        NodeStyle::new().fill(T::PANEL).sides(
-            Line::NONE,
-            Line::NONE,
-            Line::solid(1., T::INK),
-            Line::NONE,
-        ),
-    );
-    let er = |b: layout::Rect| {
-        Rect::from_min_max(pos2(b.left, b.top), pos2(b.right, b.bottom)).translate(r.min.to_vec2())
-    };
-    let title = "CPP-TUTOR";
-    let font = FontSpec::new(13., 500);
-    let at = er(shell::title(title));
-    css_text(
-        ui.painter(),
-        at.min,
-        title,
-        font,
-        2.,
-        at.height(),
-        T::INK,
-        None,
-    );
-    s.scene.node(
-        || "topbar.title".into(),
-        at,
-        NodeStyle::new().text(title, font, T::INK),
-    );
-    let busy = s.run.busy();
-    let label = if s.trace() {
-        "STOP".to_owned()
-    } else if busy {
-        format!("VISUALIZING… {}S", s.elapsed.at(Instant::now()).as_secs())
-    } else {
-        "VISUALIZE EXECUTION".to_owned()
-    };
-    let button = er(shell::run_button(r.width(), &label));
-    let hint = match &s.run {
-        RunState::Streaming { stopping: true, .. } => Some("Stopping…".to_owned()),
-        RunState::Streaming { .. } if s.player.waiting().is_some() => Some(
-            match s.player.waiting() {
-                Some(Until::Breakpoint) => "Recording… waiting for a breakpoint",
-                _ => "Recording… waiting for the call to return",
-            }
-            .to_owned(),
-        ),
-        RunState::Streaming { .. } => Some(format!("Recording… {} steps", s.player.len)),
-        _ if busy => Some("Tracing can take up to ~45s for heavy or looping code.".to_owned()),
-        _ => None,
-    };
-    if let Some(hint) = hint.as_deref() {
-        let at = er(shell::trace_hint(
-            shell::run_button(r.width(), &label),
-            hint,
-        ));
-        let font = FontSpec::mono(12.);
-        css_text(
-            ui.painter(),
-            at.min,
-            hint,
-            font,
-            0.,
-            at.height(),
-            T::INK_SOFT,
-            None,
-        );
-        s.scene.node(
-            || "topbar.hint".into(),
-            at,
-            NodeStyle::new().text(hint, font, T::INK_SOFT),
-        );
-    }
-    // `.run`: white with a solid ink border; inverted on hover; ink-soft
-    // and inert while recording.
-    let response = ui
-        .interact(
-            button,
-            Id::new("run"),
-            if busy { Sense::hover() } else { Sense::click() },
-        )
-        .on_hover_cursor(if busy {
-            CursorIcon::Default
-        } else {
-            CursorIcon::PointingHand
-        });
-    let hover = response.hovered() && !busy;
-    let (fill, ink, edge) = if hover {
-        (T::INK, T::WHITE, T::INK)
-    } else if busy {
-        (T::PANEL, T::INK_SOFT, T::INK_SOFT)
-    } else {
-        (T::PANEL, T::INK, T::INK)
-    };
-    let p = ui.painter();
-    p.rect_filled(button, 0., fill);
-    p.rect_stroke(
-        button.shrink(0.5),
-        0.,
-        Stroke::new(1., edge),
-        StrokeKind::Middle,
-    );
-    let font = FontSpec::new(13., 500);
-    let g = css_galley(ui.ctx(), &label, font, 1., 17., ink, None);
-    p.galley(button.center() - g.size() / 2., g, ink);
-    s.scene.node(
-        || "topbar.run".into(),
-        button,
-        NodeStyle::new()
-            .fill(fill)
-            .border(Line::solid(1., edge))
-            .text(&label, font, ink),
-    );
-    if response.clicked() {
-        if s.editable() {
-            s.act(Action::Visualize)
-        } else {
-            s.act(Action::Stop)
-        }
     }
 }

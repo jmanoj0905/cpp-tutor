@@ -26,6 +26,9 @@ impl eframe::App for Tutor {
         if let Some(menu) = self.menu.as_mut() {
             menu.poll(&mut self.state)
         }
+        if !self.automation.active() {
+            self.state.closing()
+        }
         root::show(ctx, &mut self.state, &mut self.editor);
         self.state.window(ctx);
         self.state.autosave(ctx);

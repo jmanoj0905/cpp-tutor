@@ -128,7 +128,7 @@ fn steps_show_while_recording_and_the_rest_joins_them() {
         text.contains(&format!("Recording… {} steps", parts[0].rows())),
         "{text}"
     );
-    assert!(text.contains("STOP"), "{text}");
+    assert!(text.contains("Stop"), "{text}");
     // Analyses need the whole run.
     s.act(Action::ToggleTree);
     paint(&ctx, &mut s, &mut ed);

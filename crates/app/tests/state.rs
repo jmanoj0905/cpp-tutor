@@ -167,48 +167,50 @@ mod shell {
             .into()
     }
 
-    /// The top bar holds what the site's does: the title, the trace hint
-    /// while recording, and Visualize / Stop. The file name, the language,
-    /// Open, Save, Commands and the help button are gone from it.
+    /// The top bar names the program and its language, and its one solid
+    /// button is what comes next: Visualize, Stop, or Edit code.
     #[test]
-    fn topbar_has_only_title_hint_and_run() {
+    fn topbar_names_the_file_and_the_next_thing_to_do() {
         let (ctx, mut s, mut e) = app();
-        s.path = Some("/tmp/somewhere/main.cpp".into());
         frame(&ctx, &mut s, &mut e, vec![]);
         let nodes = frame(&ctx, &mut s, &mut e, vec![]);
-        let ids = |nodes: &[Node]| {
-            nodes
-                .iter()
-                .filter(|n| n.id.starts_with("topbar"))
-                .map(|n| n.id.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ids(&nodes), ["topbar", "topbar.title", "topbar.run"]);
-        let run = node(&nodes, "topbar.run");
-        assert_eq!(run.text.as_deref(), Some("VISUALIZE EXECUTION"));
-        let want = layout::shell::run_button(W, "VISUALIZE EXECUTION");
-        assert_eq!(run.rect[0], (want.left * 100.).round() / 100.);
-        assert_eq!(
-            node(&nodes, "topbar.title").text.as_deref(),
-            Some("CPP-TUTOR")
-        );
-        // Recording: the hint appears and the button counts, inert.
+        let text = |nodes: &[Node], id: &str| node(nodes, id).text.clone().unwrap();
+        assert_eq!(text(&nodes, "topbar.file"), "untitled");
+        assert_eq!(text(&nodes, "topbar.run"), "Visualize");
+        assert!(!nodes.iter().any(|n| n.id == "topbar.hint"));
+        s.path = Some("/tmp/somewhere/two-sum.cpp".into());
+        s.source.push(' ');
+        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
+        assert_eq!(text(&nodes, "topbar.file"), "two-sum.cpp ●");
+        // The language switch.
+        let c = centre(node(&nodes, "topbar.c"));
+        click(&ctx, &mut s, &mut e, c, 1);
+        assert_eq!(s.lang, Lang::C);
+        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
+        assert_eq!(node(&nodes, "topbar.c").font.unwrap().weight, 700);
+        assert_eq!(node(&nodes, "topbar.cpp").font.unwrap().weight, 400);
+        // Help, and nothing to run.
+        let help = centre(node(&nodes, "topbar.help"));
+        click(&ctx, &mut s, &mut e, help, 1);
+        assert!(s.help);
+        s.help = false;
+        s.source.clear();
+        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
+        assert_eq!(node(&nodes, "topbar.run").opacity, 0.35);
+        // Recording: the button stops it, and nothing else is to be had.
         s.run = RunState::Recording;
         let nodes = frame(&ctx, &mut s, &mut e, vec![]);
-        assert_eq!(
-            ids(&nodes),
-            ["topbar", "topbar.title", "topbar.hint", "topbar.run"]
-        );
-        let run = node(&nodes, "topbar.run");
-        assert!(
-            run.text.as_deref().unwrap().starts_with("VISUALIZING… "),
-            "{:?}",
-            run.text
-        );
-        assert_eq!(run.color.as_deref(), Some("#555555"));
-        let at = centre(run);
-        click(&ctx, &mut s, &mut e, at, 1);
-        assert!(s.run.busy(), "the button is inert while recording");
+        assert!(text(&nodes, "topbar.hint").starts_with("Recording… "));
+        assert_eq!(text(&nodes, "topbar.run"), "Stop");
+        for id in ["topbar.open", "topbar.cpp"] {
+            assert_eq!(node(&nodes, id).opacity, 0.35, "{id}");
+            let at = centre(node(&nodes, id));
+            click(&ctx, &mut s, &mut e, at, 1);
+        }
+        assert!(s.run.busy() && s.lang == Lang::C && s.file_request.is_none());
+        let stop = centre(node(&nodes, "topbar.run"));
+        click(&ctx, &mut s, &mut e, stop, 1);
+        assert!(matches!(s.run, RunState::Cancelled));
     }
 
     /// Open, Save and the language are reachable from both the menu bar
@@ -226,10 +228,12 @@ mod shell {
                 .map(|c| c.id)
                 .collect::<Vec<_>>()
         };
-        for id in ["open", "save", "lang-c", "lang-cpp"] {
+        for id in ["open", "save", "save-as", "lang-c", "lang-cpp"] {
             assert!(menu_ids.contains(&id), "{id} not in the menu bar");
             assert!(palette(&s, false).contains(&id), "{id} not in the palette");
-            assert!(!palette(&s, true).contains(&id), "{id} only while editing");
+            // The language belongs to the recording while there is one.
+            let playing = !id.starts_with("lang");
+            assert_eq!(palette(&s, true).contains(&id), playing, "{id}");
         }
         // Every menu item is a palette command or one of its own shortcuts.
         for id in &menu_ids {
@@ -269,7 +273,7 @@ mod shell {
         s.run = RunState::Recording;
         s.menu("open");
         s.menu("lang-c");
-        assert_eq!((s.file_request, s.lang), (None, Lang::Cpp));
+        assert_eq!((s.file_request.take(), s.lang), (None, Lang::Cpp));
         assert!(!menu::enabled("open", &s) && menu::enabled("palette", &s));
         // The menu's Commands item toggles the palette.
         s.menu("palette");
@@ -334,6 +338,7 @@ mod shell {
             ids(&s, false, ""),
             [
                 "visualize",
+                "paste",
                 "font-S",
                 "font-M",
                 "font-L",
@@ -455,8 +460,8 @@ mod shell {
     }
 
     /// The workspace divider: a drag moves the split, clamped to 20–80 %;
-    /// a double click puts it back at 50 %. The empty state fills the right
-    /// column with the site's line.
+    /// a double click puts it back at 50 %. The start screen fills the
+    /// right column.
     #[test]
     fn divider_drags_clamped_and_double_click_resets() {
         let (ctx, mut s, mut e) = app();
@@ -464,12 +469,6 @@ mod shell {
         let nodes = frame(&ctx, &mut s, &mut e, vec![]);
         let d = node(&nodes, "divider");
         assert_eq!(d.rect, [720., 44., 6., 856.]);
-        let empty = node(&nodes, "empty");
-        assert_eq!(empty.rect, [726., 44., 714., 856.]);
-        assert_eq!(
-            empty.text.as_deref(),
-            Some("Click Visualize Execution to trace your code.")
-        );
         let drag = |ctx: &Context, s: &mut AppState, e: &mut Editor, to: Pos2| {
             let nodes = frame(ctx, s, e, vec![]);
             let from = centre(node(&nodes, "divider"));
@@ -512,26 +511,6 @@ mod shell {
         let at = centre(node(&nodes, "divider"));
         click(&ctx, &mut s, &mut e, at, 2);
         assert_eq!(s.settings.split, 0.5);
-    }
-
-    /// A compile error is the site's banner across the window under the top
-    /// bar, the workspace below it, and the empty state on the right.
-    #[test]
-    fn compile_error_is_a_banner_above_the_workspace() {
-        let (ctx, mut s, mut e) = app();
-        s.focus = false;
-        s.run = RunState::CompileError {
-            message: "error: ‘INT_MAX’ was not declared in this scope".into(),
-            line: Some(12),
-        };
-        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
-        let banner = node(&nodes, "error");
-        assert_eq!(banner.rect, [0., 44., 1440., 53.5]);
-        let wash = cpp_tutor_app::scene::css(cpp_tutor_app::theme::Theme::ERROR_BG);
-        assert_eq!(banner.fill, Some(wash));
-        assert_eq!(node(&nodes, "split").rect, [0., 97.5, 1440., 802.5]);
-        assert_eq!(node(&nodes, "empty").rect, [726., 97.5, 714., 802.5]);
-        assert!(!nodes.iter().any(|n| n.id.starts_with("error.")));
     }
 
     /// The palette, driven by keys and the pointer: typing filters, ↑/↓
@@ -1788,9 +1767,8 @@ mod traced {
         );
     }
 
-    /// `App.tsx`: Stop (the topbar button) returns to the editor with the
-    /// same code and closes the heap popup; the button reads STOP while
-    /// tracing. The popup also closes on × and when its queue leaves memory.
+    /// Edit code (the top bar's button) returns to the editor with the same
+    /// code and closes the heap popup. The popup also closes on × and when its queue leaves memory.
     #[test]
     #[ignore = "requires a recording"]
     fn stop_and_heap_popup_closing() {
@@ -1804,7 +1782,10 @@ mod traced {
         app.s.player.goto(step);
         let nodes = app.click("frame[0:main]/pq/chip");
         assert!(app.s.panels.heap.is_some());
-        assert_eq!(node(&nodes, "topbar.run").text.as_deref(), Some("STOP"));
+        assert_eq!(
+            node(&nodes, "topbar.run").text.as_deref(),
+            Some("Edit code")
+        );
         app.click("heaptree.close");
         assert!(app.s.panels.heap.is_none(), "× closes");
         app.click("frame[0:main]/pq/chip");
@@ -1817,7 +1798,7 @@ mod traced {
         app.click("frame[0:main]/pq/chip");
         assert!(app.s.panels.heap.is_some());
         let nodes = app.click("topbar.run");
-        assert!(app.s.editable(), "Stop returns to the editor");
+        assert!(app.s.editable(), "Edit code returns to the editor");
         assert_eq!(app.s.source, source);
         assert!(app.s.panels.heap.is_none());
         assert!(find(&nodes, "heaptree").is_none());

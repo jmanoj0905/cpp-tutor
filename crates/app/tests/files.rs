@@ -1,0 +1,293 @@
+//! The program as a file: opening, saving, examples, the clipboard, and never
+//! losing what is not saved.
+use cpp_tutor_app::{
+    examples::EXAMPLES,
+    files::{Answer, Intent},
+    run::RunState,
+    scene::SceneRecorder,
+    state::{AppState, FileRequest},
+    views::{editor_pane::Editor, root},
+};
+use eframe::egui::*;
+use layout::scene::Node;
+use runner::Lang;
+use std::path::PathBuf;
+
+struct App {
+    ctx: Context,
+    s: AppState,
+    e: Editor,
+    dir: PathBuf,
+    size: Vec2,
+    /// What the last frame asked of the window.
+    asked: Vec<ViewportCommand>,
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+impl App {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("tutor-files-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = Context::default();
+        let mut s = AppState::new(&ctx, true);
+        s.env = Some(runner::EnvStatus::Ready);
+        let mut app = App {
+            ctx,
+            s,
+            e: Editor::default(),
+            dir,
+            size: vec2(1440., 900.),
+            asked: vec![],
+        };
+        app.frame(vec![]);
+        app
+    }
+    fn file(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+    fn frame(&mut self, events: Vec<Event>) -> Vec<Node> {
+        self.input(RawInput {
+            events,
+            ..Default::default()
+        })
+    }
+    fn input(&mut self, input: RawInput) -> Vec<Node> {
+        self.s.scene = SceneRecorder::on();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            ..input
+        };
+        // Docker's state is not on screen, whatever it is.
+        self.s.env = Some(runner::EnvStatus::Ready);
+        let out = self.ctx.run(input, |ctx| {
+            self.s.closing();
+            root::show(ctx, &mut self.s, &mut self.e)
+        });
+        self.asked = out.viewport_output[&ViewportId::ROOT].commands.clone();
+        self.s.scene.take()
+    }
+    fn close(&mut self) {
+        let mut input = RawInput::default();
+        let info = input.viewports.get_mut(&ViewportId::ROOT).unwrap();
+        info.events.push(ViewportEvent::Close);
+        self.input(input);
+    }
+    fn click(&mut self, id: &str) -> Vec<Node> {
+        let nodes = self.frame(vec![]);
+        let at = centre(&nodes, id);
+        self.frame(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.frame(vec![])
+    }
+    fn press(&mut self, key: Key) {
+        for pressed in [true, false] {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+    }
+}
+fn find<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
+    nodes.iter().find(|n| n.id == id)
+}
+fn centre(nodes: &[Node], id: &str) -> Pos2 {
+    let r = find(nodes, id).unwrap_or_else(|| panic!("no {id}")).rect;
+    pos2(r[0] + r[2] / 2., r[1] + r[3] / 2.)
+}
+
+#[test]
+fn opening_and_saving_a_file() {
+    let mut a = App::new("open");
+    assert!(
+        !a.s.unsaved(),
+        "the program it starts with is nobody's work"
+    );
+    let path = a.file("two-sum.c", "int main(void) { return 0; }\n");
+    a.s.player.toggle_breakpoint(1);
+    a.s.open_file(&path);
+    assert_eq!((a.s.lang, a.s.file_name().as_str()), (Lang::C, "two-sum.c"));
+    assert!(!a.s.unsaved() && a.s.player.breakpoints.is_empty());
+    assert_eq!(a.s.settings.recent_files, [path.clone()]);
+    // Undo does not lead back to the program before.
+    let mut before = a.s.source.clone();
+    a.frame(vec![]);
+    assert!(
+        !a.e.model
+            .key(&mut before, cpp_tutor_app::edit::Key::Undo, 1.)
+            .changed
+    );
+    // Save writes it where it is.
+    a.s.source.push_str("// more\n");
+    assert!(a.s.unsaved());
+    a.s.menu("save");
+    assert!(!a.s.unsaved() && a.s.file_request.is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), a.s.source);
+    // Save As, and a program with no file, ask where.
+    a.s.menu("save-as");
+    assert_eq!(a.s.file_request.take(), Some(FileRequest::Save));
+    // One that cannot be written stays unsaved, and says so.
+    a.s.source.push('x');
+    let nowhere = a.dir.join("no/such/folder.c");
+    assert!(!a.s.save_file(&nowhere));
+    assert!(a.s.unsaved() && a.s.path.as_ref() == Some(&path));
+    assert!(a.s.error.as_ref().unwrap().contains("Could not save"));
+}
+
+#[test]
+fn files_that_will_not_open_leave_the_program_alone() {
+    let mut a = App::new("bad");
+    let source = a.s.source.clone();
+    let gone = a.dir.join("gone.cpp");
+    a.s.settings.recent_files = vec![gone.clone()];
+    a.s.intend(Intent::OpenFile(gone));
+    assert!(a.s.error.as_ref().unwrap().contains("not there any more"));
+    assert!(a.s.settings.recent_files.is_empty());
+    let binary = a.dir.join("a.out");
+    std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x80]).unwrap();
+    a.s.intend(Intent::OpenFile(binary));
+    assert!(a.s.error.as_ref().unwrap().contains("not a text file"));
+    assert_eq!((a.s.source.as_str(), &a.s.path), (source.as_str(), &None));
+}
+
+#[test]
+fn unsaved_changes_are_asked_about_first() {
+    let mut a = App::new("ask");
+    let mine = a.file("mine.cpp", "int main() {}\n");
+    let other = a.file("other.cpp", "int main() { return 1; }\n");
+    a.s.open_file(&mine);
+    a.s.source.push_str("// new\n");
+    let edited = a.s.source.clone();
+    for intent in [
+        Intent::Open,
+        Intent::OpenFile(other.clone()),
+        Intent::Example(0),
+        Intent::Paste,
+        Intent::Quit,
+    ] {
+        a.s.intend(intent.clone());
+        assert_eq!(a.s.ask, Some(intent.clone()));
+        let nodes = a.frame(vec![]);
+        let title = find(&nodes, "ask.title").unwrap().text.clone().unwrap();
+        assert_eq!(title, "Save the changes to mine.cpp?");
+        // Nothing else takes keys or the menu meanwhile.
+        a.frame(vec![Event::Text("zzz".into())]);
+        a.s.menu("open");
+        assert_eq!(a.s.ask, Some(intent));
+        a.press(Key::Escape);
+        assert!(a.s.ask.is_none() && !a.s.quitting && a.s.file_request.is_none());
+        assert_eq!(a.s.source, edited, "cancelled: as it was");
+    }
+    // Save: written first, then on with it.
+    a.s.intend(Intent::OpenFile(other.clone()));
+    a.click("ask.save");
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), edited);
+    assert_eq!(a.s.path.as_ref(), Some(&other));
+    // Discard: not written.
+    a.s.source.push_str("// thrown away\n");
+    a.s.intend(Intent::OpenFile(mine.clone()));
+    a.click("ask.discard");
+    assert_eq!(a.s.source, edited);
+    assert!(!std::fs::read_to_string(&other).unwrap().contains("thrown"));
+    // Without a file, where to save comes in between.
+    a.s.load_example(&EXAMPLES[0]);
+    a.s.source.push(' ');
+    a.s.intend(Intent::Quit);
+    a.s.answer(Answer::Save);
+    assert_eq!(
+        a.s.file_request.take(),
+        Some(FileRequest::SaveThen(Intent::Quit))
+    );
+    assert!(!a.s.quitting);
+    // Saving that fails does not go on.
+    a.s.path = Some(a.dir.join("no/such/file.cpp"));
+    a.s.intend(Intent::Quit);
+    a.s.answer(Answer::Save);
+    assert!(!a.s.quitting && a.s.unsaved());
+}
+
+#[test]
+fn closing_the_window_waits_for_an_answer() {
+    let mut a = App::new("close");
+    a.close();
+    assert!(a.asked.is_empty(), "nothing to lose: {:?}", a.asked);
+    a.s.source.push(' ');
+    a.close();
+    assert!(a.asked.contains(&ViewportCommand::CancelClose));
+    assert_eq!(a.s.ask, Some(Intent::Quit));
+    a.click("ask.cancel");
+    assert!(a.s.ask.is_none());
+    a.s.menu("quit");
+    a.s.answer(Answer::Discard);
+    assert!(a.s.quitting);
+    a.frame(vec![]);
+    assert!(a.asked.contains(&ViewportCommand::Close));
+    a.close();
+    assert!(!a.asked.contains(&ViewportCommand::CancelClose));
+}
+
+#[test]
+fn pasted_code_replaces_the_program_and_is_unsaved() {
+    let mut a = App::new("paste");
+    a.s.intend(Intent::Paste);
+    a.frame(vec![]);
+    assert!(a.asked.contains(&ViewportCommand::RequestPaste));
+    a.frame(vec![Event::Paste("int main() {\r\n}\r\n".into())]);
+    assert_eq!(a.s.source, "int main() {\n}\n", "once, not inserted too");
+    assert!(a.s.unsaved() && a.s.path.is_none() && a.s.error.is_none());
+    // Later pastes are the editor's own.
+    a.frame(vec![Event::Paste("x".into())]);
+    assert_ne!(a.s.source, "x");
+    // An empty clipboard never answers.
+    a.s.answer(Answer::Cancel);
+    a.s.saved = a.s.source.clone();
+    a.s.intend(Intent::Paste);
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    a.frame(vec![]);
+    assert!(a.s.error.as_ref().unwrap().contains("no text"));
+}
+
+/// Every example runs, prints something and ends well, but for the one that
+/// is wrong on purpose.
+#[test]
+#[ignore = "needs Docker"]
+fn the_examples_run() {
+    for e in EXAMPLES {
+        let rec = runner::record_compat(e.source, Lang::Cpp, "").unwrap();
+        assert!(
+            rec.compile_error.is_none(),
+            "{}: {:?}",
+            e.name,
+            rec.compile_error
+        );
+        let s = engine::Session::open(&rec).unwrap();
+        let last = s.rows() - 1;
+        assert!(s.rows() < 150, "{}: {} steps", e.name, s.rows());
+        assert!(!s.stdout_at(last).is_empty(), "{}", e.name);
+        assert_eq!(s.label(), None, "{}", e.name);
+        let wrong = (0..=last)
+            .filter_map(|i| s.error_at(i))
+            .find_map(engine::ub::diagnose);
+        assert_eq!(
+            wrong.is_some(),
+            e.name == "A memory error",
+            "{}: {wrong:?}",
+            e.name
+        );
+    }
+}

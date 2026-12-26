@@ -1,7 +1,4 @@
-//! The macOS menu bar. The site has no menus; the desktop functions it lacks
-//! (opening and saving files, the language) leave the window's chrome so the
-//! window matches the site, and live here and in the palette instead. Every
-//! item runs [`AppState::menu`] with a palette command id, so a menu item
+//! The macOS menu bar: files, the language and the text size. Every item runs [`AppState::menu`] with a palette command id, so a menu item
 //! and its palette command are one action.
 use crate::{keymap::keys_for, state::AppState};
 
@@ -33,7 +30,12 @@ const fn check(id: &'static str, title: &'static str) -> Item {
 pub const MENUS: &[(&str, &[Option<Item>])] = &[
     (
         "File",
-        &[Some(item("open", "Open…")), Some(item("save", "Save…"))],
+        &[
+            Some(item("open", "Open…")),
+            None,
+            Some(item("save", "Save")),
+            Some(item("save-as", "Save As…")),
+        ],
     ),
     (
         "Language",
@@ -62,11 +64,12 @@ pub fn accelerator(id: &str) -> Option<(bool, String)> {
     Some((shift, keys.strip_prefix('⌘')?.to_lowercase()))
 }
 
-/// Whether a menu item applies now: files and the language only while the
-/// source is editable.
+/// Whether a menu item applies now: another file not while recording, and the
+/// language only while the source is editable.
 pub fn enabled(id: &str, s: &AppState) -> bool {
     match id {
-        "open" | "save" | "lang-c" | "lang-cpp" => s.editable(),
+        "open" => s.replaceable(),
+        "lang-c" | "lang-cpp" => s.editable(),
         _ => true,
     }
 }
@@ -93,6 +96,16 @@ mod native {
     };
     use std::sync::mpsc;
 
+    fn key_of(id: &str) -> Option<KeyAccelerator> {
+        let (shift, key) = accelerator(id)?;
+        let mods = if shift {
+            Modifiers::META | Modifiers::SHIFT
+        } else {
+            Modifiers::META
+        };
+        Some(KeyAccelerator::new(mods, Key::Character(key)))
+    }
+
     enum Entry {
         Plain(MenuItem),
         Check(CheckMenuItem),
@@ -102,8 +115,8 @@ mod native {
         _menu: Menu,
         items: Vec<(&'static str, Entry)>,
         rx: mpsc::Receiver<String>,
-        /// The (editable, language) the items last showed.
-        shown: Option<(bool, runner::Lang)>,
+        /// The (editable, replaceable, language) the items last showed.
+        shown: Option<(bool, bool, runner::Lang)>,
     }
     impl MenuBar {
         /// Builds the menu bar and makes it the application's. A menu click
@@ -112,6 +125,10 @@ mod native {
             let menu = Menu::new();
             let name = "cpp-tutor";
             let app = Submenu::new(name, true);
+            // Not the system's own Quit, which would end the app at once:
+            // this one asks about unsaved changes.
+            let quit = MenuItem::with_id("quit", "Quit cpp-tutor", true, None);
+            let _ = quit.set_key_accelerator(key_of("quit"));
             let _ = app.append_items(&[
                 &PredefinedMenuItem::about(
                     Some("About cpp-tutor"),
@@ -125,7 +142,7 @@ mod native {
                 &PredefinedMenuItem::hide_others(None),
                 &PredefinedMenuItem::show_all(None),
                 &PredefinedMenuItem::separator(),
-                &PredefinedMenuItem::quit(None),
+                &quit,
             ]);
             let _ = menu.append(&app);
             let mut items = vec![];
@@ -136,14 +153,7 @@ mod native {
                         let _ = sub.append(&PredefinedMenuItem::separator());
                         continue;
                     };
-                    let accel = accelerator(e.id).map(|(shift, key)| {
-                        let mods = if shift {
-                            Modifiers::META | Modifiers::SHIFT
-                        } else {
-                            Modifiers::META
-                        };
-                        KeyAccelerator::new(mods, Key::Character(key))
-                    });
+                    let accel = key_of(e.id);
                     if e.check {
                         let c = CheckMenuItem::with_id(e.id, e.title, true, false, None);
                         let _ = c.set_key_accelerator(accel);
@@ -185,7 +195,7 @@ mod native {
             while let Ok(id) = self.rx.try_recv() {
                 s.menu(&id)
             }
-            let now = (s.editable(), s.lang);
+            let now = (s.editable(), s.replaceable(), s.lang);
             if self.shown == Some(now) {
                 return;
             }

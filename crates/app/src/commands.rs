@@ -75,9 +75,17 @@ pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Comma
         add("stop", "Edit code", "stop trace", "", "Actions");
         add("clear-bp", "Clear all breakpoints", "remove", "", "Actions");
     }
+    add("open", "Open file…", "file load", "", "Actions");
+    add("save", "Save file", "file write", "", "Actions");
+    add("save-as", "Save file as…", "file write", "", "Actions");
     if edit {
-        add("open", "Open file…", "file load", "", "Actions");
-        add("save", "Save file…", "file write", "", "Actions");
+        add(
+            "paste",
+            "Replace with the clipboard",
+            "paste code",
+            "",
+            "Actions",
+        );
     }
     // Navigation
     if trace {

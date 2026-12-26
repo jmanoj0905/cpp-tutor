@@ -7,27 +7,6 @@ fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.01
 }
 
-/// `ub-invalid-read-5`: `topbar.run` "STOP" is [1350.8, 4, 73.2, 35];
-/// `dp-compile-error`: "VISUALIZE EXECUTION" is 205.2 wide.
-#[test]
-fn run_button_matches_site() {
-    let r = run_button(1440., "STOP");
-    assert!(close(r.left, 1350.8) && close(r.top, 4.), "{r:?}");
-    assert!(close(r.right - r.left, 73.2) && close(r.bottom - r.top, 35.));
-    let r = run_button(1280., "VISUALIZE EXECUTION");
-    assert!(close(r.right - r.left, 205.2), "{r:?}");
-    assert!(close(r.right, 1280. - 16.));
-}
-
-/// `topbar.title` "CPP-TUTOR" (13px, letter-spacing 2px) is
-/// [16, 11.75, 88.2, 19.5].
-#[test]
-fn title_matches_site() {
-    let r = title("CPP-TUTOR");
-    assert!(close(r.left, 16.) && close(r.top, 11.75), "{r:?}");
-    assert!(close(r.right - r.left, 88.2) && close(r.bottom - r.top, 19.5));
-}
-
 /// `.workspace` at 50 %: the left column (with its dotted right border)
 /// ends at 720, `divider` is [720, 44, 6, h], the right column starts at
 /// 726. `stl-node-containers-narrow` after the -360 drag: 25.2 %.

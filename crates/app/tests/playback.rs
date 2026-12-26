@@ -69,8 +69,8 @@ fn visualize_step_close_overlays_stop_and_compile_error() {
         }
         if pass == 1 {
             assert!(matches!(
-                s.run,
-                RunState::CompileError { line: Some(_), .. }
+                &s.run,
+                RunState::CompileError(e) if e.line.is_some()
             ));
             break;
         }
@@ -498,8 +498,8 @@ fn compile_error_marks_its_line_until_the_next_visualize() {
     s.source = broken.into();
     paint(&ctx, &mut s, &mut ed, vec![]);
     visualize(&mut s, &mut ed);
-    let line = match s.run {
-        RunState::CompileError { line: Some(l), .. } => l as i32,
+    let line = match &s.run {
+        RunState::CompileError(e) => e.line.unwrap() as i32,
         _ => panic!("expected a compile error, got {}", s.run.stage()),
     };
     assert_eq!(line, 10);

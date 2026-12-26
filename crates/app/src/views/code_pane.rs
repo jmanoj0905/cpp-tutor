@@ -24,8 +24,8 @@ struct Marks {
     next: Option<i32>,
     /// The line that just ran (green arrow and tint).
     just: Option<i32>,
-    /// A compile error's line, or the line a UB fault stopped on.
-    error: Option<i32>,
+    /// The lines with compile errors, or the line a UB fault stopped on.
+    errors: Vec<i32>,
     /// The editor's cursor line, while editing.
     cursor: Option<i32>,
     relative: bool,
@@ -44,7 +44,7 @@ impl Marks {
     fn fill(&self, i: i32) -> Option<Color32> {
         if !self.trace && self.cursor == Some(i) {
             Some(T::ACTIVE_LINE)
-        } else if self.error == Some(i) {
+        } else if self.errors.contains(&i) {
             Some(T::ERROR_LINE)
         } else if self.trace && self.just == Some(i) {
             Some(T::JUST_EXECUTED)
@@ -77,7 +77,27 @@ fn glyph(g: &Galley, at: Pos2, ch: usize, px: f32) -> Rect {
     Rect::from_min_size(r.min, vec2(w, geo::glyph_h(px)))
 }
 
+/// Puts the cursor where the compiler points, out of any fold. Returns the
+/// line.
+fn reveal(state: &mut AppState, editor: &mut Editor) -> Option<i32> {
+    let (line, column) = state.reveal.take()?;
+    let src = &state.source;
+    let text = src.split('\n').nth(line.checked_sub(1)? as usize)?;
+    let start = text.as_ptr() as usize - src.as_ptr() as usize;
+    let at = start + column.map_or(0, |c| runner::byte_of_column(text, c));
+    editor.model.folds.unfold_at(at);
+    editor.model.select(edit::Sel::cursor(at));
+    state.focus = state.editable();
+    Some(line as i32)
+}
+
 pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
+    // Undo does not lead back into another program.
+    let replaced = std::mem::take(&mut state.replaced);
+    if replaced {
+        *editor = Editor::default()
+    }
+    let go = reveal(state, editor);
     let px = state.settings.font_size.px() + 2.;
     let lh = geo::line_h(px);
     let trace = state.trace();
@@ -91,7 +111,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         .is_some();
     let next = state.run.session().map(|s| s.row(index).line);
     let source_id = Id::new("source");
-    if state.palette.is_none() && !state.help {
+    if !state.overlay() {
         editor_pane::find_key(ui.ctx(), &mut editor.find);
     }
     if trace {
@@ -105,10 +125,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             .checked_sub(1)
             .and_then(|i| state.run.session().map(|s| s.row(i).line))
             .filter(|_| trace),
-        error: match &state.run {
-            RunState::CompileError { line, .. } => line.map(|l| l as i32),
-            _ if ub => next,
-            _ => None,
+        errors: match &state.run {
+            RunState::CompileError(e) => e
+                .diagnostics
+                .iter()
+                .filter_map(|d| Some(d.line? as i32))
+                .collect(),
+            _ if ub => next.into_iter().collect(),
+            _ => vec![],
         },
         cursor,
         relative: state.settings.line_numbers == LineNumbers::Relative,
@@ -127,301 +151,305 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
     let row_count = rows.iter().flatten().count().max(1);
     let mut matches = 0;
     let mut refocus = false;
-    ScrollArea::both()
+    let mut scroll = ScrollArea::both()
         .id_salt(("code", trace))
-        .auto_shrink([false, false])
-        .show_viewport(ui, |ui, viewport| {
-            let o = ui.cursor().min;
-            let clip = ui.clip_rect();
-            let outer = state.scene.clip(clip);
-            let text_x = g.width + geo::LINE_PAD_LEFT;
-            let galley = editor.galley(ui, lang, &state.source, px);
-            let width = (galley.size().x + text_x + 2.).max(pane.width());
-            let height = (row_count as f32 * lh + 2. * geo::PAD_Y).max(pane.height());
-            let row_of = |i: i32| rows.get(i as usize - 1).copied().flatten();
-            // Line `i`'s top, on its display row.
-            let top = |i: i32| geo::line_top(o.y, row_of(i).unwrap_or(0) as i32 + 1, px);
-            // The line box right of the gutter (it scrolls sideways under it).
-            let row = |i: i32| {
-                Rect::from_min_size(pos2(o.x + g.width, top(i)), vec2(width - g.width, lh))
-            };
-            let first_row = ((viewport.top() - geo::PAD_Y) / lh).floor().max(0.) as usize;
-            let last_row = ((viewport.bottom() - geo::PAD_Y) / lh).ceil().max(0.) as usize;
-            // The lines drawn: shown, and on a row in view.
-            let shown: Vec<i32> = (1..=lines as i32)
-                .filter(|&i| row_of(i).is_some_and(|r| r >= first_row && r <= last_row))
-                .collect();
+        .auto_shrink([false, false]);
+    if replaced {
+        scroll = scroll.scroll_offset(Vec2::ZERO)
+    }
+    scroll.show_viewport(ui, |ui, viewport| {
+        let o = ui.cursor().min;
+        let clip = ui.clip_rect();
+        let outer = state.scene.clip(clip);
+        let text_x = g.width + geo::LINE_PAD_LEFT;
+        let galley = editor.galley(ui, lang, &state.source, px);
+        let width = (galley.size().x + text_x + 2.).max(pane.width());
+        let height = (row_count as f32 * lh + 2. * geo::PAD_Y).max(pane.height());
+        let row_of = |i: i32| rows.get(i as usize - 1).copied().flatten();
+        // Line `i`'s top, on its display row.
+        let top = |i: i32| geo::line_top(o.y, row_of(i).unwrap_or(0) as i32 + 1, px);
+        // The line box right of the gutter (it scrolls sideways under it).
+        let row =
+            |i: i32| Rect::from_min_size(pos2(o.x + g.width, top(i)), vec2(width - g.width, lh));
+        let first_row = ((viewport.top() - geo::PAD_Y) / lh).floor().max(0.) as usize;
+        let last_row = ((viewport.bottom() - geo::PAD_Y) / lh).ceil().max(0.) as usize;
+        if let Some(i) = go {
+            let edge = Rect::from_min_size(pos2(clip.left(), top(i)), vec2(1., lh));
+            ui.scroll_to_rect(edge, Some(Align::Center))
+        }
+        // The lines drawn: shown, and on a row in view.
+        let shown: Vec<i32> = (1..=lines as i32)
+            .filter(|&i| row_of(i).is_some_and(|r| r >= first_row && r <= last_row))
+            .collect();
 
-            // Under the text: the line tints, then (filled in once the
-            // text is laid out) the find matches and bracket marks.
-            for &i in &shown {
-                if let Some(c) = marks.fill(i) {
-                    ui.painter().rect_filled(row(i), 0., c);
-                }
+        // Under the text: the line tints, then (filled in once the
+        // text is laid out) the find matches and bracket marks.
+        for &i in &shown {
+            if let Some(c) = marks.fill(i) {
+                ui.painter().rect_filled(row(i), 0., c);
             }
-            let under = ui.painter().add(Shape::Noop);
+        }
+        let under = ui.painter().add(Shape::Noop);
 
-            // The text: the editor while editing, else the read-only galley.
-            let text_at = pos2(o.x + text_x, o.y + geo::PAD_Y);
-            let mut focused = false;
-            let (galley, galley_at) = if state.editable() {
-                let keys = state.palette.is_none() && !state.help;
-                let size = vec2(width - text_x, height - 2. * geo::PAD_Y);
-                let (changed, out) = ui
-                    .scope(|ui| {
-                        let v = ui.visuals_mut();
-                        v.selection.bg_fill = T::SELECTION;
-                        v.text_cursor.stroke = Stroke::new(1., T::CARET);
-                        editor.edit(
-                            ui,
-                            &mut state.source,
-                            lang,
-                            Rect::from_min_size(text_at, size),
-                            px,
-                            source_id,
-                            keys,
-                        )
-                    })
-                    .inner;
-                if state.focus && keys {
-                    out.response.request_focus();
-                    state.focus = false;
-                }
-                focused = out.response.has_focus();
-                let mut changed = changed;
-                if focused {
-                    changed |= editor.completion_list(
+        // The text: the editor while editing, else the read-only galley.
+        let text_at = pos2(o.x + text_x, o.y + geo::PAD_Y);
+        let mut focused = false;
+        let (galley, galley_at) = if state.editable() {
+            let keys = !state.overlay();
+            let size = vec2(width - text_x, height - 2. * geo::PAD_Y);
+            let (changed, out) = ui
+                .scope(|ui| {
+                    let v = ui.visuals_mut();
+                    v.selection.bg_fill = T::SELECTION;
+                    v.text_cursor.stroke = Stroke::new(1., T::CARET);
+                    editor.edit(
                         ui,
                         &mut state.source,
-                        &out.galley,
-                        out.galley_pos,
+                        lang,
+                        Rect::from_min_size(text_at, size),
                         px,
-                        &mut state.scene,
-                    );
+                        source_id,
+                        keys,
+                    )
+                })
+                .inner;
+            if state.focus && keys {
+                out.response.request_focus();
+                state.focus = false;
+            }
+            focused = out.response.has_focus();
+            let mut changed = changed;
+            if focused {
+                changed |= editor.completion_list(
+                    ui,
+                    &mut state.source,
+                    &out.galley,
+                    out.galley_pos,
+                    px,
+                    &mut state.scene,
+                );
+            } else {
+                // `closeOnBlur`.
+                editor.model.completion = None;
+            }
+            if changed {
+                state.run = RunState::Idle;
+                state.edited()
+            }
+            (out.galley, out.galley_pos)
+        } else {
+            ui.allocate_rect(Rect::from_min_size(o, vec2(width, height)), Sense::hover());
+            ui.painter().galley(text_at, galley.clone(), T::INK);
+            (galley, text_at)
+        };
+        let src = &state.source;
+        let folds_now = &editor.model.folds;
+        let mut tints = vec![];
+        // The browser's find: every match yellow, the current orange.
+        if editor.find.open {
+            let display = galley.text();
+            let found = edit::find_all(display, &editor.find.query);
+            matches = found.len();
+            // Byte ranges to char indices in one pass (matches are in
+            // order and never overlap).
+            let (mut byte, mut chars) = (0, 0);
+            let mut to_char = |at: usize| {
+                chars += display[byte..at].chars().count();
+                byte = at;
+                chars
+            };
+            let spans: Vec<(usize, usize)> = found
+                .iter()
+                .map(|&(a, b)| (to_char(a), to_char(b)))
+                .collect();
+            for (k, &(ca, cb)) in spans.iter().enumerate() {
+                let r0 = glyph(&galley, galley_at, ca, px);
+                let r1 = glyph(&galley, galley_at, cb - 1, px);
+                let r = Rect::from_min_max(r0.min, pos2(r1.right(), r0.bottom()));
+                let active = k == editor.find.active.min(matches - 1);
+                let c = if active {
+                    T::FIND_ACTIVE
                 } else {
-                    // `closeOnBlur`.
-                    editor.model.completion = None;
-                }
-                if changed {
-                    state.run = RunState::Idle;
-                    state.edited()
-                }
-                (out.galley, out.galley_pos)
-            } else {
-                ui.allocate_rect(Rect::from_min_size(o, vec2(width, height)), Sense::hover());
-                ui.painter().galley(text_at, galley.clone(), T::INK);
-                (galley, text_at)
-            };
-            let src = &state.source;
-            let folds_now = &editor.model.folds;
-            let mut tints = vec![];
-            // The browser's find: every match yellow, the current orange.
-            if editor.find.open {
-                let display = galley.text();
-                let found = edit::find_all(display, &editor.find.query);
-                matches = found.len();
-                // Byte ranges to char indices in one pass (matches are in
-                // order and never overlap).
-                let (mut byte, mut chars) = (0, 0);
-                let mut to_char = |at: usize| {
-                    chars += display[byte..at].chars().count();
-                    byte = at;
-                    chars
+                    T::FIND_MATCH
                 };
-                let spans: Vec<(usize, usize)> = found
-                    .iter()
-                    .map(|&(a, b)| (to_char(a), to_char(b)))
-                    .collect();
-                for (k, &(ca, cb)) in spans.iter().enumerate() {
-                    let r0 = glyph(&galley, galley_at, ca, px);
-                    let r1 = glyph(&galley, galley_at, cb - 1, px);
-                    let r = Rect::from_min_max(r0.min, pos2(r1.right(), r0.bottom()));
-                    let active = k == editor.find.active.min(matches - 1);
-                    let c = if active {
-                        T::FIND_ACTIVE
-                    } else {
-                        T::FIND_MATCH
-                    };
-                    tints.push(Shape::rect_filled(r, 0., c));
-                    if active && editor.find.reveal {
-                        ui.scroll_to_rect(r, Some(Align::Center));
-                        editor.find.reveal = false;
-                    }
+                tints.push(Shape::rect_filled(r, 0., c));
+                if active && editor.find.reveal {
+                    ui.scroll_to_rect(r, Some(Align::Center));
+                    editor.find.reveal = false;
                 }
             }
-            // `bracketMatching`, while the editor has focus.
-            if focused && editor.model.sel.is_empty() {
-                if let Some(m) = edit::bracket_marks(src, editor.model.sel.head) {
-                    let c = if m.matched {
-                        T::MATCHING_BRACKET
-                    } else {
-                        T::NONMATCHING_BRACKET
-                    };
-                    for at in std::iter::once(m.start).chain(m.end) {
-                        // A bracket inside a fold has no glyph of its own.
-                        let d = folds_now.to_display(src, at);
-                        if folds_now.to_source(src, d) != at {
-                            continue;
-                        }
-                        tints.push(Shape::rect_filled(glyph(&galley, galley_at, d, px), 0., c));
-                    }
-                }
-            }
-            ui.painter().set(under, Shape::Vec(tints));
-            // The fold placeholders: a dotted box round the `…`; a click
-            // unfolds.
-            let mut unfold = None;
-            let mut boxes = vec![];
-            for (f, t) in folds_now.shown() {
-                let d = folds_now.to_display(src, f);
-                let gl = glyph(&galley, galley_at, d, px);
-                // The glyph sits after the section's leading space.
-                let x = gl.right() - 0.6 * px;
-                let r = Rect::from_min_max(
-                    pos2(x - 5., gl.top()),
-                    pos2(x + 0.6 * px + 5., gl.top() + lh),
-                );
-                dotted(ui.painter(), r);
-                boxes.push((line_of(src, f), r));
-                let hit = ui
-                    .interact(r, ui.id().with(("unfold", f)), Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand);
-                if hit.clicked() {
-                    unfold = Some((f, t));
-                }
-            }
-            for (i, r) in boxes {
-                state.scene.node(
-                    || format!("code.placeholder[{i}]"),
-                    r,
-                    NodeStyle::new()
-                        .fill(T::PANEL)
-                        .border(Line::dotted(T::INK))
-                        .text("\u{2026}", FontSpec::mono(px), T::INK_SOFT),
-                );
-            }
-            if let Some((f, _)) = unfold {
-                let d = editor.model.folds.to_display(&state.source, f);
-                editor.model.folds.unfold_placeholder(&state.source, d);
-            }
-
-            // Over the text: breakpoint bars and the dead line's dimming.
-            // The site draws breakpoints in edit mode too; only a trace can
-            // make one dead (edit mode passes no dead lines).
-            let dead = if trace {
-                state.player.dead_breakpoint_lines()
-            } else {
-                Vec::new()
-            };
-            let bar = |i: i32| Rect::from_min_size(row(i).min, vec2(geo::BAR_W, lh));
-            for &i in &shown {
-                let p = ui.painter();
-                if marks.error == Some(i) {
-                    p.rect_filled(bar(i), 0., T::RED);
-                } else if state.player.breakpoints.contains(&i) {
-                    if dead.contains(&i) {
-                        // `opacity: 0.75` over the white pane.
-                        p.rect_filled(row(i), 0., T::PANEL.gamma_multiply(0.25));
-                        p.rect_filled(bar(i), 0., T::INK_SOFT.gamma_multiply(0.75));
-                    } else {
-                        p.rect_filled(bar(i), 0., T::RED);
-                    }
-                }
-            }
-            if state.scene.recording() {
-                for (n, text) in state.source.split('\n').enumerate() {
-                    let i = n as i32 + 1;
-                    if row_of(i).is_none() {
+        }
+        // `bracketMatching`, while the editor has focus.
+        if focused && editor.model.sel.is_empty() {
+            if let Some(m) = edit::bracket_marks(src, editor.model.sel.head) {
+                let c = if m.matched {
+                    T::MATCHING_BRACKET
+                } else {
+                    T::NONMATCHING_BRACKET
+                };
+                for at in std::iter::once(m.start).chain(m.end) {
+                    // A bracket inside a fold has no glyph of its own.
+                    let d = folds_now.to_display(src, at);
+                    if folds_now.to_source(src, d) != at {
                         continue;
                     }
-                    let mut style = NodeStyle::new();
-                    style.fill = marks.fill(i);
-                    if !text.trim().is_empty() {
-                        style = style.text(text, FontSpec::mono(px), T::INK);
-                    }
-                    let is_dead = dead.contains(&i);
-                    if is_dead {
-                        style.opacity = 0.75;
-                    }
+                    tints.push(Shape::rect_filled(glyph(&galley, galley_at, d, px), 0., c));
+                }
+            }
+        }
+        ui.painter().set(under, Shape::Vec(tints));
+        // The fold placeholders: a dotted box round the `…`; a click
+        // unfolds.
+        let mut unfold = None;
+        let mut boxes = vec![];
+        for (f, t) in folds_now.shown() {
+            let d = folds_now.to_display(src, f);
+            let gl = glyph(&galley, galley_at, d, px);
+            // The glyph sits after the section's leading space.
+            let x = gl.right() - 0.6 * px;
+            let r = Rect::from_min_max(
+                pos2(x - 5., gl.top()),
+                pos2(x + 0.6 * px + 5., gl.top() + lh),
+            );
+            dotted(ui.painter(), r);
+            boxes.push((line_of(src, f), r));
+            let hit = ui
+                .interact(r, ui.id().with(("unfold", f)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if hit.clicked() {
+                unfold = Some((f, t));
+            }
+        }
+        for (i, r) in boxes {
+            state.scene.node(
+                || format!("code.placeholder[{i}]"),
+                r,
+                NodeStyle::new()
+                    .fill(T::PANEL)
+                    .border(Line::dotted(T::INK))
+                    .text("\u{2026}", FontSpec::mono(px), T::INK_SOFT),
+            );
+        }
+        if let Some((f, _)) = unfold {
+            let d = editor.model.folds.to_display(&state.source, f);
+            editor.model.folds.unfold_placeholder(&state.source, d);
+        }
+
+        // Over the text: breakpoint bars and the dead line's dimming.
+        // The site draws breakpoints in edit mode too; only a trace can
+        // make one dead (edit mode passes no dead lines).
+        let dead = if trace {
+            state.player.dead_breakpoint_lines()
+        } else {
+            Vec::new()
+        };
+        let bar = |i: i32| Rect::from_min_size(row(i).min, vec2(geo::BAR_W, lh));
+        for &i in &shown {
+            let p = ui.painter();
+            if marks.errors.contains(&i) {
+                p.rect_filled(bar(i), 0., T::RED);
+            } else if state.player.breakpoints.contains(&i) {
+                if dead.contains(&i) {
+                    // `opacity: 0.75` over the white pane.
+                    p.rect_filled(row(i), 0., T::PANEL.gamma_multiply(0.25));
+                    p.rect_filled(bar(i), 0., T::INK_SOFT.gamma_multiply(0.75));
+                } else {
+                    p.rect_filled(bar(i), 0., T::RED);
+                }
+            }
+        }
+        if state.scene.recording() {
+            for (n, text) in state.source.split('\n').enumerate() {
+                let i = n as i32 + 1;
+                if row_of(i).is_none() {
+                    continue;
+                }
+                let mut style = NodeStyle::new();
+                style.fill = marks.fill(i);
+                if !text.trim().is_empty() {
+                    style = style.text(text, FontSpec::mono(px), T::INK);
+                }
+                let is_dead = dead.contains(&i);
+                if is_dead {
+                    style.opacity = 0.75;
+                }
+                state
+                    .scene
+                    .node(|| format!("code.line[{i}]"), row(i), style);
+                if marks.errors.contains(&i) {
+                    state.scene.node(
+                        || format!("code.line[{i}].inset"),
+                        bar(i),
+                        NodeStyle::new().fill(T::RED),
+                    );
+                } else if is_dead {
+                    let mut style = NodeStyle::new().fill(T::INK_SOFT);
+                    style.opacity = 0.75;
                     state
                         .scene
-                        .node(|| format!("code.line[{i}]"), row(i), style);
-                    if marks.error == Some(i) {
-                        state.scene.node(
-                            || format!("code.line[{i}].inset"),
-                            bar(i),
-                            NodeStyle::new().fill(T::RED),
-                        );
-                    } else if is_dead {
-                        let mut style = NodeStyle::new().fill(T::INK_SOFT);
-                        style.opacity = 0.75;
-                        state
-                            .scene
-                            .node(|| format!("code.dead[{i}]"), bar(i), style);
-                    } else if state.player.breakpoints.contains(&i) {
-                        state.scene.node(
-                            || format!("code.breakpoint[{i}]"),
-                            bar(i),
-                            NodeStyle::new().fill(T::RED),
-                        );
-                    }
+                        .node(|| format!("code.dead[{i}]"), bar(i), style);
+                } else if state.player.breakpoints.contains(&i) {
+                    state.scene.node(
+                        || format!("code.breakpoint[{i}]"),
+                        bar(i),
+                        NodeStyle::new().fill(T::RED),
+                    );
                 }
             }
+        }
 
-            // The gutter, stuck to the pane's left edge above the text.
-            let left = clip.left();
-            let strip =
-                Rect::from_min_max(pos2(left, clip.top()), pos2(left + g.width, clip.bottom()));
-            ui.painter()
-                .rect_filled(strip.with_max_x(strip.right() - 1.), 0., T::CODE_BG);
-            dots(
-                ui.painter(),
-                pos2(strip.right() - 1., strip.top()),
-                pos2(strip.right() - 1., strip.bottom()),
-            );
-            state.scene.node(
-                || "code.gutters".into(),
-                // As tall as the document (CodeMirror's gutters scroll with it).
-                Rect::from_min_size(pos2(pane.left(), o.y), vec2(g.width, height)),
-                NodeStyle::new().fill(T::CODE_BG).sides(
-                    Line::NONE,
-                    Line::dotted(T::INK),
-                    Line::NONE,
-                    Line::NONE,
-                ),
-            );
-            let mut toggled = None;
-            let mut fold = None;
-            for &i in &shown {
-                let folded = folds
-                    .binary_search(&(i as usize))
-                    .is_ok()
-                    .then(|| editor.model.folds.is_folded(&state.source, i as usize));
-                if gutter_row(ui, state, &marks, &g, folded, left, top(i), i, px) {
-                    fold = Some(i);
-                }
-                // In trace mode a click anywhere on a line (or its gutter)
-                // toggles a breakpoint there, and never moves the cursor.
-                if trace {
-                    let hit =
-                        Rect::from_min_max(pos2(left, top(i)), pos2(clip.right(), top(i) + lh));
-                    if ui
-                        .interact(hit, ui.id().with(("line", i)), Sense::click())
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        toggled = Some(i)
-                    }
+        // The gutter, stuck to the pane's left edge above the text.
+        let left = clip.left();
+        let strip = Rect::from_min_max(pos2(left, clip.top()), pos2(left + g.width, clip.bottom()));
+        ui.painter()
+            .rect_filled(strip.with_max_x(strip.right() - 1.), 0., T::CODE_BG);
+        dots(
+            ui.painter(),
+            pos2(strip.right() - 1., strip.top()),
+            pos2(strip.right() - 1., strip.bottom()),
+        );
+        state.scene.node(
+            || "code.gutters".into(),
+            // As tall as the document (CodeMirror's gutters scroll with it).
+            Rect::from_min_size(pos2(pane.left(), o.y), vec2(g.width, height)),
+            NodeStyle::new().fill(T::CODE_BG).sides(
+                Line::NONE,
+                Line::dotted(T::INK),
+                Line::NONE,
+                Line::NONE,
+            ),
+        );
+        let mut toggled = None;
+        let mut fold = None;
+        for &i in &shown {
+            let folded = folds
+                .binary_search(&(i as usize))
+                .is_ok()
+                .then(|| editor.model.folds.is_folded(&state.source, i as usize));
+            if gutter_row(ui, state, &marks, &g, folded, left, top(i), i, px) {
+                fold = Some(i);
+            }
+            // In trace mode a click anywhere on a line (or its gutter)
+            // toggles a breakpoint there, and never moves the cursor.
+            if trace {
+                let hit = Rect::from_min_max(pos2(left, top(i)), pos2(clip.right(), top(i) + lh));
+                if ui
+                    .interact(hit, ui.id().with(("line", i)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    toggled = Some(i)
                 }
             }
-            // A fold marker's click folds (or unfolds), and only that.
-            if let Some(i) = fold {
-                editor.model.folds.toggle_line(&state.source, i as usize);
-            } else if let Some(i) = toggled {
-                state.player.toggle_breakpoint(i)
-            }
-            state.scene.clip(outer);
-        });
+        }
+        // A fold marker's click folds (or unfolds), and only that.
+        if let Some(i) = fold {
+            editor.model.folds.toggle_line(&state.source, i as usize);
+        } else if let Some(i) = toggled {
+            state.player.toggle_breakpoint(i)
+        }
+        state.scene.clip(outer);
+    });
     if editor_pane::find_bar(ui, &mut editor.find, pane, matches, &mut state.scene) {
         refocus = true;
     }
@@ -457,7 +485,7 @@ fn gutter_row(
     }
     // The exec gutter: the error cross wins, then the red next-line arrow,
     // then the green just-executed one.
-    if marks.error == Some(i) {
+    if marks.errors.contains(&i) {
         let font = FontSpec::new(px, 700);
         let r = Rect::from_min_size(pos2(left, top), vec2(0.6 * px, 18.));
         p.text(

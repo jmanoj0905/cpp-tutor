@@ -1,5 +1,5 @@
 //! The site's shell geometry, from `legacy-web:frontend/src/index.css`: the
-//! top bar (`.topbar`, `.topbar h1`, `.run`), the workspace split
+//! top bar (this app's own), the workspace split
 //! (`.workspace`, `.left-col`, `.divider`), the stdout region and the help
 //! overlay. Pure numbers in CSS pixels (points); JetBrains Mono advances
 //! every glyph 0.6 em.
@@ -27,44 +27,74 @@ fn bar_centre_top(h: f32) -> f32 {
     (TOPBAR_H - 1. - h) / 2.
 }
 
-/// `.topbar h1`: 13px, letter-spacing 2px, line box 1.5 × 13, centred.
-pub fn title(text: &str) -> Rect {
-    let h = 13. * LINE;
-    let top = bar_centre_top(h);
-    Rect {
-        left: TOPBAR_PAD_X,
-        top,
-        right: TOPBAR_PAD_X + text_width(text.chars().count(), 13., 2.),
-        bottom: top + h,
-    }
+/// A button's width: 13px text, `pad` on each side, a 1px border.
+pub fn button_width(label: &str, pad: f32) -> f32 {
+    text_width(label.chars().count(), 13., 0.) + 2. * pad + 2.
 }
+/// The height of the top bar's buttons.
+pub const BAR_BUTTON_H: f32 = 28.;
+/// The space between two of its groups, and inside a group.
+const BAR_GAP: f32 = 12.;
+const BAR_NEAR: f32 = 6.;
 
-/// `.run`: 13px, letter-spacing 1px, padding 8px 18px, 1px border, the
-/// UA's normal line height (17px for JetBrains Mono at 13px), right-aligned
-/// in the bar. `label` is the text as drawn (uppercase).
-pub fn run_button(window_w: f32, label: &str) -> Rect {
-    let w = text_width(label.chars().count(), 13., 1.) + 2. * 18. + 2.;
-    let h = 17. + 2. * 8. + 2.;
-    let top = bar_centre_top(h);
-    Rect {
-        left: window_w - TOPBAR_PAD_X - w,
-        top,
-        right: window_w - TOPBAR_PAD_X,
-        bottom: top + h,
-    }
+/// The top bar: the file's name and the language on the left; Open, the help
+/// and the run button on the right.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopBar {
+    /// As wide as the name, or as there is room for.
+    pub name: Rect,
+    /// C, then C++, sharing an edge.
+    pub languages: [Rect; 2],
+    /// What is left between the two sides, for a word about the recording.
+    pub hint: Rect,
+    pub open: Rect,
+    pub help: Rect,
+    pub run: Rect,
 }
+/// The least a long file name is cut to.
+const NAME_MIN: f32 = 80.;
 
-/// `.trace-hint`: 0.8rem (12px) text, ending 12px (the actions' gap) left
-/// of the run button.
-pub fn trace_hint(run: Rect, text: &str) -> Rect {
-    let h = 12. * LINE;
-    let top = bar_centre_top(h);
-    let w = text_width(text.chars().count(), 12., 0.);
-    Rect {
-        left: run.left - 12. - w,
+/// The bar in a window `window_w` wide, for a name of `name` characters at
+/// 13px bold and the run button's `label`.
+pub fn top_bar(window_w: f32, name: usize, label: &str) -> TopBar {
+    let (top, bottom) = {
+        let top = bar_centre_top(BAR_BUTTON_H);
+        (top, top + BAR_BUTTON_H)
+    };
+    let mut right = window_w - TOPBAR_PAD_X;
+    let mut from_right = |w: f32, gap: f32| {
+        let r = Rect {
+            left: right - w,
+            top,
+            right,
+            bottom,
+        };
+        right = r.left - gap;
+        r
+    };
+    let run = from_right(button_width(label, 14.), BAR_NEAR);
+    let help = from_right(button_width("?", 10.), BAR_NEAR);
+    let open = from_right(button_width("Open", 10.), BAR_GAP);
+    let [c, cpp] = ["C", "C++"].map(|l| button_width(l, 8.));
+    let room = right - TOPBAR_PAD_X - BAR_GAP - c - cpp + 1.;
+    let name = text_width(name, 13., 0.).min(room.max(NAME_MIN));
+    let at = |left: f32, w: f32| Rect {
+        left,
         top,
-        right: run.left - 12.,
-        bottom: top + h,
+        right: left + w,
+        bottom,
+    };
+    let name = at(TOPBAR_PAD_X, name);
+    let first = at(name.right + BAR_GAP, c);
+    let second = at(first.right - 1., cpp);
+    let left = second.right + BAR_GAP;
+    TopBar {
+        name,
+        languages: [first, second],
+        hint: at(left, (right - left).max(0.)),
+        open,
+        help,
+        run,
     }
 }
 
@@ -232,4 +262,36 @@ pub fn flex_shrink(items: &[FlexItem], available: f32) -> Vec<f32> {
             return size;
         }
     }
+}
+
+#[test]
+fn the_top_bar_fits_every_window() {
+    for w in [740., 1024., 1440., 2560.] {
+        for name in [1, 8, 25, 200] {
+            for label in ["Visualize", "Edit code", "Stopping…"] {
+                let b = top_bar(w, name, label);
+                let row = [
+                    b.name,
+                    b.languages[0],
+                    b.languages[1],
+                    b.hint,
+                    b.open,
+                    b.help,
+                    b.run,
+                ];
+                assert_eq!(row[0].left, TOPBAR_PAD_X);
+                assert_eq!(b.run.right, w - TOPBAR_PAD_X);
+                for p in row.windows(2) {
+                    assert!(p[0].right <= p[1].left + 1., "{w} {name} {label}: {p:?}");
+                }
+                assert!(
+                    b.name.right - b.name.left >= text_width(name, 13., 0.).min(NAME_MIN) - 0.01
+                );
+            }
+        }
+    }
+    // A short name takes what it needs, and the language follows it.
+    let b = top_bar(1440., 11, "Visualize");
+    assert!((b.name.right - 16. - 11. * 7.8).abs() < 0.01);
+    assert_eq!(b.languages[0].left, b.name.right + 12.);
 }
