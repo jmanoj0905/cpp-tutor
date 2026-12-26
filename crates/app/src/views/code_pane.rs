@@ -12,20 +12,22 @@ use crate::{
     scene::{FontSpec, Line, NodeStyle},
     settings::LineNumbers,
     state::AppState,
-    theme::{css_text, dots, dotted, Theme as T},
+    theme::{css_text, dots, dotted, dotted_in, Theme as T},
 };
 use eframe::egui::{text::CCursor, *};
-use layout::code::{self as geo, Gutter};
+use layout::code::{self as geo, Gutter, Tag};
 
 /// What the gutter and the line decorations show.
 struct Marks {
     trace: bool,
-    /// The line about to run (red arrow).
+    /// The line about to run (ink arrow and bar, "next").
     next: Option<i32>,
-    /// The line that just ran (green arrow and tint).
+    /// The line that just ran (green arrow and tint, "ran").
     just: Option<i32>,
     /// The lines with compile errors, or the line a UB fault stopped on.
     errors: Vec<i32>,
+    /// The next line is the one the program broke on.
+    broke: bool,
     /// The editor's cursor line, while editing.
     cursor: Option<i32>,
     relative: bool,
@@ -38,6 +40,9 @@ impl Marks {
         } else {
             self.cursor
         }
+    }
+    fn tag(&self, i: i32) -> Option<Tag> {
+        Tag::of(i, self.just, self.next, self.broke).filter(|_| self.trace)
     }
     /// `.cm-activeLine` (editing) over `.cm-error-line` over
     /// `.cm-just-executed`, as the cascade orders them.
@@ -134,6 +139,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             _ if ub => next.into_iter().collect(),
             _ => vec![],
         },
+        broke: ub,
         cursor,
         relative: state.settings.line_numbers == LineNumbers::Relative,
     };
@@ -163,7 +169,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         let outer = state.scene.clip(clip);
         let text_x = g.width + geo::LINE_PAD_LEFT;
         let galley = editor.galley(ui, lang, &state.source, px);
-        let width = (galley.size().x + text_x + 2.).max(pane.width());
+        let room = if trace { geo::TAG_ROOM } else { 2. };
+        let width = (galley.size().x + text_x + room).max(pane.width());
         let height = (row_count as f32 * lh + 2. * geo::PAD_Y).max(pane.height());
         let row_of = |i: i32| rows.get(i as usize - 1).copied().flatten();
         // Line `i`'s top, on its display row.
@@ -335,9 +342,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             editor.model.folds.unfold_placeholder(&state.source, d);
         }
 
-        // Over the text: breakpoint bars and the dead line's dimming.
-        // The site draws breakpoints in edit mode too; only a trace can
-        // make one dead (edit mode passes no dead lines).
+        // Over the text: the next line's ink bar, breakpoint bars and the
+        // dead line's dimming. Breakpoints show in edit mode too; only a
+        // trace can make one dead.
         let dead = if trace {
             state.player.dead_breakpoint_lines()
         } else {
@@ -354,8 +361,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     p.rect_filled(row(i), 0., T::PANEL.gamma_multiply(0.25));
                     p.rect_filled(bar(i), 0., T::INK_SOFT.gamma_multiply(0.75));
                 } else {
-                    p.rect_filled(bar(i), 0., T::RED);
+                    p.rect_filled(bar(i), 0., T::BLUE);
                 }
+            }
+            // A breakpoint there still has its dot.
+            if matches!(marks.tag(i), Some(Tag::Next | Tag::RanNext)) {
+                ui.painter().rect_filled(bar(i), 0., T::INK);
             }
         }
         if state.scene.recording() {
@@ -392,7 +403,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     state.scene.node(
                         || format!("code.breakpoint[{i}]"),
                         bar(i),
-                        NodeStyle::new().fill(T::RED),
+                        NodeStyle::new().fill(T::BLUE),
+                    );
+                }
+                if matches!(marks.tag(i), Some(Tag::Next | Tag::RanNext)) {
+                    state.scene.node(
+                        || format!("code.next[{i}]"),
+                        bar(i),
+                        NodeStyle::new().fill(T::INK),
                     );
                 }
             }
@@ -429,6 +447,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             if gutter_row(ui, state, &marks, &g, folded, left, top(i), i, px) {
                 fold = Some(i);
             }
+            if state.player.breakpoints.contains(&i) {
+                let (x, y, r) = geo::dot(left, top(i), px);
+                let at = pos2(x, y);
+                if dead.contains(&i) {
+                    let line = Stroke::new(1., T::INK_SOFT);
+                    ui.painter().circle_stroke(at, r, line);
+                } else {
+                    ui.painter().circle_filled(at, r, T::BLUE);
+                }
+            }
+            if let Some(tag) = marks.tag(i) {
+                tag_box(ui, state, tag, clip.right(), top(i), px);
+            }
             // In trace mode a click anywhere on a line (or its gutter)
             // toggles a breakpoint there, and never moves the cursor.
             if trace {
@@ -458,6 +489,28 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
     }
 }
 
+/// "ran" and "next" at the right end of their lines, over the text, which
+/// can scroll clear of them.
+fn tag_box(ui: &Ui, state: &mut AppState, tag: Tag, right: f32, top: f32, px: f32) {
+    let (x, y, w, h) = tag.rect(right, top, px);
+    let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
+    let (fill, color) = match tag {
+        Tag::Ran => (T::PANEL, T::GREEN),
+        Tag::Next | Tag::RanNext => (T::INK, T::WHITE),
+        Tag::Error => (T::RED, T::WHITE),
+    };
+    let font = FontSpec::new(geo::TAG_PX, 700);
+    let p = ui.painter();
+    p.rect_filled(r, 0., fill);
+    let mut style = NodeStyle::new().fill(fill).text(tag.text(), font, color);
+    if tag == Tag::Ran {
+        dotted_in(p, r, T::GREEN);
+        style = style.border(Line::dotted(T::GREEN));
+    }
+    css_text(p, pos2(x + 5., y), tag.text(), font, 0., h, color, None);
+    state.scene.node(|| "code.tag".into(), r, style);
+}
+
 /// One line's gutter cells: the exec marker, the number and the fold
 /// marker (`folded` is `None` on a line with nothing to fold). Returns
 /// whether the fold marker was clicked.
@@ -483,7 +536,7 @@ fn gutter_row(
             T::ACTIVE_LINE,
         );
     }
-    // The exec gutter: the error cross wins, then the red next-line arrow,
+    // The exec gutter: the error cross wins, then the ink next-line arrow,
     // then the green just-executed one.
     if marks.errors.contains(&i) {
         let font = FontSpec::new(px, 700);
@@ -502,7 +555,7 @@ fn gutter_row(
         );
     } else if marks.trace && (marks.next == Some(i) || marks.just == Some(i)) {
         let (id, color) = if marks.next == Some(i) {
-            ("code.marker.next", T::RED)
+            ("code.marker.next", T::INK)
         } else {
             ("code.marker.prev", T::GREEN)
         };

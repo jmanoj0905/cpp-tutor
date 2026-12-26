@@ -82,6 +82,62 @@ pub fn arrow_box(left: f32, top: f32, px: f32) -> (f32, f32, f32, f32) {
     )
 }
 
+/// The word at the right end of a line while playing back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tag {
+    /// The line the last step ran.
+    Ran,
+    /// The line about to run.
+    Next,
+    /// Both: a loop on one line, say.
+    RanNext,
+    /// The line the program broke on.
+    Error,
+}
+impl Tag {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Ran => "ran",
+            Self::Next => "next",
+            Self::RanNext => "ran \u{b7} next",
+            Self::Error => "error",
+        }
+    }
+    /// `line`'s tag, given the line that just ran, the next one, and whether
+    /// the program broke on the next one.
+    pub fn of(line: i32, just: Option<i32>, next: Option<i32>, broke: bool) -> Option<Self> {
+        match (just == Some(line), next == Some(line)) {
+            (_, true) if broke => Some(Self::Error),
+            (true, true) => Some(Self::RanNext),
+            (false, true) => Some(Self::Next),
+            (true, false) => Some(Self::Ran),
+            (false, false) => None,
+        }
+    }
+    /// The tag's box on a line whose top is `top`, against the pane's right
+    /// edge: (left, top, width, height).
+    pub fn rect(self, right: f32, top: f32, px: f32) -> (f32, f32, f32, f32) {
+        let w = self.text().chars().count() as f32 * 0.6 * TAG_PX + 10.;
+        (
+            right - TAG_RIGHT - w,
+            top + (line_h(px) - TAG_H) / 2.,
+            w,
+            TAG_H,
+        )
+    }
+}
+pub const TAG_PX: f32 = 10.;
+pub const TAG_H: f32 = 15.;
+/// Kept free right of a tag, for the scroll bar.
+pub const TAG_RIGHT: f32 = 12.;
+/// What the text gets to scroll clear of the widest tag.
+pub const TAG_ROOM: f32 = 10. * 0.6 * TAG_PX + 10. + TAG_RIGHT + 8.;
+/// The centre and radius of a breakpoint's dot in the exec gutter, right of
+/// the arrow.
+pub fn dot(left: f32, top: f32, px: f32) -> (f32, f32, f32) {
+    (left + EXEC_W - 4., top + line_h(px) / 2., 2.5)
+}
+
 /// The relative gutter's current line: the just-executed line, else the
 /// next one (`exec?.justExecuted ?? exec?.next`).
 pub fn current_line(just_executed: Option<i32>, next: Option<i32>) -> Option<i32> {

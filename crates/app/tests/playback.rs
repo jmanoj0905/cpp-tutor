@@ -349,7 +349,7 @@ fn relative_line_numbers_match_site() {
     assert!(find(&nodes, "code.marker.prev").is_none());
     // Later: the just-executed line is current (bold ink, its own number),
     // every other line shows its distance; green arrow and tint on it, the
-    // red arrow on the next line.
+    // ink arrow on the next line, and the two words saying so.
     let k = (2..session.rows())
         .find(|&i| session.row(i).line != session.row(i - 1).line)
         .unwrap();
@@ -373,9 +373,35 @@ fn relative_line_numbers_match_site() {
     let prev = get(&nodes, "code.marker.prev");
     assert!(inside(prev, just));
     assert_eq!(prev.color.as_deref(), Some(css(Theme::GREEN).as_str()));
-    let red = get(&nodes, "code.marker.next");
-    assert!(inside(red, next));
-    assert_eq!(red.color.as_deref(), Some(css(Theme::RED).as_str()));
+    let arrow = get(&nodes, "code.marker.next");
+    assert!(inside(arrow, next));
+    assert_eq!(arrow.color.as_deref(), Some(css(Theme::INK).as_str()));
+    let tags = |nodes: &[Node]| -> Vec<Node> {
+        let tags = nodes.iter().filter(|n| n.id == "code.tag");
+        tags.cloned().collect()
+    };
+    for tag in tags(&nodes) {
+        let line = match tag.text.as_deref() {
+            Some("ran") => just,
+            Some("next") => next,
+            other => panic!("{other:?}"),
+        };
+        assert!(inside(&tag, line));
+    }
+    assert_eq!(tags(&nodes).len(), 2);
+    assert_eq!(
+        get(&nodes, &format!("code.next[{next}]")).fill,
+        Some(css(Theme::INK))
+    );
+    // One line that both ran and runs next has one word for it.
+    let same = (1..session.rows())
+        .find(|&i| session.row(i).line == session.row(i - 1).line)
+        .unwrap();
+    s.player.goto(same);
+    let again = tags(&scene(&ctx, &mut s, &mut ed));
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].text.as_deref(), Some("ran \u{b7} next"));
+    s.player.goto(k);
     let tint = |nodes: &[Node], line: i32| get(nodes, &format!("code.line[{line}]")).fill.clone();
     assert_eq!(tint(&nodes, just), Some(css(Theme::JUST_EXECUTED)));
     assert_eq!(tint(&nodes, next), None, "the next line is not tinted");
@@ -409,12 +435,15 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
         find(&nodes, "vcr.clear").is_none(),
         "no Clear without breakpoints"
     );
-    // A click on a line in trace mode toggles a breakpoint: a 3px red bar.
+    // A click on a line in trace mode toggles a breakpoint: a 3px blue bar.
     click_node(&ctx, &mut s, &mut ed, "code.line[7]");
     assert!(s.player.breakpoints.contains(&7));
     let nodes = scene(&ctx, &mut s, &mut ed);
     let bar = get(&nodes, "code.breakpoint[7]");
-    assert_eq!((bar.rect[2], bar.fill.clone()), (3., Some(css(Theme::RED))));
+    assert_eq!(
+        (bar.rect[2], bar.fill.clone()),
+        (3., Some(css(Theme::BLUE)))
+    );
     assert_eq!(bar.rect[0], get(&nodes, "code.line[7]").rect[0]);
     // One tick per step on the line.
     let ticks: Vec<&Node> = nodes
@@ -466,7 +495,7 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
     let nodes = scene(&ctx, &mut s, &mut ed);
     for line in [2, 7] {
         let bar = get(&nodes, &format!("code.breakpoint[{line}]"));
-        assert_eq!(bar.fill, Some(css(Theme::RED)));
+        assert_eq!(bar.fill, Some(css(Theme::BLUE)));
         assert_eq!(get(&nodes, &format!("code.line[{line}]")).opacity, 1.);
     }
     assert!(find(&nodes, "code.dead[2]").is_none());
