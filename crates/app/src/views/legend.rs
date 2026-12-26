@@ -95,7 +95,7 @@ fn memory() -> Vec<Entry> {
             "a valid pointer: the address it holds",
         ),
         entry(
-            Swatch::Text("null", T::INK),
+            Swatch::Text("0x0 null", T::INK),
             "a null pointer: points to nothing",
         ),
         entry(
@@ -103,16 +103,16 @@ fn memory() -> Vec<Entry> {
             "its memory was freed, at the step shown",
         ),
         entry(
-            Swatch::Text("not set", T::RED),
-            "not set yet: holds a leftover value",
+            Swatch::Text("not set yet", T::GUTTER),
+            "not set yet: nothing was stored in it",
         ),
         entry(
-            Swatch::Text("end", T::BLUE),
-            "one past the end: not to be read",
+            Swatch::Text("one past the end", T::BLUE),
+            "one past the end of an array: not to be read",
         ),
         entry(
-            Swatch::Text("?", T::RED),
-            "unknown: where it leads is not recorded",
+            Swatch::Text("unknown", T::RED),
+            "unknown: nothing recorded is at that address",
         ),
     ]
 }

@@ -622,7 +622,7 @@ fn value(out: &mut String, m: &VisualMemory, c: &Cell, step: &dyn Fn(u32) -> Opt
             PointerState::Freed { raw } => {
                 out.push_str(" freed");
                 if let Some(n) = step(raw) {
-                    let _ = write!(out, " at step {}", n + 1);
+                    let _ = write!(out, " at step {}", crate::panels::step_number(n));
                 }
             }
             PointerState::OnePast => out.push_str(" one past the end"),
