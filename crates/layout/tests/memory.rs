@@ -77,8 +77,8 @@ fn deque() -> VisualMemory {
 }
 
 #[test]
-fn cell_padding_is_4_2() {
-    // A plain `.cell` (a heap object's) is padded 4px 2px and unbordered.
+fn cell_padding_is_4_8() {
+    // A plain `.cell` (a heap object's) is padded 4px 8px and unbordered.
     let mut m = VisualMemory::default();
     let mut b = B(&mut m);
     let x = b.cell("heap-x", "x", "1", Some("int"), Kind::Scalar);
@@ -86,7 +86,7 @@ fn cell_padding_is_4_2() {
     let l = layout_memory(&m, DATA_PX, 714., &MemoryOptions::default());
     let bx = l.boxes.iter().find(|b| b.cell == x).unwrap();
     assert_eq!(bx.border, Border::None);
-    assert!(near(bx.name_rect.left - bx.rect.left, 2.));
+    assert!(near(bx.name_rect.left - bx.rect.left, 8.));
     assert!(near(bx.name_rect.top - bx.rect.top, 4.));
     assert!(near(bx.rect.height(), 4. + 18. + 4.));
     // The heap pane's `.frame-cells` starts 10 + 16.5 + 10 + 4 down and

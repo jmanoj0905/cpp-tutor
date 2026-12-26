@@ -90,6 +90,14 @@ struct Selected {
     to: String,
 }
 
+/// A value the program has not written yet.
+fn pending(mem: &VisualMemory, c: &engine::model::Cell) -> bool {
+    matches!(
+        mem.cells.get(c.display_value),
+        "<UNINITIALIZED>" | "<UNALLOCATED>"
+    )
+}
+
 /// Paints the memory model into a scrollable canvas; returns the click's
 /// action, if any. `nudge` moves the drawing down by the fraction of a
 /// point the pane's top was snapped up by (egui scroll content starts on a
@@ -177,18 +185,18 @@ pub fn paint_with(
 
             // The panes, their titles and the divider between them.
             let stack = at(layout.stack.rect);
-            dots(
-                &painter,
-                stack.right_top() - Vec2::new(1., 0.),
-                stack.right_bottom() - Vec2::new(1., 0.),
-            );
             let none = Line::NONE;
-            rec.node(
-                || "stack".into(),
-                stack,
-                NodeStyle::new().sides(none, Line::dotted(Theme::INK), none, none),
-            );
             let empty = layout.heap.rect.width() == 0.;
+            let mut style = NodeStyle::new();
+            if !empty {
+                dots(
+                    &painter,
+                    stack.right_top() - Vec2::new(1., 0.),
+                    stack.right_bottom() - Vec2::new(1., 0.),
+                );
+                style = style.sides(none, Line::dotted(Theme::INK), none, none);
+            }
+            rec.node(|| "stack".into(), stack, style);
             if !empty {
                 rec.node(|| "heap".into(), at(layout.heap.rect), NodeStyle::new());
             }
@@ -312,11 +320,17 @@ pub fn paint_with(
                 };
                 rec.node(|| fid.clone(), r, NodeStyle::new().border(border));
                 let head = at(f.title_rect);
-                dots(
-                    &painter,
-                    head.left_bottom() - Vec2::new(0., 1.),
-                    head.right_bottom() - Vec2::new(0., 1.),
-                );
+                // A folded caller with nothing under its line is closed by
+                // its own box.
+                let ruled = !f.folded || r.bottom() > head.bottom() + 2. * k;
+                if ruled {
+                    dots(
+                        &painter,
+                        head.left_bottom() - Vec2::new(0., 1.),
+                        head.right_bottom() - Vec2::new(0., 1.),
+                    );
+                }
+                let mut summary: Vec<(&str, String, Color32)> = Vec::new();
                 let mut label = f
                     .frame
                     .map_or_else(|| name.clone(), |i| MemoryLayout::frame_name(mem, i));
@@ -343,7 +357,13 @@ pub fn paint_with(
                                 .take(2)
                             {
                                 let (v, _) = layout::value_text(mem, c);
-                                label.push_str(&format!("   {} = {v}", mem.cells.get(c.name)));
+                                let name = mem.cells.get(c.name);
+                                let color = if pending(mem, c) {
+                                    Theme::GUTTER
+                                } else {
+                                    Theme::INK
+                                };
+                                summary.push((name, format!("{name} = {v}"), color));
                             }
                         }
                         let hit = ui
@@ -406,10 +426,34 @@ pub fn paint_with(
                         }
                     },
                     head,
-                    NodeStyle::new()
-                        .sides(none, none, Line::dotted(Theme::INK), none)
-                        .text(&label, header_font, Theme::BLUE),
+                    if ruled {
+                        NodeStyle::new().sides(none, none, Line::dotted(Theme::INK), none)
+                    } else {
+                        NodeStyle::new()
+                    }
+                    .text(&label, header_font, Theme::BLUE),
                 );
+                let font = FontSpec::mono(TITLE_PX * k);
+                let gap = 16. * k;
+                let mut x = head.left() + 8. * k + layout::advance(&label) * font.size + gap;
+                for (name, text, color) in summary {
+                    let room = head.right() - 8. * k - x;
+                    if room < 40. * k {
+                        break;
+                    }
+                    let shown = fit(&text, room, font.size);
+                    let at = ERect::from_min_size(
+                        Pos2::new(x, head.top() + 4. * k),
+                        Vec2::new(layout::advance(&shown) * font.size, TITLE_PX * 1.5 * k),
+                    );
+                    css_text(&painter, at.min, &shown, font, 0., at.height(), color, None);
+                    rec.node(
+                        || format!("{fid}/summary[{name}]"),
+                        at,
+                        NodeStyle::new().text(&shown, font, color),
+                    );
+                    x = at.right() + gap;
+                }
                 if let Some(row) = f.internals {
                     let rr = at(row.rect);
                     let text = row.text();
@@ -740,11 +784,7 @@ pub fn paint_with(
                     PointerState::Unknown | PointerState::Freed { .. }
                 ) || (cell.pointer == PointerState::None
                     && cell.unresolved == Some(true));
-                let pending = matches!(
-                    mem.cells.get(cell.display_value),
-                    "<UNINITIALIZED>" | "<UNALLOCATED>"
-                );
-                let color = if pending {
+                let color = if pending(mem, cell) {
                     Theme::GUTTER
                 } else if unknown {
                     Theme::RED

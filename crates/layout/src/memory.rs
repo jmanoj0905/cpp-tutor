@@ -528,6 +528,12 @@ impl Ctx {
         }
     }
 }
+/// Shared widths of a sequence of small records: the index label, then
+/// each field's name and value.
+struct FieldColumns {
+    label: f32,
+    fields: Vec<(f32, f32)>,
+}
 #[derive(Clone, Copy)]
 struct MatrixStrip {
     pitch: f32,
@@ -602,7 +608,9 @@ fn value(out: &mut String, m: &VisualMemory, c: &Cell, step: &dyn Fn(u32) -> Opt
         if c.unresolved == Some(true) {
             out.push_str(" unknown")
         }
-    } else if sequence(m, c) || matches!(container(m, c), "map" | "unordered_map") {
+    } else if sequence(m, c)
+        || matches!(container(m, c), "map" | "unordered_map" | "stack" | "queue")
+    {
         let n = c.length.or(c.children.map(|r| r.len)).unwrap_or(0);
         let kind = container(m, c);
         if c.kind == Kind::Array {
@@ -629,6 +637,20 @@ fn value(out: &mut String, m: &VisualMemory, c: &Cell, step: &dyn Fn(u32) -> Opt
             engine::decode::stl::write_short_type(out, if name.is_empty() { kind } else { name });
         }
         let _ = write!(out, ", {n} item{}", if n == 1 { "" } else { "s" });
+        // The adaptors' notes, as part of the sentence. An empty one has
+        // no top or front to name.
+        let ends = match kind {
+            "priority_queue" => ", top is [0]",
+            "stack" => ", top is the last",
+            "queue" => ", front to back",
+            _ => "",
+        };
+        if !ends.is_empty() {
+            if n > 0 {
+                out.push_str(ends);
+            }
+            return;
+        }
     } else {
         out.push_str(plain(dv))
     }
@@ -795,11 +817,7 @@ impl Engine<'_, '_> {
         } else {
             Border::None
         };
-        let pad = if border == Border::All {
-            8. * k
-        } else {
-            2. * k
-        };
+        let pad = 8. * k;
         let cy = y + 4. * k;
         let has_port =
             c.kind == Kind::Reference && !self.no_ports && c.pointer != PointerState::OnePast;
@@ -952,6 +970,92 @@ impl Engine<'_, '_> {
             hide_head: is_pair,
         });
         r.height()
+    }
+    /// The columns that let every item of a sequence of small records read
+    /// on one line, or `None` when an item has to keep its own rows: a
+    /// field is not a plain value, an arrow lands on it, or it is too wide.
+    fn field_columns(&self, rows: std::ops::Range<u32>, w: f32) -> Option<FieldColumns> {
+        let k = self.k;
+        let mut label = 0f32;
+        let mut fields: Vec<(f32, f32)> = Vec::new();
+        for j in rows.clone() {
+            let row = self.m.cells.cell(j);
+            let cells = kids(row)?;
+            let record =
+                row.kind == Kind::Struct || matches!(container(self.m, row), "pair" | "tuple");
+            if !record || self.incoming.contains(&j) || cells.len == 0 {
+                return None;
+            }
+            if j == rows.start {
+                fields.resize(cells.len as usize, (0., 0.));
+            } else if fields.len() != cells.len as usize {
+                return None;
+            }
+            label = label.max(self.tw(self.m.cells.get(row.name), DATA_PX));
+            for (v, f) in (cells.start..).zip(&mut fields) {
+                if !self.simple(v) || self.incoming.contains(&v) {
+                    return None;
+                }
+                let c = self.m.cells.cell(v);
+                f.0 = f.0.max(self.tw(self.m.cells.get(c.name), CAPTION_PX));
+                f.1 =
+                    f.1.max(self.tw(plain(self.m.cells.get(c.display_value)), DATA_PX));
+            }
+        }
+        let label = (label + 12. * k).max(36. * k);
+        let need = |f: &(f32, f32)| f.0 + f.1 + 22. * k;
+        (!fields.is_empty() && label + fields.iter().map(need).sum::<f32>() <= w - 8. * k)
+            .then_some(FieldColumns { label, fields })
+    }
+    /// One item of a sequence of small records: `[0]  first 3  second 1`.
+    fn field_row(&mut self, j: u32, ctx: Ctx, columns: &FieldColumns, x: f32, y: f32, w: f32) {
+        let k = self.k;
+        let row = rect(x, y, w, 26. * k);
+        let line = 18. * k;
+        let blank = BoxLayout {
+            cell: j,
+            rect: row,
+            border: Border::None,
+            name_rect: Rect::default(),
+            caption: false,
+            type_rect: None,
+            value_rect: Rect::default(),
+            port: None,
+            badge: None,
+            children: None,
+            char_box: false,
+            opacity: ctx.opacity,
+            tinted: false,
+            clamped: false,
+            span: (0, 0),
+            index: None,
+            hide_head: false,
+        };
+        let cells = kids(self.m.cells.cell(j)).unwrap();
+        let mut left = x + 8. * k + columns.label;
+        for (v, &(name, value)) in (cells.start..).zip(&columns.fields) {
+            let gap = 6. * k;
+            let tile = rect(left - gap, y + k, name + gap + value + 2. * gap, 24. * k);
+            let span = self.body(v);
+            self.out.targets.insert(v, tile);
+            self.out.boxes.push(BoxLayout {
+                cell: v,
+                rect: tile,
+                name_rect: rect(left, y + 5.5 * k, name, 15. * k),
+                caption: true,
+                value_rect: rect(left + name + gap, y + 4. * k, value, line),
+                tinted: (self.opts.changed)(v),
+                span,
+                ..blank
+            });
+            left += name + value + 22. * k;
+        }
+        self.out.targets.insert(j, row);
+        self.out.boxes.push(BoxLayout {
+            name_rect: rect(x + 8. * k, y + 4. * k, columns.label - 6. * k, line),
+            children: Some((row, ChildrenKind::Bento)),
+            ..blank
+        });
     }
     fn pitch(&self, ch: CellRange) -> f32 {
         let k = self.k;
@@ -1218,8 +1322,18 @@ impl Engine<'_, '_> {
             }
             return (top - y, Matrix);
         }
+        let fields = if matches!(mode, Grid | Default) {
+            self.field_columns(ch.start..ch.start + shown as u32, w)
+        } else {
+            None
+        };
         for j in ids.take(shown) {
             let row = self.m.cells.cell(j);
+            if let Some(columns) = &fields {
+                self.field_row(j, ctx, columns, x, top, w);
+                top += 26. * k;
+                continue;
+            }
             // Scalar map entries read across in key/value order. A pointer
             // or targeted field keeps a full row and its routing channel.
             if kv && !self.incoming.contains(&j) {
@@ -1849,7 +1963,7 @@ pub fn layout_memory(
             top: y,
             right: fx + fw,
             bottom: if only_title {
-                y + header_h + px(2.)
+                y + header_h + px(1.)
             } else {
                 bottom + px(5.)
             },

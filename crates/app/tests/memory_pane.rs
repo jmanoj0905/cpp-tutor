@@ -1011,3 +1011,152 @@ fn this_shows_its_arrow_only_when_selected_and_lands_on_an_address() {
         Some("[2] 0x18")
     );
 }
+
+/// `priority_queue<pair<int, int>> v` with `rows` of (first, second).
+fn pair_queue(rows: &[(&str, &str)]) -> B {
+    let n = rows.len() as u32;
+    let mut b = vector(n);
+    let v = b.0.frames[0].cells.start;
+    let kind = b.0.cells.str("priority_queue");
+    let value =
+        b.0.cells
+            .str(&format!("priority_queue<pair<int, int>> · {n}"));
+    let note = b.0.cells.str("heap; top = [0]");
+    let c = b.0.cells.cell_mut(v);
+    c.container_kind = Some(kind);
+    c.display_value = value;
+    c.length = Some(n);
+    c.note = Some(note);
+    c.heap_kind = Some(HeapKind::Min);
+    let first = c.children.unwrap().start;
+    for (i, (a, z)) in rows.iter().enumerate() {
+        let i = i as u32;
+        let kids = b.0.cells.alloc(2);
+        let id = format!("v/{i}");
+        b.set(
+            first + i,
+            &id,
+            &format!("[{i}]"),
+            &format!("({a}, {z})"),
+            None,
+            Kind::Struct,
+        );
+        b.container(first + i, "pair", kids);
+        for (j, name, x) in [(0, "first", a), (1, "second", z)] {
+            b.set(
+                kids.start + j,
+                &format!("{id}.{name}"),
+                name,
+                x,
+                Some("int"),
+                Kind::Scalar,
+            );
+        }
+    }
+    b
+}
+
+#[test]
+fn a_queue_of_pairs_reads_one_line_per_item() {
+    let b = pair_queue(&[("3", "1"), ("16", "0")]);
+    let l = lay(&b.0);
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    let at = |id: &str| node(&nodes, &format!("frame[0:main]/v/{id}")).clone();
+    assert_eq!(
+        at("value").text.as_deref(),
+        Some("priority_queue<pair<int, int>>, 2 items, top is [0]")
+    );
+    // The pair's own text would repeat its fields.
+    assert!(nodes.iter().all(|n| n.text.as_deref() != Some("(3, 1)")));
+    let (a, z) = (at("[0]/first/value"), at("[0]/second/value"));
+    assert_eq!(
+        (a.text.as_deref(), z.text.as_deref()),
+        (Some("3"), Some("1"))
+    );
+    assert_eq!(at("[0]/first/label").text.as_deref(), Some("first"));
+    assert_eq!(a.rect[1], z.rect[1]);
+    assert_eq!(a.rect[1], at("[0]/label").rect[1]);
+    // Fields line up down the rows, and rows follow each other closely.
+    let next = at("[1]/second/value");
+    assert_eq!(next.rect[0], z.rect[0]);
+    assert!(next.rect[1] - z.rect[1] <= 26.);
+}
+
+#[test]
+fn only_the_changed_field_of_a_queue_item_is_marked() {
+    let b = pair_queue(&[("3", "1"), ("16", "0")]);
+    let second =
+        b.0.cells
+            .all_cells()
+            .iter()
+            .position(|c| b.0.cells.get(c.id) == "v/0.second")
+            .unwrap() as u32;
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            changed: &|i| i == second,
+            ..Default::default()
+        },
+    );
+    let tinted: Vec<_> = l
+        .boxes
+        .iter()
+        .filter(|b| b.tinted)
+        .map(|b| b.cell)
+        .collect();
+    assert_eq!(tinted, [second]);
+}
+
+#[test]
+fn a_changed_mark_does_not_touch_the_name() {
+    let b = pointers();
+    let l = lay(&b.0);
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    // Bordered and plain rows share one text edge.
+    let array = node(&nodes, "frame[0:main]/a/label").rect[0];
+    let plain = node(&nodes, "frame[0:main]/p/label").rect[0];
+    assert_eq!(array, plain);
+    assert!(plain - node(&nodes, "frame[0:main]/p").rect[0] >= 6.);
+}
+
+#[test]
+fn a_folded_caller_separates_its_name_from_its_values() {
+    let mut b = B::new();
+    let main = b.0.cells.alloc(2);
+    let top = b.0.cells.alloc(1);
+    b.set(main.start, "n", "n", "3", Some("int"), Kind::Scalar);
+    b.set(
+        main.start + 1,
+        "k",
+        "k",
+        "<UNINITIALIZED>",
+        Some("int"),
+        Kind::Scalar,
+    );
+    b.set(top.start, "x", "x", "1", Some("int"), Kind::Scalar);
+    b.frame("main", main);
+    b.frame("f(int)", top);
+    let l = layout_memory(&b.0, 12., 714., &MemoryOptions::default());
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    let head = node(&nodes, "frame[0:main]/header");
+    assert_eq!(head.text.as_deref(), Some("▸ main()"));
+    assert_eq!(head.color.as_deref(), Some(css(Theme::BLUE).as_str()));
+    let known = node(&nodes, "frame[0:main]/summary[n]");
+    assert_eq!(known.text.as_deref(), Some("n = 3"));
+    assert_eq!(known.color.as_deref(), Some(css(Theme::INK).as_str()));
+    let unset = node(&nodes, "frame[0:main]/summary[k]");
+    assert_eq!(unset.text.as_deref(), Some("k = not set yet"));
+    assert_eq!(unset.color.as_deref(), Some(css(Theme::GUTTER).as_str()));
+    // Its own box already closes the line.
+    assert!(head.border.is_none());
+}
+
+#[test]
+fn no_pane_rule_without_a_heap() {
+    let b = vector(2);
+    let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
+    let stack = node(&nodes, "stack");
+    assert!(stack.border.is_none());
+}
