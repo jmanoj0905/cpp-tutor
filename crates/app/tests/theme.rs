@@ -13,8 +13,8 @@ fn colour(value: &str) -> Option<Color32> {
     Some(Color32::from_rgb(byte(0), byte(2), byte(4)))
 }
 
-/// Every colour among the site's `:root` tokens (copied from the web
-/// reference by `scripts/ui-reference.sh`) has a `Theme` constant equal to it.
+/// Every colour among the site's `:root` tokens (copied from
+/// `legacy-web`) has a `Theme` constant equal to it.
 #[test]
 fn theme_matches_web_tokens() {
     let tokens: serde_json::Map<String, serde_json::Value> =

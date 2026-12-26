@@ -1,6 +1,6 @@
 //! The site's panel geometry (`legacy-web:frontend/src/index.css`): the tab
-//! strips and the UB panel. Expected numbers are the web reference capture's
-//! (`~/.cache/cpp-tutor/ui-parity/web/<case>.json`), named per assertion.
+//! strips and the UB panel. Expected numbers were measured on the site
+//! up to 0.1.0, named per assertion.
 use layout::panels::*;
 
 fn close(a: f32, b: f32) -> bool {

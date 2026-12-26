@@ -90,9 +90,13 @@ during playback. Select **Save** to export the editor contents.
 
 | Control | Action |
 | --- | --- |
-| Left / Right, Home / End | Step back, advance to the next breakpoint or step, or go to either end |
+| Left / Right, Home / End | One step back or forward, or go to either end |
+| Down / Up | Step over a call, or out of it |
 | Click a source line | Toggle a breakpoint. A hollow circle marks a line the program never reached |
-| Shift+Left / Shift+Right | Jump to a breakpoint, or step once if none remains in that direction |
+| Shift+Left / Shift+Right | Jump to the previous or next breakpoint hit |
+| Cmd+O, Cmd+S, Cmd+Shift+S | Open, save, save as |
+| Rest on a name in the code | Show its value at this step |
+| Click a reference | Show or hide its address |
 | Cmd+K or Cmd+Shift+K | Search commands, change font or line numbers, or enter a step number |
 | ? outside the editor | Show shortcuts |
 | Blue arrows on a string or string sequence | Toggle character view |
@@ -135,29 +139,26 @@ for i in 1 2 3 4 5; do "$app" --launch-probe; done
 of `tests/ui-parity/cases.json` (run from the repository root) and writes
 `<case-id>.png` and the UI parity scene `<case-id>.json`.
 `scripts/ui-parity.sh [--only <prefix,...>]` dumps every case into
-`~/.cache/cpp-tutor/ui-parity/desktop/` and compares them with the web
-reference (`cpp-tutor ui-diff`, review page `report.html`).
+`~/.cache/cpp-tutor/ui-parity/desktop/` and compares them with the
+reference scenes (`cpp-tutor ui-diff`, review page `report.html`).
 
 #### UI parity check
 
-`scripts/ui-parity.sh` checks that the desktop draws what the site draws.
-It captures the web reference into `~/.cache/cpp-tutor/ui-parity/web/` if
-it is missing (`scripts/ui-reference.sh`, which needs Chrome), rebuilds the
-bundle, renders every case in `tests/ui-parity/cases.json` with
-`--dump-scene`, and runs `cpp-tutor ui-diff`. Each case is a fixture at one
-execution point, optionally after clicks, keys or a drag. Each case id runs
-at one window size: 28 cases at 1440×900 points and the same 28 again, ids
-ending `@1280`, at 1280×800. Both sides export a scene: every visible box
-with a logical id (`topbar.run`, `frame[0:main]/dp/[3]`, `tree.node[3]`), its rectangle,
-fill, border, text, font, opacity and stacking. `ui-diff` compares them
-within ±1 pt (2 pt of width for text) and exact colours and fonts.
+`scripts/ui-parity.sh` checks that the app still draws what it drew when its
+reference scenes were accepted. It rebuilds the bundle, renders every case in
+`tests/ui-parity/cases.json` with `--dump-scene`, and runs `cpp-tutor ui-diff`
+against `tests/ui-parity/reference/`. Each case is a fixture at one execution
+point, optionally after clicks, keys or a drag: 28 cases at 1440×900 points
+and the same 28 again, ids ending `@1280`, at 1280×800. A scene is every
+visible box with a logical id (`topbar.run`, `frame[0:main]/dp/[3]`,
+`tree.node[3]`), its rectangle, fill, border, text, font, opacity and
+stacking. `ui-diff` compares them within ±1 pt (2 pt of width for text) and
+exact colours and fonts.
 
-Output, all under `~/.cache/cpp-tutor/ui-parity/`:
-
-- `web/<case>.{json,png}`: the site's scenes and screenshots.
-- `desktop/<case>.{json,png}`: the desktop's, rewritten on every run.
-- `report.html` and `heat/`: the review page, each case side by side with
-  an overlay, a difference heat map and the classified differences.
+`~/.cache/cpp-tutor/ui-parity/desktop/<case>.{json,png}` and the review page
+`report.html` beside it are rewritten on every run. After a meant change,
+look at the screenshots, run `scripts/ui-parity.sh --accept` and commit the
+new reference with the change.
 
 It exits 0 when every difference is classified, 1 when any is
 unclassified, an allowlist entry is stale or too broad, or a dump cannot
@@ -171,8 +172,8 @@ pane, the VCR, `frame[`, `tree.`) can be checked on its own. Allowlist
 entries whose id cannot fall under those prefixes are then skipped rather
 than reported stale or miscounted. All cases are still dumped.
 
-`tests/ui-parity/allowed.json` lists the differences that are meant.
-Each entry has a `case` (or `*`), a `kind` (`Geometry`, `Paint`, `Text`,
+`tests/ui-parity/allowed.json` can list differences that are meant without
+accepting them; it is empty. Each entry has a `case` (or `*`), a `kind` (`Geometry`, `Paint`, `Text`,
 `Type`, `Missing`, `Extra`, `Stacking`), an `id`, a plain `reason` and the
 `test` that pins the desktop's behaviour. The `id` is exact, `prefix/**`
 for a node and its subtree, or `name[*]` for every index of one family
@@ -190,7 +191,7 @@ every run of digits reads `#`, so the wording stays pinned while step
 numbers differ. Every entry's `test` (`file › fn`, `;`-separated) must name
 a function that exists in that file; a unit test checks it. See
 `tests/ui-parity/README.md` for the case format and `behaviour.md` for the
-interaction inventory, one row per site behaviour with its desktop test.
+interaction inventory, each behaviour with its desktop test.
 
 #### Regenerating goldens
 
@@ -224,7 +225,9 @@ display choices persist in `~/Library/Application Support/cpp-tutor/dp-chips.jso
 
 The screenshot command accepts a fixture name or source path. Steps start at
 one. Use `--view calls|log|graph` to capture the Call Tree (tree or log) or
-Graph tab instead of Memory; `shapes`, `heap` and `dp` are accepted and show
+Graph tab instead of Memory, `--legend` to open the legend, `--window WxH`
+for the size, `--break <line>` for a breakpoint, `--hover <line>:<col>` for a
+value in the code and `--no-run` for the start screen; `shapes`, `heap` and `dp` are accepted and show
 Memory, where those views now live. The review script saves seventeen PNGs under
 `~/.cache/cpp-tutor/shots`. The benchmark replays every visible step of six
 fixtures after recording each in a warm container with cache reuse disabled.

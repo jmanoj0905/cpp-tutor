@@ -719,7 +719,7 @@ fn the_last_line_is_the_end() {
     let ended = s.row(last).event == engine::steps::Event::Return;
     let mut app = App::new(s, View::Memory);
     let tags = |nodes: &[Node]| -> Vec<String> {
-        let tags = nodes.iter().filter(|n| n.id == "code.tag");
+        let tags = nodes.iter().filter(|n| n.id.starts_with("code.tag["));
         tags.map(|n| n.text.clone().unwrap()).collect()
     };
     assert!(ended);

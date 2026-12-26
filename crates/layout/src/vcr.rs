@@ -305,7 +305,7 @@ fn marks_for(n: usize) -> Vec<f32> {
 }
 
 /// The slider and the counter keep the site's places; the buttons under them
-/// are the app's own. `tests/ui-parity/allowed.json` cites this test.
+/// are the app's own.
 #[test]
 fn bar_matches_site() {
     // stl-node-containers at 1440x900: the left column is 719 wide.

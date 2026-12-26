@@ -377,7 +377,7 @@ fn relative_line_numbers_match_site() {
     assert!(inside(arrow, next));
     assert_eq!(arrow.color.as_deref(), Some(css(Theme::INK).as_str()));
     let tags = |nodes: &[Node]| -> Vec<Node> {
-        let tags = nodes.iter().filter(|n| n.id == "code.tag");
+        let tags = nodes.iter().filter(|n| n.id.starts_with("code.tag["));
         tags.cloned().collect()
     };
     for tag in tags(&nodes) {
@@ -393,14 +393,14 @@ fn relative_line_numbers_match_site() {
         get(&nodes, &format!("code.next[{next}]")).fill,
         Some(css(Theme::INK))
     );
-    // One line that both ran and runs next has one word for it.
+    // The closing brace both ran and is current at the end: one word for it.
     let same = (1..session.rows())
         .find(|&i| session.row(i).line == session.row(i - 1).line)
         .unwrap();
     s.player.goto(same);
     let again = tags(&scene(&ctx, &mut s, &mut ed));
     assert_eq!(again.len(), 1);
-    assert_eq!(again[0].text.as_deref(), Some("ran \u{b7} next"));
+    assert_eq!(again[0].text.as_deref(), Some("end"));
     s.player.goto(k);
     let tint = |nodes: &[Node], line: i32| get(nodes, &format!("code.line[{line}]")).fill.clone();
     assert_eq!(tint(&nodes, just), Some(css(Theme::JUST_EXECUTED)));

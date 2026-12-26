@@ -614,7 +614,7 @@ fn run_pairs_cases_and_reports_one_sided_ones() {
         "{report}"
     );
     assert!(
-        report.contains("unclassified lonely: case present only on the web side"),
+        report.contains("unclassified lonely: case present only in the reference"),
         "{report}"
     );
     let (report, ok) = run(&opts(&["b"])).unwrap();
@@ -873,7 +873,6 @@ fn allowlist_tests_exist() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join("tests/ui-parity/allowed.json")).unwrap();
     let allowed: Vec<Allowed> = serde_json::from_str(&text).unwrap();
-    assert!(!allowed.is_empty());
     let mut files: std::collections::HashMap<String, Vec<String>> = Default::default();
     for (i, a) in allowed.iter().enumerate() {
         let mut all_gated = true;

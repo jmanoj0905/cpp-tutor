@@ -1,6 +1,6 @@
 //! The site's shell geometry (`legacy-web:frontend/src/index.css` `.topbar`,
 //! `.run`, `.workspace`, `.divider`, `.stdout-region`, `.help-*`), checked
-//! against the web reference scenes in `~/.cache/cpp-tutor/ui-parity/web/`.
+//! against scenes captured from it, where the redesign kept them.
 use layout::shell::*;
 
 fn close(a: f32, b: f32) -> bool {

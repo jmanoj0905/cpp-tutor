@@ -108,7 +108,7 @@ fn missing_pngs_get_a_placeholder() {
     let out = dir.join("report.html");
     write_report(&out, &[case(&dir, "a")]).unwrap();
     let html = std::fs::read_to_string(&out).unwrap();
-    assert!(html.contains("no web screenshot"));
+    assert!(html.contains("no reference screenshot"));
     assert!(html.contains("no desktop screenshot"));
     assert!(!html.contains("<img"), "{html}");
     std::fs::remove_dir_all(&dir).unwrap();

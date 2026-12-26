@@ -11,7 +11,7 @@
 //!                                           (default: the six timing fixtures)
 //!   Limits, for `record` and `show`: --limits legacy|raised, or
 //!   --max-steps <n> (instructions recorded) and --display-cap <n> (rows).
-//!   cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>] [--report <out.html>]
+//!   cpp-tutor ui-diff <reference-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>] [--report <out.html>]
 //!                                           compare web and desktop UI scenes
 
 use cpp_tutor_cli::record::{record_with, Lang, LimitArgs};
@@ -25,7 +25,7 @@ const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>] [limits]\n    
                      cpp-tutor bench [--runs n] [file...]\n       \
                      cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]\n       \
                      cpp-tutor bench --scale [limits] [file...]\n       \
-                     cpp-tutor ui-diff <web-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>] [--report <out.html>]\n\
+                     cpp-tutor ui-diff <reference-dir> <desktop-dir> [--allowed <path>] [--only <prefix,...>] [--report <out.html>]\n\
                      limits: --limits legacy|raised, or --max-steps <n> and/or --display-cap <n>";
 
 fn main() -> ExitCode {

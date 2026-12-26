@@ -1,4 +1,4 @@
-//! `cpp-tutor ui-diff`: compare the web and desktop UI scenes of each case,
+//! `cpp-tutor ui-diff`: compare the reference and desktop UI scenes of each case,
 //! classify differences against the allowlist and report the rest.
 use crate::uireport::{make_heat_maps, write_report_with, CaseReport, Summary};
 use layout::scene::{Border, BorderStyle, Edge, Node, Scene};
@@ -582,9 +582,9 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
                     w.nodes.clone(),
                     true,
                 ));
-                one_sided_notes.push(format!("{case}: only on the web side"));
+                one_sided_notes.push(format!("{case}: only in the reference"));
                 lines.push(format!(
-                    "unclassified {case}: case present only on the web side"
+                    "unclassified {case}: case present only in the reference"
                 ));
             }
             (None, d) => {
@@ -615,7 +615,7 @@ pub fn run_report(opts: &Options, report: Option<&Path>) -> Result<(String, bool
     }
     for d in &r.unclassified {
         lines.push(format!(
-            "unclassified {} {} {:?}: web {} desktop {}",
+            "unclassified {} {} {:?}: reference {} desktop {}",
             d.case, d.id, d.kind, d.web, d.desktop
         ));
     }

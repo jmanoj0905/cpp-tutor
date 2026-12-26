@@ -22,10 +22,10 @@ The editor works offline. **Visualize runs C and C++ in Docker**, including comp
 
 ## Try a program
 
-1. Open the app and press **⌘ Enter** to run the pointer example. Use **Open** to load another program or paste your own. Choose **C** or **C++** in the toolbar.
-2. Step with **←** and **→** or drag the timeline. The red marker shows the next line and green marks the previous line. Click a source line to toggle a breakpoint. **Next** jumps to the next hit, then falls back to a single step.
-3. Inspect the **Memory** view or press **T** for the **Call Tree** (as a tree or a log). Linked lists, trees and tries are drawn at the top of the heap. DP tables appear inside their variable. A priority queue opens as a heap tree from its chip. Programs that use a graph also get a **Graph** tab. Clicking a node inspects it without moving playback.
-4. **Esc** closes the active popup, cancels recording or returns to editing. **⌘ K** opens commands and settings.
+1. Open the app and pick an example, use **Open**, or paste your own code. Choose **C** or **C++** beside the file name, then press **⌘ Enter**.
+2. Step with **←** and **→**, cross a call with **↓** and leave it with **↑**, or drag the timeline. The line tagged **ran** has just run and **next** runs next. Click a line to set a breakpoint, and jump between breakpoints with **⇧ ←** and **⇧ →**. Rest the pointer on a name to see its value.
+3. Inspect the **Memory** view or press **T** for the **Call Tree** (as a tree or a log). Every pointer shows its exact address, with an arrow to what it points at. Linked lists, trees and tries are drawn at the top of the heap, and DP tables inside their variable. Programs that use a graph also get a **Graph** tab. **Legend** explains the colours and marks of the view you are in. Clicking a node inspects it without moving playback.
+4. **Esc** closes the active popup, stops recording or returns to editing. **⌘ K** opens commands and settings, and **?** lists the shortcuts.
 
 Try [recursive Fibonacci](tests/fixtures/recursion/fib.cpp), [Dijkstra](tests/fixtures/graph/dijkstra.cpp) or [edit distance](tests/fixtures/dp/edit-distance.cpp). Source and output can remain in the local recording cache at `~/.cache/cpp-tutor/runs`. Avoid using secrets.
 

@@ -619,7 +619,9 @@ fn tag_box(ui: &Ui, state: &mut AppState, tag: Tag, right: f32, top: f32, px: f3
         style = style.border(Line::dotted(T::GREEN));
     }
     css_text(p, pos2(x + 5., y), tag.text(), font, 0., h, color, None);
-    state.scene.node(|| "code.tag".into(), r, style);
+    state
+        .scene
+        .node(|| format!("code.tag[{}]", tag.text()), r, style);
 }
 
 /// One line's gutter cells: the exec marker, the number and the fold

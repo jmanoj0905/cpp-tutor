@@ -208,8 +208,8 @@ pub fn write_report_with(out: &Path, cases: &[CaseReport], summary: &Summary) ->
             c.diffs.iter().filter(|(_, r)| r.is_none()).count(),
             c.diffs.iter().filter(|(_, r)| r.is_some()).count()
         );
-        s.push_str("<div class=\"panes\"><figure><figcaption>web</figcaption>");
-        s.push_str(&shot("web", &c.web_png, &base, "web"));
+        s.push_str("<div class=\"panes\"><figure><figcaption>reference</figcaption>");
+        s.push_str(&shot("reference", &c.web_png, &base, "web"));
         s.push_str("</figure><figure><figcaption>desktop</figcaption>");
         s.push_str(&shot("desktop", &c.desktop_png, &base, "desktop"));
         s.push_str("</figure>");
@@ -226,7 +226,7 @@ pub fn write_report_with(out: &Path, cases: &[CaseReport], summary: &Summary) ->
                 _ => "width:100%".to_string(),
             };
             s.push_str(&format!(
-                "<figure><figcaption>overlay</figcaption><div class=\"shot overlay\"><img src=\"{}\" alt=\"web\"><img class=\"top\" src=\"{}\" alt=\"desktop\" style=\"{};opacity:0.5\">",
+                "<figure><figcaption>overlay</figcaption><div class=\"shot overlay\"><img src=\"{}\" alt=\"reference\"><img class=\"top\" src=\"{}\" alt=\"desktop\" style=\"{};opacity:0.5\">",
                 esc(&relative(&base, &c.web_png)),
                 esc(&relative(&base, &c.desktop_png)),
                 pct(&c.desktop_png)
@@ -254,7 +254,7 @@ pub fn write_report_with(out: &Path, cases: &[CaseReport], summary: &Summary) ->
                 Some(r) => ("classified", format!(" <em>allowed: {}</em>", esc(r))),
             };
             s.push_str(&format!(
-                "<li class=\"diff {cls}\" data-id=\"{}\"><b>{}</b> <span class=\"kind\">{}</span><br><span class=\"w\">web {}</span> <span class=\"d\">desktop {}</span>{why}</li>",
+                "<li class=\"diff {cls}\" data-id=\"{}\"><b>{}</b> <span class=\"kind\">{}</span><br><span class=\"w\">reference {}</span> <span class=\"d\">desktop {}</span>{why}</li>",
                 esc(&d.id),
                 esc(&d.id),
                 kind_name(d.kind),

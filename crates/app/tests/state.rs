@@ -1842,11 +1842,7 @@ mod traced {
             let shown = find(&nodes, "stdout.text")
                 .and_then(|n| n.text.clone())
                 .unwrap_or_default();
-            assert_eq!(
-                collapse(&shown),
-                collapse(&s.stdout_at(step)),
-                "step {step}"
-            );
+            assert_eq!(collapse(&shown), collapse(s.stdout_at(step)), "step {step}");
         }
     }
 

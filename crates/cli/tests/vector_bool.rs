@@ -1,9 +1,7 @@
 //! Gate class V7, pinned without the web goldens: the engine reads
 //! `vector<bool>`'s packed bits correctly across word boundaries. The old
 //! tracer shows most of `big(70, true)` as false; the engine must show
-//! every bit true except the one `big[65] = false` cleared. The
-//! `stl-vector-bool*` allowlist entries in `tests/ui-parity/allowed.json`
-//! cite this test.
+//! every bit true except the one `big[65] = false` cleared.
 //!
 //! Records `tests/fixtures/stl/vector-bool.cpp` in the recorder image, so
 //! it runs only with `CPP_TUTOR_DOCKER=1 ... -- --ignored`.

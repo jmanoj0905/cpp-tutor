@@ -24,7 +24,7 @@ The corpora differ. The visual comparison includes a compile-error response with
 | 3 call histories | Library frames have no names in the new recorder: the ones around a `qsort` callback show as one call, "library code". Every call the library makes to `cmp` has its own box, eight in all, where the web app joined the ones at the same stack address into four. A callback written on one line also keeps a step for each call. The old stack walk split `main` in the statics and STL tree examples. Rust shows one invocation, with the previously missing return value 12 in the tree example. |
 | 1 capped Fibonacci run | Both stop at 2,000 displayed steps. Rust omits repeated line stops and reaches 448 calls and 437 returns. The web app reaches 274 calls and 259 returns. A separate recursive implementation verifies both prefixes in order, including depth and return values. This does not establish equality of the 792 unmatched timeline rows. |
 
-The desktop app now looks and behaves like the web site: the same colours, the same font (JetBrains Mono), the same boxes, arrows and spacing, and the same clicks and keys. This was checked case by case against the site at 1440×900 and 1280×800 (`scripts/ui-parity.sh`). Each of the 162 site behaviours listed in `tests/ui-parity/behaviour.md` has a passing desktop test, or is marked as web-only, desktop-only or a site bug that was not copied, with the reason. A few differences are deliberate:
+Since 0.2.0 the desktop has its own design, and the site is no longer its reference: see [what is different since 0.2.0](#since-020). Up to 0.1.0 it looked and behaved like the web site: the same colours, the same font (JetBrains Mono), the same boxes, arrows and spacing, and the same clicks and keys. This was checked case by case against the site at 1440×900 and 1280×800 (that check now compares the app with its own accepted screens). Each of the 162 site behaviours listed in `tests/ui-parity/behaviour.md` has a passing desktop test, or is marked as redesigned, web-only, desktop-only or a site bug that was not copied, with the reason. A few differences are deliberate:
 
 - The command palette (Cmd+K) is kept. The site has one in its code but never shows it.
 - Language, files and commands are also in the macOS menu bar.
@@ -39,6 +39,17 @@ The desktop app now looks and behaves like the web site: the same colours, the s
 - The desktop shows up to 200,000 steps of a run and records up to 3,000,000 instructions; the site stops at 2,000 and 30,000. All comparisons run the desktop at the site's limits (`--limits legacy`).
 - Steps show while the program is still running. The site waits for the end. Stop, or Esc, keeps what has been recorded so far.
 - A trace ends when more than 2,500 calls are open at once, and says that a recursive call may never reach its base case.
+
+### Since 0.2.0
+
+- Pointers show the exact address they hold, and their arrows end on that very element or field. Null, freed, one-past-the-end and unknown pointers say so. References say what they refer to, and show the address on a click.
+- Arrays and sequences carry an index above each element. A `bitset` is indexed from its lowest bit, as `bs[i]` is; the site numbers it from the left.
+- 64-bit integers, small enums and bit fields are exact. The site rounds integers past 2^53 and reads small enums and bit fields with their neighbours' bytes.
+- A container whose line has not run yet is "not set yet". The site shows the library's internals there.
+- Calls are labelled with the values they were passed, not with what a parameter holds later.
+- Steps are counted from 1 everywhere, line numbers are normal by default, and settings are kept.
+- Step always moves one step. Breakpoints have their own buttons, and Over and Out cross a call.
+- Every compile error is listed, with its line and a hint, and the list stays while the program is corrected.
 
 Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap.
 
