@@ -125,7 +125,15 @@ fn centre(n: &Node) -> Pos2 {
     pos2(n.rect[0] + n.rect[2] / 2., n.rect[1] + n.rect[3] / 2.)
 }
 fn lay(m: &VisualMemory) -> MemoryLayout {
-    layout_memory(m, 12., 714., &MemoryOptions::default())
+    layout_memory(
+        m,
+        12.,
+        714.,
+        &MemoryOptions {
+            caller_open: &|_| true,
+            ..Default::default()
+        },
+    )
 }
 
 /// `main` with an int array `a` (3 ints) and pointers `p` (to a[1]) and
@@ -182,11 +190,21 @@ fn pointers() -> B {
 #[test]
 fn frames_are_named_and_the_current_one_marked() {
     let b = pointers();
-    let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
+    let l = layout_memory(&b.0, 12., 714., &MemoryOptions::default());
+    let pane = Pane::new();
+    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    assert!(l.frames[0].active && l.frames[1].folded);
+    node(&nodes, "frame[0:main]/a/[2]");
+    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/p"));
+    let caller = node(&nodes, "frame[0:main]/header");
+    assert!(matches!(
+        pane.click(&b.0, &l, 0, centre(caller)),
+        Some(MemoryAction::Caller(_))
+    ));
     let head = node(&nodes, "frame[1:place(int)]/header");
-    // `.frame-name`: no fill, blue uppercase name, dotted rule below.
+    // `.frame-name`: no fill, blue function name, dotted rule below.
     assert_eq!(head.fill, None);
-    assert_eq!(head.text.as_deref(), Some("PLACE(INT)"));
+    assert_eq!(head.text.as_deref(), Some("place()"));
     assert_eq!(head.color.as_deref(), Some(css(Theme::BLUE).as_str()));
     assert_eq!(head.font.as_ref().unwrap().size, 11.);
     let current = node(&nodes, "frame[1:place(int)]").border.clone().unwrap();
@@ -197,10 +215,8 @@ fn frames_are_named_and_the_current_one_marked() {
     let older = node(&nodes, "frame[0:main]").border.clone().unwrap();
     assert_eq!(older.style, BorderStyle::Dotted);
     assert_eq!(node(&nodes, "stack.title").text.as_deref(), Some("STACK"));
-    assert_eq!(node(&nodes, "heap.title").text.as_deref(), Some("HEAP"));
-    // Side by side: the heap pane right of the 6px divider.
-    let (stack, heap) = (node(&nodes, "stack"), node(&nodes, "heap"));
-    assert_eq!(stack.rect[0] + stack.rect[2] + 6., heap.rect[0]);
+    node(&nodes, "heap.empty");
+    assert!(nodes.iter().all(|n| n.id != "divider.memory"));
 }
 
 #[test]
@@ -212,7 +228,15 @@ fn data_text_follows_the_font_size_setting() {
     let pane = Pane::new();
     let at = |size: FontSize| {
         let px = size.px();
-        let l = layout_memory(&b.0, px, 714. * px / 12., &MemoryOptions::default());
+        let l = layout_memory(
+            &b.0,
+            px,
+            714. * px / 12.,
+            &MemoryOptions {
+                caller_open: &|_| true,
+                ..Default::default()
+            },
+        );
         pane.frame(&b.0, &l, 0, vec![]).0
     };
     let base = at(FontSize::M);
@@ -266,7 +290,7 @@ fn arrows_run_from_ports_to_targets() {
 
 #[test]
 fn unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label() {
-    // Desktop-only (the site draws no arrow): a 35px dashed red tail from
+    // Desktop-only (the site draws no arrow): a short dashed red tail from
     // the dangling pointer's port. Only the value is red, as on the site.
     let b = pointers();
     let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
@@ -276,7 +300,7 @@ fn unresolved_pointer_keeps_a_dashed_red_stub_and_an_ink_label() {
         (border.style, border.color.as_str()),
         (BorderStyle::Dashed, "#d6322a")
     );
-    assert_eq!(stub.rect[2], 35.);
+    assert_eq!(stub.rect[2], layout::UNRESOLVED_STUB);
     assert_eq!(stub.text, None);
     assert_eq!(
         node(&nodes, "frame[0:main]/q/label").color.as_deref(),
@@ -297,20 +321,13 @@ fn arrows_from_suspended_frames_are_inactive_unless_selected() {
     let pane = Pane::new();
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     assert!((node(&nodes, "conn[frame[0:main]/p]").opacity - 0.38).abs() < 1e-6);
-    assert_eq!(node(&nodes, "conn[frame[1:place(int)]/r]").opacity, 1.);
+    assert_eq!(node(&nodes, "conn[frame[1:place(int)]/r]").opacity, 0.38);
     // Clicking the arrow selects it: both ends outlined, 3px, full opacity.
     let edge = layout::edges(&l, &b.0.links, layout::Point::default())
         .into_iter()
         .find(|e| e.resolved && e.inactive)
         .unwrap();
-    let mid = edge.points().map(|p| pos2(p.x, p.y));
-    let at = egui::epaint::CubicBezierShape::from_points_stroke(
-        mid,
-        false,
-        egui::Color32::TRANSPARENT,
-        egui::Stroke::NONE,
-    )
-    .sample(0.5);
+    let at = pos2(edge.ctrl[0].x, edge.ctrl[0].y);
     assert_eq!(pane.click(&b.0, &l, 0, at), None);
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     let conn = node(&nodes, "conn[frame[0:main]/p]");
@@ -319,7 +336,7 @@ fn arrows_from_suspended_frames_are_inactive_unless_selected() {
     node(&nodes, "frame[0:main]/a/[1].outline");
     // A step clears the selection, for good: stepping back to the step it
     // was made on (0 -> 1 -> 0) does not bring it back.
-    let (nodes, _) = pane.frame(&b.0, &l, 1, vec![]);
+    let (nodes, _) = pane.frame(&b.0, &l, 1, vec![Event::PointerMoved(pos2(1., 1.))]);
     assert!(nodes.iter().all(|n| !n.id.ends_with(".outline")));
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     assert!(nodes.iter().all(|n| !n.id.ends_with(".outline")));
@@ -444,13 +461,13 @@ fn vector(n: u32) -> B {
 
 #[test]
 fn more_chip_expands_a_long_container() {
-    let b = vector(12);
+    let b = vector(40);
     let pane = Pane::new();
     let l = lay(&b.0);
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     let more = node(&nodes, "frame[0:main]/v/more");
-    assert_eq!(more.text.as_deref(), Some("… 4 more"));
-    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/v/[8]"));
+    assert_eq!(more.text.as_deref(), Some(l.more[0].text().as_str()));
+    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/v/[39]"));
     assert_eq!(
         pane.click(&b.0, &l, 0, centre(more)),
         Some(MemoryAction::Expand("v".into()))
@@ -465,7 +482,7 @@ fn more_chip_expands_a_long_container() {
         },
     );
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
-    node(&nodes, "frame[0:main]/v/[11]");
+    node(&nodes, "frame[0:main]/v/[39]");
 }
 
 /// `main` holding `s`, a string of `text`.
@@ -571,7 +588,7 @@ fn strings_show_glyphs_or_stay_behind_their_chip() {
 }
 
 #[test]
-fn container_shapes_follow_the_site() {
+fn container_shapes_keep_labels_and_hierarchy() {
     // pair -> bento tiles with dimmed captions.
     let mut b = B::new();
     let top = b.0.cells.alloc(1);
@@ -652,7 +669,7 @@ fn container_shapes_follow_the_site() {
     let b = nested(&[2, 3]);
     let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
     node(&nodes, "frame[0:main]/m/[1]/[2]");
-    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/m/[1]"));
+    node(&nodes, "frame[0:main]/m/[1]/label");
     // A map -> key/value rows with a bottom rule.
     let mut b = B::new();
     let top = b.0.cells.alloc(1);
@@ -709,12 +726,13 @@ fn priority_queue_has_a_badge_and_a_tree_chip() {
 
 #[test]
 fn divider_drags_the_stack_heap_split() {
-    let b = vector(2);
+    let mut b = vector(2);
+    b.0.heap = b.0.cells.alloc(1);
     let l = lay(&b.0);
     let pane = Pane::new();
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     let start = centre(node(&nodes, "divider.memory"));
-    let to = pos2(start.x - 150., start.y);
+    let to = pos2(start.x - 120., start.y);
     let button = |pos, pressed| Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -725,7 +743,7 @@ fn divider_drags_the_stack_heap_split() {
     pane.frame(&b.0, &l, 0, vec![button(start, true)]);
     let mut last = None;
     for i in 1..=10 {
-        let p = pos2(start.x - 15. * i as f32, start.y);
+        let p = pos2(start.x - 12. * i as f32, start.y);
         if let (_, Some(a)) = pane.frame(&b.0, &l, 0, vec![Event::PointerMoved(p)]) {
             last = Some(a);
         }
@@ -824,4 +842,23 @@ fn ten_thousand_expanded_strings_stay_cheap() {
     // for a loaded machine.
     assert!(layout_ms < 80., "layout {layout_ms:.1} ms");
     assert!(paint_ms < 40., "paint {paint_ms:.1} ms");
+}
+
+#[test]
+fn full_width_running_frame_and_dense_indices() {
+    let b = vector(12);
+    let l = lay(&b.0);
+    assert_eq!(l.stack.rect.width(), 714.);
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    assert_eq!(
+        node(&nodes, "heap.empty").text.as_deref(),
+        Some("Nothing on the heap yet")
+    );
+    for i in 0..12 {
+        let id = format!("frame[0:main]/v/[{i}]");
+        let caption = node(&nodes, &format!("{id}/label"));
+        assert_eq!(caption.text.as_deref(), Some(i.to_string().as_str()));
+        assert!(caption.rect[1] < node(&nodes, &format!("{id}/value")).rect[1]);
+        assert!(!nodes.iter().any(|n| n.id == format!("{id}/type")));
+    }
 }

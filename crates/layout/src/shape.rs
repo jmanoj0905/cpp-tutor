@@ -1,7 +1,7 @@
 //! Pure layout for list, binary tree, and trie shape models.
 use std::collections::{HashMap, HashSet};
 
-pub const SNODE_H: f32 = 30.0;
+pub const SNODE_H: f32 = 42.0;
 pub const SNODE_MIN_W: f32 = 44.0;
 pub const S_H_GAP: f32 = 28.0;
 pub const S_V_GAP: f32 = 26.0;

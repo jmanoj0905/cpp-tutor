@@ -5,11 +5,41 @@ use crate::{
     theme::{css_text, dots, Theme},
 };
 use eframe::egui::{self, Color32, CursorIcon, Id, Pos2, Rect as ERect, Sense, Stroke, Vec2};
-use engine::model::{Kind, VisualMemory};
+use engine::model::{Addr, Kind, PointerState, VisualMemory};
 use layout::{
     Border, Chip, MemoryLayout, Rect, BADGE_PX, CAPTION_PX, CHIP_PX, DATA_PX, TITLE_PX,
     TITLE_SPACING, TYPE_PX,
 };
+
+fn fit(text: &str, width: f32, px: f32) -> std::borrow::Cow<'_, str> {
+    let n = ((width + 0.05) / (0.6 * px)).floor().max(0.) as usize;
+    if text.chars().count() <= n {
+        return text.into();
+    }
+    if n == 0 {
+        return "".into();
+    }
+    let mut s = text.chars().take(n - 1).collect::<String>();
+    s.push('…');
+    s.into()
+}
+fn pointer_hint(m: &VisualMemory, l: &MemoryLayout, i: u32) -> String {
+    let c = m.cells.cell(i);
+    let mut s = String::from(m.cells.get(c.name));
+    if let Some(Addr::Num(t)) = c.target_address {
+        s.push_str(&format!("  {t:#x}"))
+    }
+    if let Some(&j) = l.destinations.get(&i) {
+        s.push_str(" → ");
+        s.push_str(&l.target_name(m, j));
+    }
+    if c.is_reference {
+        s.push_str("\nClick to show or hide the address");
+    } else if l.destinations.contains_key(&i) {
+        s.push_str("\nClick to select this pointer");
+    }
+    s
+}
 
 /// What a click in the memory pane asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +50,8 @@ pub enum MemoryAction {
     Expand(String),
     /// "▸ N internals" on this frame id.
     Internals(String),
+    Caller(String),
+    Address(String),
     /// The stack/heap divider: a new share, or `None` (double click) for
     /// half and half.
     Split(Option<f32>),
@@ -155,12 +187,18 @@ pub fn paint_with(
                 stack,
                 NodeStyle::new().sides(none, Line::dotted(Theme::INK), none, none),
             );
-            rec.node(|| "heap".into(), at(layout.heap.rect), NodeStyle::new());
+            let empty = layout.heap.rect.width() == 0.;
+            if !empty {
+                rec.node(|| "heap".into(), at(layout.heap.rect), NodeStyle::new());
+            }
             let title = FontSpec::new(TITLE_PX * k, 700);
             for (id, text, r) in [
                 ("stack.title", "STACK", layout.stack.title_rect),
                 ("heap.title", "HEAP", layout.heap.title_rect),
             ] {
+                if empty && id == "heap.title" {
+                    continue;
+                }
                 let r = at(r);
                 css_text(
                     &painter,
@@ -178,30 +216,55 @@ pub fn paint_with(
                     NodeStyle::new().text(text, title, Theme::INK_SOFT),
                 );
             }
-            let divider = at(layout.divider);
-            rec.node(|| "divider.memory".into(), divider, NodeStyle::new());
-            let grip = ui
-                .interact(divider, Id::new("memory-divider"), Sense::click_and_drag())
-                .on_hover_cursor(CursorIcon::ResizeHorizontal);
-            if grip.double_clicked() {
-                action = Some(MemoryAction::Split(None));
-            } else if grip.dragged() {
-                if let Some(p) = grip.interact_pointer_pos() {
-                    let f = layout::shell::split_from_pointer(
-                        p.x,
-                        o.x,
-                        layout.content_size.0.min(width),
-                        0.2,
-                        0.8,
-                    );
-                    action = Some(MemoryAction::Split(Some(f)));
+            if empty {
+                let mut r = at(layout.stack.title_rect);
+                let text = "Nothing on the heap yet";
+                r.min.x = r.max.x - layout::advance(text) * TITLE_PX * k;
+                let font = FontSpec::mono(TITLE_PX * k);
+                css_text(
+                    &painter,
+                    r.min,
+                    text,
+                    font,
+                    0.,
+                    r.height(),
+                    Theme::INK_SOFT,
+                    None,
+                );
+                rec.node(
+                    || "heap.empty".into(),
+                    r,
+                    NodeStyle::new().text(text, font, Theme::INK_SOFT),
+                );
+            } else {
+                let divider = at(layout.divider);
+                rec.node(|| "divider.memory".into(), divider, NodeStyle::new());
+                let grip = ui
+                    .interact(divider, Id::new("memory-divider"), Sense::click_and_drag())
+                    .on_hover_cursor(CursorIcon::ResizeHorizontal)
+                    .on_hover_text("Drag to resize the stack and heap. Double-click to reset.");
+                if grip.double_clicked() {
+                    action = Some(MemoryAction::Split(None));
+                } else if grip.dragged() {
+                    if let Some(p) = grip.interact_pointer_pos() {
+                        let f = layout::shell::split_from_pointer(
+                            p.x,
+                            o.x,
+                            layout.content_size.0.min(width),
+                            0.2,
+                            0.8,
+                        );
+                        action = Some(MemoryAction::Split(Some(f)));
+                    }
                 }
             }
-
-            // Frames: the globals box first, then main upwards.
+            // Running frame first, then callers and globals.
             let header_font = FontSpec::new(TITLE_PX * k, 700);
             for f in &layout.frames {
                 let r = at(f.rect);
+                if !painter.clip_rect().intersects(r) {
+                    continue;
+                }
                 let (fid, name) = match f.frame {
                     Some(i) => {
                         let name = mem.frames.get(i).map_or("", |fr| mem.cells.get(fr.name));
@@ -228,7 +291,76 @@ pub fn paint_with(
                     head.left_bottom() - Vec2::new(0., 1.),
                     head.right_bottom() - Vec2::new(0., 1.),
                 );
-                let label = name.to_uppercase();
+                let mut label = f
+                    .frame
+                    .map_or_else(|| name.clone(), |i| MemoryLayout::frame_name(mem, i));
+                let mut hint = name;
+                if let Some(fi) = f.frame {
+                    let frame = &mem.frames[fi];
+                    if !f.active {
+                        label.insert_str(0, if f.folded { "▸ " } else { "▾ " });
+                        hint.push_str(if f.folded {
+                            "\nClick to expand this caller"
+                        } else {
+                            "\nClick to fold this caller"
+                        });
+                        if f.folded {
+                            for c in mem
+                                .cells
+                                .cells(frame.cells)
+                                .iter()
+                                .filter(|c| {
+                                    c.internal != Some(true)
+                                        && mem.cells.get(c.name) != "this"
+                                        && !c.is_reference
+                                })
+                                .take(2)
+                            {
+                                let (v, _) = layout::value_text(mem, c);
+                                label.push_str(&format!("   {} = {v}", mem.cells.get(c.name)));
+                            }
+                        }
+                        let hit = ui
+                            .interact(
+                                head,
+                                Id::new(("caller", mem.cells.get(frame.id))),
+                                Sense::click(),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(hint);
+                        if hit.clicked() {
+                            action = Some(MemoryAction::Caller(mem.cells.get(frame.id).to_owned()));
+                        }
+                    } else {
+                        ui.interact(head, Id::new(("function", fi)), Sense::hover())
+                            .on_hover_text(hint);
+                    }
+                }
+                let mut avail = head.width() - 16. * k;
+                if f.active && avail > 200. * k {
+                    let font = FontSpec::mono(TITLE_PX * k);
+                    let r = ERect::from_min_size(
+                        Pos2::new(head.right() - 82. * k, head.top() + 4. * k),
+                        Vec2::new(74. * k, 16.5 * k),
+                    );
+                    css_text(
+                        &painter,
+                        r.min,
+                        "running now",
+                        font,
+                        0.,
+                        r.height(),
+                        Theme::INK_SOFT,
+                        None,
+                    );
+                    rec.node(
+                        || format!("{fid}/running"),
+                        r,
+                        NodeStyle::new().text("running now", font, Theme::INK_SOFT),
+                    );
+                    avail -= 84. * k;
+                }
+                let label = fit(&label, avail, header_font.size);
                 css_text(
                     &painter,
                     head.min + Vec2::new(8. * k, 4. * k),
@@ -308,7 +440,8 @@ pub fn paint_with(
             };
 
             // Shape panels, under the detail cells drawn in them.
-            let mut shape_scroll: std::collections::HashMap<u32, Vec2> = Default::default();
+            let mut shape_scroll: std::collections::HashMap<u32, (Vec2, ERect)> =
+                Default::default();
             for (shape, l) in sv.shapes.iter().zip(&layout.shapes) {
                 let changes = engine::diff::ChangedSet::default();
                 let (a, offset) = super::shape_panel::paint(
@@ -327,9 +460,7 @@ pub fn paint_with(
                 if let Some(a) = a {
                     action = Some(MemoryAction::Shape(a));
                 }
-                if offset != Vec2::ZERO {
-                    shape_scroll.extend(l.nodes.iter().map(|n| (n.0, offset)));
-                }
+                shape_scroll.extend(l.nodes.iter().map(|n| (n.0, (offset, at(l.scroll)))));
             }
 
             for l in &layout.dp {
@@ -408,6 +539,8 @@ pub fn paint_with(
                 }
             }
 
+            let mut hover_cell = None;
+            let mut clicked_cell = None;
             let data = FontSpec::new(DATA_PX * k, 700);
             let line_h = 18. * k;
             for b in layout.boxes.iter().rev() {
@@ -490,101 +623,183 @@ pub fn paint_with(
                 }
                 rec.node(|| path(b.cell).to_owned(), r, style(node));
                 let name = mem.cells.get(cell.name);
-                if !name.is_empty() {
+                let index;
+                let mut label = if let Some(n) = b.index {
+                    index = n.to_string();
+                    &index
+                } else {
+                    name
+                };
+                let lower;
+                if name.starts_with("0x") && cell.source == engine::model::Source::Heap {
+                    lower = name.to_ascii_lowercase();
+                    label = &lower;
+                }
+                if !label.is_empty() && !b.hide_head {
                     let (font, color, lh) = if b.caption {
-                        (FontSpec::new(CAPTION_PX * k, 700), Theme::INK_SOFT, 15. * k)
+                        (FontSpec::mono(CAPTION_PX * k), Theme::INK_SOFT, 15. * k)
                     } else {
                         (data, Theme::INK, line_h)
                     };
                     let nr = at(b.name_rect);
-                    css_text(&painter, nr.min, name, font, 0., lh, color, None);
+                    let shown = fit(label, nr.width(), font.size);
+                    let x = if b.index.is_some() {
+                        nr.center().x - layout::advance(&shown) * font.size / 2.
+                    } else {
+                        nr.left()
+                    };
+                    css_text(
+                        &painter,
+                        Pos2::new(x, nr.top()),
+                        &shown,
+                        font,
+                        0.,
+                        lh,
+                        color,
+                        None,
+                    );
+                    if shown != label {
+                        ui.interact(nr, Id::new(("long-name", b.cell)), Sense::hover())
+                            .on_hover_text(label);
+                    }
                     rec.node(
                         || format!("{}/label", path(b.cell)),
                         nr,
-                        style(NodeStyle::new().text(name, font, color)),
+                        NodeStyle::new().text(&shown, font, color).opacity(op),
                     );
                 }
-                if let (Some(tr), Some(ty)) = (b.type_rect, cell.ty) {
-                    let ty = mem.cells.get(ty);
+                if let Some(tr) = b.type_rect {
+                    let ty = if !cell.pointer_type.is_empty() {
+                        mem.cells.get(cell.pointer_type)
+                    } else {
+                        mem.cells
+                            .get(cell.container_kind.or(cell.ty).unwrap_or_default())
+                    };
                     let tr = at(tr);
-                    crate::theme::dotted(&painter, tr);
                     let font = FontSpec::mono(TYPE_PX * k);
-                    let lines = layout::wrap_lines(ty, tr.width() - 10. * k, TYPE_PX * k);
-                    let chars: Vec<char> = ty.chars().collect();
-                    for (n, l) in lines.iter().enumerate() {
-                        let s: String = chars[l.clone()].iter().collect();
-                        css_text(
-                            &painter,
-                            tr.min + Vec2::new(5. * k, k + n as f32 * 15. * k),
-                            &s,
-                            font,
-                            0.,
-                            15. * k,
-                            Theme::INK_SOFT,
-                            None,
-                        );
+                    let shown = fit(ty, tr.width(), font.size);
+                    css_text(
+                        &painter,
+                        tr.min,
+                        &shown,
+                        font,
+                        0.,
+                        line_h,
+                        Theme::INK_SOFT,
+                        None,
+                    );
+                    if shown != ty {
+                        ui.interact(tr, Id::new(("long-type", b.cell)), Sense::hover())
+                            .on_hover_text(ty);
                     }
                     rec.node(
                         || format!("{}/type", path(b.cell)),
                         tr,
-                        style(NodeStyle::new().border(Line::dotted(Theme::INK)).text(
-                            ty,
-                            font,
-                            Theme::INK_SOFT,
-                        )),
+                        NodeStyle::new()
+                            .text(&shown, font, Theme::INK_SOFT)
+                            .opacity(op),
                     );
                 }
-                // The value: display value, then the dimmed note.
-                let (full, shown) = layout::value_text(mem, cell);
+                let full = layout.value(b);
                 let vr = at(b.value_rect);
                 let reference = cell.kind == Kind::Reference;
-                let color = if reference && cell.unresolved == Some(true) {
+                let unknown = matches!(
+                    cell.pointer,
+                    PointerState::Unknown | PointerState::Freed { .. }
+                ) || (cell.pointer == PointerState::None
+                    && cell.unresolved == Some(true));
+                let pending = matches!(
+                    mem.cells.get(cell.display_value),
+                    "<UNINITIALIZED>" | "<UNALLOCATED>"
+                );
+                let color = if pending {
+                    Theme::GUTTER
+                } else if unknown {
                     Theme::RED
                 } else if reference {
                     Theme::BLUE
                 } else {
                     Theme::INK
                 };
-                let port_w = if b.port.is_some() { 15. * k } else { 0. };
-                let chars: Vec<char> = full.chars().collect();
-                let lines: Vec<std::ops::Range<usize>> = if b.clamped || chars.is_empty() {
-                    std::iter::once(0..chars.len()).collect()
-                } else {
-                    layout::wrap_lines(&full, vr.width() - port_w, DATA_PX * k)
-                };
-                let note_font = FontSpec::mono(DATA_PX * k);
-                for (n, l) in lines.iter().enumerate() {
-                    let y = vr.top() + n as f32 * line_h;
-                    let main_end = l.end.min(shown).max(l.start);
-                    let a: String = chars[l.start..main_end].iter().collect();
-                    let x = vr.left();
-                    if !a.is_empty() {
-                        css_text(&painter, Pos2::new(x, y), &a, data, 0., line_h, color, None);
-                    }
-                    if l.end > main_end {
-                        let b2: String = chars[main_end..l.end].iter().collect();
-                        let dx = layout::advance(&a) * DATA_PX * k;
+                if !b.hide_head {
+                    let shown = if reference {
+                        std::borrow::Cow::Borrowed(full)
+                    } else {
+                        fit(full, vr.width(), data.size)
+                    };
+                    let x = if b.index.is_some() {
+                        vr.center().x - layout::advance(&shown) * data.size / 2.
+                    } else {
+                        vr.left()
+                    };
+                    let clipped = painter.with_clip_rect(painter.clip_rect().intersect(r));
+                    if b.clamped && reference {
+                        let per = ((vr.width() / (DATA_PX * k * 0.6)).floor() as usize).max(1);
+                        let mut remaining = full;
+                        let mut y = vr.top();
+                        while !remaining.is_empty() {
+                            let end = remaining
+                                .char_indices()
+                                .nth(per)
+                                .map_or(remaining.len(), |(i, _)| i);
+                            css_text(
+                                &clipped,
+                                Pos2::new(x, y),
+                                &remaining[..end],
+                                data,
+                                0.,
+                                line_h,
+                                color,
+                                None,
+                            );
+                            remaining = &remaining[end..];
+                            y += line_h;
+                        }
+                    } else {
                         css_text(
-                            &painter,
-                            Pos2::new(x + dx, y),
-                            &b2,
-                            note_font,
+                            &clipped,
+                            Pos2::new(x, vr.top()),
+                            &shown,
+                            data,
                             0.,
                             line_h,
-                            Theme::INK_SOFT,
+                            color,
                             None,
                         );
                     }
+                    rec.node(
+                        || format!("{}/value", path(b.cell)),
+                        vr,
+                        NodeStyle::new().text(&shown, data, color).opacity(op),
+                    );
+                    if reference {
+                        let resp = ui
+                            .interact(
+                                r,
+                                Id::new(("inspect-pointer", mem.cells.get(cell.id))),
+                                Sense::click(),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand);
+                        if resp.hovered() {
+                            hover_cell = Some(b.cell);
+                        }
+                        if resp.clicked() {
+                            if cell.is_reference {
+                                action = Some(MemoryAction::Address(id_of(b.cell)));
+                            } else {
+                                clicked_cell = Some(b.cell);
+                            }
+                        }
+                        resp.on_hover_text_at_pointer(pointer_hint(mem, layout, b.cell));
+                    } else if shown != full {
+                        ui.interact(vr, Id::new(("full-value", b.cell)), Sense::hover())
+                            .on_hover_text(full);
+                    }
                 }
-                rec.node(
-                    || format!("{}/value", path(b.cell)),
-                    vr,
-                    style(NodeStyle::new().text(&full, data, color)),
-                );
                 if let Some(p) = b.port {
                     let pr = at(p);
                     let mut node = NodeStyle::new();
-                    if cell.unresolved == Some(true) {
+                    if unknown {
                         painter.extend(egui::Shape::dashed_line(
                             &ring_points(pr.center(), pr.width() / 2. - 1.),
                             Stroke::new(2., Theme::RED),
@@ -639,6 +854,32 @@ pub fn paint_with(
                     );
                 }
             }
+            for &(j, r) in &layout.addresses {
+                let Some(Addr::Num(n)) = mem.cells.cell(j).address else {
+                    continue;
+                };
+                let r = at(r);
+                if !painter.clip_rect().intersects(r) {
+                    continue;
+                }
+                let address = format!("{n:#x}");
+                let font = FontSpec::mono(TYPE_PX * k);
+                css_text(
+                    &painter,
+                    r.min,
+                    &address,
+                    font,
+                    0.,
+                    r.height(),
+                    Theme::BLUE,
+                    None,
+                );
+                rec.node(
+                    || format!("{}/address", path(j)),
+                    r,
+                    NodeStyle::new().text(&address, font, Theme::BLUE),
+                );
+            }
             // Chips off screen are neither painted nor hit-tested, as boxes.
             let visible = |r: ERect| painter.clip_rect().intersects(r.expand(4.));
             // Head chips and "more" chips.
@@ -671,7 +912,7 @@ pub fn paint_with(
                         color,
                         None,
                     );
-                    response.clicked()
+                    response.on_hover_text(label).clicked()
                 };
             for c in &layout.chips {
                 let r = at(c.rect);
@@ -740,50 +981,66 @@ pub fn paint_with(
             // Pointer arrows, over everything.
             let scroll = layout::Point { x: -o.x, y: -o.y };
             let mut edges = layout::edges(layout, &mem.links, scroll);
-            // An arrow into a scrolled shape follows its node.
-            for e in &mut edges {
-                if let Some(d) = e.to_cell.and_then(|t| shape_scroll.get(&t)) {
-                    e.to = layout::Point {
-                        x: e.to.x - d.x,
-                        y: e.to.y - d.y,
-                    };
-                    let c = layout::bezier(e.from, e.to);
-                    e.ctrl = [c[1], c[2]];
+            edges.retain_mut(|e| {
+                if layout.implicit.contains(&e.from_cell)
+                    && !picked(e.from_cell)
+                    && clicked_cell != Some(e.from_cell)
+                {
+                    return false;
                 }
-            }
+                if let Some((d, clip)) = e
+                    .to_cell
+                    .and_then(|t| shape_scroll.get(layout.shape_alias.get(&t).unwrap_or(&t)))
+                {
+                    e.shape_offset(d.x, d.y);
+                    return clip.contains(Pos2::new(e.to.x, e.to.y))
+                        && clip.contains(Pos2::new(e.ctrl[2].x, e.ctrl[2].y));
+                }
+                true
+            });
+            let hovered = ui
+                .input(|i| i.pointer.hover_pos())
+                .filter(|&p| painter.clip_rect().contains(p))
+                .and_then(|p| {
+                    let point = layout::Point { x: p.x, y: p.y };
+                    edges
+                        .iter()
+                        .filter(|e| e.resolved)
+                        .map(|e| (layout::distance_to(e, point), e.from_cell))
+                        .filter(|(d, _)| *d <= 6.)
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, id)| id)
+                });
             let is_selected = |e: &layout::Edge| {
-                selected.as_ref().is_some_and(|s| {
-                    e.to_cell
-                        .is_some_and(|t| s.from == id_of(e.from_cell) && s.to == id_of(t))
-                })
+                hover_cell == Some(e.from_cell)
+                    || hovered == Some(e.from_cell)
+                    || selected
+                        .as_ref()
+                        .is_some_and(|s| s.from == mem.cells.get(mem.cells.cell(e.from_cell).id))
             };
+            if let Some(i) = hovered.filter(|_| hover_cell.is_none()) {
+                response
+                    .clone()
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text_at_pointer(pointer_hint(mem, layout, i));
+            }
             super::connectors::paint(&painter, &edges, k, &is_selected);
             if rec.recording() {
                 super::connectors::record(rec, &edges, k, &is_selected, |i| {
                     node_ids
-                        .get(&i)
+                        .get(layout.shape_alias.get(&i).unwrap_or(&i))
                         .cloned()
                         .unwrap_or_else(|| path(i).to_owned())
                 });
             }
             // A click on an arrow selects it; anywhere else clears it.
-            if response.clicked() && action.is_none() {
-                let at = response
-                    .interact_pointer_pos()
-                    .map(|p| layout::Point { x: p.x, y: p.y });
-                let hit = at.and_then(|p| {
-                    edges
-                        .iter()
-                        .filter(|e| e.resolved)
-                        .map(|e| (layout::distance_to(e, p), e))
-                        .filter(|(d, _)| *d <= 7.)
-                        .min_by(|a, b| a.0.total_cmp(&b.0))
-                        .map(|(_, e)| e)
-                });
-                let next = hit.map(|e| Selected {
-                    step,
-                    from: id_of(e.from_cell),
-                    to: e.to_cell.map(id_of).unwrap_or_default(),
+            if (response.clicked() || clicked_cell.is_some()) && action.is_none() {
+                let next = clicked_cell.or(hovered).and_then(|i| {
+                    Some(Selected {
+                        step,
+                        from: id_of(i),
+                        to: id_of(*layout.destinations.get(&i)?),
+                    })
                 });
                 ui.ctx().data_mut(|d| match next {
                     Some(s) => d.insert_temp(sel_key, s),

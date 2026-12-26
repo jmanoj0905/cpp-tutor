@@ -61,7 +61,7 @@ fn arrow(p: &Painter, from: Pos2, to: Pos2, w: f32, color: Color32) {
     }
     let s = 6. * w;
     let n = vec2(-d.y, d.x);
-    let tip = to + d * (0.1 * s);
+    let tip = to;
     let base = tip - d * s;
     p.add(Shape::convex_polygon(
         vec![tip, base + n * (s / 2.), base - n * (s / 2.)],
@@ -321,7 +321,7 @@ pub fn paint(
         let w = layout::advance(&n.label) * 12.;
         css_text(
             &p,
-            pos2(nr.center().x - w / 2., nr.center().y - 8.),
+            pos2(nr.center().x - w / 2., nr.top() + 5.),
             &n.label,
             font,
             0.,
@@ -337,6 +337,20 @@ pub fn paint(
                 .fill(fill)
                 .border(border)
                 .text(&n.label, font, T::INK)
+                .opacity(opacity),
+        );
+        let address = n.address.to_ascii_lowercase();
+        let addr = ERect::from_min_size(
+            pos2(nr.center().x - 3. * address.len() as f32, nr.top() + 22.),
+            vec2(6. * address.len() as f32, 15.),
+        );
+        let mono = FontSpec::mono(10.);
+        css_text(&p, addr.min, &address, mono, 0., 15., T::BLUE, None);
+        rec.node(
+            || format!("{id}.address"),
+            addr,
+            NodeStyle::new()
+                .text(&address, mono, T::BLUE)
                 .opacity(opacity),
         );
         if selected == Some(n.id.as_str()) {
@@ -360,7 +374,8 @@ pub fn paint(
                 Id::new(("shape-node", &n.id)),
                 Sense::click(),
             )
-            .on_hover_cursor(CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Inspect this object");
         if hit.clicked() {
             action = Some(ShapeAction::Select(n.id.clone()));
         }
