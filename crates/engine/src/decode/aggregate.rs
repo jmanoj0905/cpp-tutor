@@ -111,7 +111,11 @@ pub fn decode_struct(cx: &mut DecodeCx, at: u32, addr: u64, ty: TypeId, name: &s
         } else {
             fname
         };
-        cx.decode(kids.start + j as u32, mb.addr, fty, label);
+        let at = kids.start + j as u32;
+        match f.bits {
+            Some(bits) => super::scalar::decode_bits(cx, at, mb.addr, fty, label, bits),
+            None => cx.decode(at, mb.addr, fty, label),
+        }
     }
     if ov.is_some() {
         cx.st.node_ovs.pop();

@@ -348,13 +348,88 @@ impl Session {
         };
         let row = &self.rows[step];
         let raw = row.frame_source.get(depth).copied().unwrap_or(row.raw) as usize;
-        let pc = self.trace.step(raw).ip;
-        self.program
-            .model
-            .vars_in_scope(func, pc)
+        self.parameters_of(func, raw)
+    }
+    fn parameters_of(&self, func: crate::dwarf::FuncId, raw: usize) -> Vec<String> {
+        let model = &self.program.model;
+        model
+            .vars_in_scope(func, self.trace.step(raw).ip)
             .filter(|var| var.is_param)
-            .map(|var| self.program.model.name(var.name).to_owned())
+            .map(|var| model.name(var.name).to_owned())
             .collect()
+    }
+
+    /// The raw step where the body of the call that entered at row `step`
+    /// begins, its parameters in place; none if that was not recorded by
+    /// row `last`.
+    pub(crate) fn body_step(&self, step: usize, depth: usize, last: usize) -> Option<usize> {
+        let row = self.row(step);
+        if depth + 1 != row.frames.len() {
+            return None;
+        }
+        crate::frames::body_step(
+            &self.trace,
+            &self.program.syms,
+            step.checked_sub(1).map(|i| self.row(i).raw as usize),
+            row.raw as usize,
+            self.row(last).raw as usize,
+        )
+    }
+    /// The parameters in scope at raw step `raw` of the frame at `depth` of
+    /// row `step`.
+    pub(crate) fn parameters_at(&self, step: usize, depth: usize, raw: usize) -> Vec<String> {
+        let func = self.row(step).frames.get(depth).and_then(|f| f.func);
+        func.map_or(Vec::new(), |f| self.parameters_of(f, raw))
+    }
+    /// That frame alone, decoded from raw step `raw`.
+    pub(crate) fn frame_at(
+        &self,
+        step: usize,
+        depth: usize,
+        raw: usize,
+        arena: &mut CellArena,
+    ) -> VisualMemory {
+        let r = self.row(step);
+        let mem = self.trace.seek(raw);
+        let mut row = StepRow {
+            raw: raw as u32,
+            line: r.line,
+            event: Event::StepLine,
+            ret_value: None,
+            error: None,
+            stdout_len: r.stdout_len,
+            frames: Default::default(),
+            frame_source: Default::default(),
+        };
+        let inp = Inputs {
+            trace: &self.trace,
+            model: &self.program.model,
+            syms: &self.program.syms,
+            sites: &self.sites,
+        };
+        let f = &r.frames[depth];
+        let at = crate::frames::innermost_at(
+            inp.trace,
+            inp.model,
+            inp.syms,
+            inp.sites,
+            raw,
+            &mem,
+            f.frame_id.depth,
+        );
+        row.frames.push(match &at {
+            Some(at) => at.into(),
+            None => FrameKey {
+                location: f.location,
+                func: f.func,
+                name: &f.name,
+                frame_id: f.frame_id,
+                line: f.line,
+            },
+        });
+        row.frame_source.push(raw as u32);
+        let mut decoder = self.decoder.lock().unwrap_or_else(|p| p.into_inner());
+        decoder.decode_indexed(inp, &row, &mem, arena, true, false)
     }
 
     /// Whether the frame's first parameter is the `this` of C++.
@@ -427,12 +502,22 @@ impl Session {
         depth: usize,
         names: &[String],
     ) -> Option<Vec<i32>> {
+        let row = self.row(step);
+        let raw = row.frame_source.get(depth).copied().unwrap_or(row.raw) as usize;
+        self.integers_at(step, depth, raw, names)
+    }
+    pub(crate) fn integers_at(
+        &self,
+        step: usize,
+        depth: usize,
+        raw: usize,
+        names: &[String],
+    ) -> Option<Vec<i32>> {
         use crate::{
             frames::{frames_at, innermost_at},
             memory::Access,
         };
         let row = self.row(step);
-        let raw = row.frame_source.get(depth).copied().unwrap_or(row.raw) as usize;
         let trace = &self.trace;
         let mem = trace.seek(raw);
         let model = &self.program.model;
@@ -454,7 +539,9 @@ impl Session {
                 .into_iter()
                 .nth(depth)?
         };
-        if frame.frame_id != key.frame_id || frame.func != key.func {
+        // A call's own first row can come before its frame pointer is set.
+        let entering = row.event == Event::Call && depth + 1 == row.frames.len();
+        if frame.func != key.func || !entering && frame.frame_id != key.frame_id {
             return None;
         }
         names

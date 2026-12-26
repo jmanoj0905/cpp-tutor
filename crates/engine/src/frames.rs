@@ -346,6 +346,14 @@ impl Symbols {
         }
     }
 
+    /// Where the body of the function at `lo` begins: its parameters are in
+    /// their places from there on.
+    pub(crate) fn body_start(&self, lo: u64) -> Option<u64> {
+        let i = self.lines.partition_point(|r| r.0 <= lo);
+        let &(at, line) = self.lines.get(i)?;
+        (line != 0).then_some(at)
+    }
+
     /// The `[lo, hi)` range of the CFI entry (FDE) covering `pc`: for user
     /// code, its function.
     pub fn cfi_range(&self, pc: u64) -> Option<(u64, u64)> {
@@ -512,6 +520,34 @@ pub(crate) fn called_again(trace: &Trace, syms: &Symbols, since: usize, step: us
             && innermost_cfa(trace, syms, i)
                 .is_some_and(|cfa| innermost_cfa(trace, syms, step) == Some(cfa))
     })
+}
+
+/// The first step of the invocation running at `step` with its parameters in
+/// place and its body not begun, or as soon after as was recorded: one
+/// after `before` and up to `last`.
+pub(crate) fn body_step(
+    trace: &Trace,
+    syms: &Symbols,
+    before: Option<usize>,
+    step: usize,
+    last: usize,
+) -> Option<usize> {
+    /// Steps of the calls it makes before its own next one.
+    const FAR: usize = 4096;
+    let fde = syms.fde_at(trace.step(step).ip)?;
+    let body = syms.body_start(fde.lo)?;
+    let cfa = innermost_cfa(trace, syms, step)?;
+    let own = |i: usize| {
+        (fde.lo..fde.hi).contains(&trace.step(i).ip) && innermost_cfa(trace, syms, i) == Some(cfa)
+    };
+    let first = before.map_or(0, |b| b + 1);
+    let from = (first..step)
+        .rev()
+        .take(FAR)
+        .take_while(|&i| own(i) && trace.step(i).flags & FLAG_RET == 0)
+        .last()
+        .unwrap_or(step);
+    (from..=last.min(from + FAR)).find(|&i| trace.step(i).ip >= body && own(i))
 }
 
 /// What a walk up the stack reports, innermost frame first.

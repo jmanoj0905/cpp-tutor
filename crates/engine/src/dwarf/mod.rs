@@ -616,6 +616,7 @@ impl<'d, 'a> Builder<'d, 'a> {
                 Type::Enum {
                     name,
                     size: size.unwrap_or(4),
+                    under: self.type_attr(unit, die)?,
                 }
             }
             gimli::DW_TAG_array_type => {
@@ -718,10 +719,22 @@ impl<'d, 'a> Builder<'d, 'a> {
                         Some(v) => member_offset(v, unit.encoding()),
                         None => 0,
                     };
+                    let number = |at| -> Result<Option<u64>, DwarfError> {
+                        Ok(c.attr_value(at)?.and_then(|v| v.udata_value()))
+                    };
+                    let bits = number(gimli::DW_AT_bit_size)?;
+                    let from = number(gimli::DW_AT_data_bit_offset)?;
+                    let (offset, bits) = match (bits, from) {
+                        (Some(n @ 1..=64), Some(from)) => {
+                            (from / 8, Some(((from % 8) as u8, n as u8)))
+                        }
+                        _ => (offset, None),
+                    };
                     fields.push(Field {
                         name: fname,
                         ty,
                         offset,
+                        bits,
                     });
                 }
                 gimli::DW_TAG_template_type_parameter => {

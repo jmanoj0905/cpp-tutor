@@ -104,6 +104,7 @@ struct Leaf<'m> {
     size: u64,
     enc: u8,
     is_enum: bool,
+    signed: bool,
 }
 
 impl<'m> Leaf<'m> {
@@ -129,6 +130,7 @@ impl<'m> Leaf<'m> {
             size,
             enc,
             is_enum,
+            signed: is_enum && is_signed(m, core),
         }
     }
 
@@ -139,6 +141,7 @@ impl<'m> Leaf<'m> {
             size,
             enc,
             is_enum,
+            signed,
         } = self;
         let mut buf = [0u8; 16];
         let n = (size as usize).min(16);
@@ -159,13 +162,12 @@ impl<'m> Leaf<'m> {
             Defined::Uninit => return text_value(cx, at, addr, ty_q, "<UNINITIALIZED>"),
             Defined::Value => {
                 if is_enum {
-                    if size <= 4 {
-                        // `%d` of `*(int*)addr`, whatever the enum's size.
-                        let mut b4 = [0u8; 4];
-                        cx.mem.read(addr, &mut b4);
-                        Val::Int(i32::from_le_bytes(b4) as i64)
+                    let unused = 64 - 8 * size.clamp(1, 8) as u32;
+                    let raw = u64::from_le_bytes(buf[..8].try_into().unwrap()) << unused;
+                    if signed {
+                        Val::Int((raw as i64) >> unused)
                     } else {
-                        Val::Int(i64::from_le_bytes(buf[..8].try_into().unwrap()))
+                        Val::UInt(raw >> unused)
                     }
                 } else {
                     leaf(&buf, size, enc)
@@ -292,12 +294,8 @@ fn finish(cx: &mut DecodeCx, at: u32, addr: u64, ty: &str, ty_q: Str, val: Val) 
     let v1 = cx.arena.mark();
     cx.arena.push("]");
     let raw = cx.arena.since(m);
-    // An integer `String(n)` shows exactly as JSON wrote it: share the text.
-    let plain = match val {
-        Val::Int(i) => i.unsigned_abs() <= 1 << 53,
-        Val::UInt(u) => u <= 1 << 53,
-        _ => false,
-    };
+    // An integer shows as JSON wrote it: share the text.
+    let plain = matches!(val, Val::Int(_) | Val::UInt(_));
     if plain && ty != "bool" && ty != "char" {
         let dv = cx.arena.span(v0, v1);
         let c = cx.arena.cell_mut(at);
@@ -336,7 +334,7 @@ fn push_shown(t: &mut String, ty: &str, val: Val) {
             } else if ty == "char" {
                 push_char(t, n);
             } else {
-                push_int_js(t, val);
+                push_int(t, val);
             }
         }
     }
@@ -356,15 +354,56 @@ fn push_val(t: &mut String, val: Val) {
     }
 }
 
-/// An integer as JavaScript's `String(n)` shows it: exact up to 2^53, the
-/// nearest double beyond.
-fn push_int_js(t: &mut String, val: Val) {
+fn push_int(t: &mut String, val: Val) {
     match val {
-        Val::Int(i) if i.unsigned_abs() <= 1 << 53 => super::push_i64(t, i),
-        Val::UInt(u) if u <= 1 << 53 => super::push_u64(t, u),
-        Val::Int(i) => push_js_number(t, i as f64),
-        Val::UInt(u) => push_js_number(t, u as f64),
+        Val::Int(i) => super::push_i64(t, i),
+        Val::UInt(u) => super::push_u64(t, u),
         _ => {}
+    }
+}
+
+/// Whether the values of an enum or an integer type can be negative.
+fn is_signed(m: &DwarfModel, ty: TypeId) -> bool {
+    match m.ty(m.strip_typedefs(ty)) {
+        Type::Base { enc, .. } => matches!(*enc, DW_ATE_SIGNED | DW_ATE_SIGNED_CHAR),
+        Type::Enum { under, .. } if *under != ty => is_signed(m, *under),
+        _ => true,
+    }
+}
+
+/// A bit field: `n` bits from bit `from` of the byte at `addr`.
+pub(super) fn decode_bits(
+    cx: &mut DecodeCx,
+    at: u32,
+    addr: u64,
+    ty: TypeId,
+    name: &str,
+    (from, n): (u8, u8),
+) {
+    let l = Leaf::of(cx.model, ty);
+    cx.begin(at, name);
+    let (ty_s, ty_q) = cx.type_strs(ty, l.shown);
+    {
+        let c = cx.arena.cell_mut(at);
+        c.kind = Kind::Scalar;
+        c.address = Some(Addr::Num(addr));
+        c.ty = Some(ty_s);
+    }
+    let mut buf = [0u8; 16];
+    let bytes = (from as usize + n as usize).div_ceil(8);
+    match cx.check(addr, &mut buf[..bytes]) {
+        Defined::NoAccess => text_value(cx, at, addr, ty_q, "<UNALLOCATED>"),
+        Defined::Uninit => text_value(cx, at, addr, ty_q, "<UNINITIALIZED>"),
+        Defined::Value => {
+            let unused = 64 - n as u32;
+            let raw = ((u128::from_le_bytes(buf) >> from) as u64) << unused;
+            let val = if is_signed(cx.model, ty) {
+                Val::Int((raw as i64) >> unused)
+            } else {
+                Val::UInt(raw >> unused)
+            };
+            finish(cx, at, addr, l.shown, ty_q, val);
+        }
     }
 }
 
@@ -432,7 +471,11 @@ pub(crate) fn returned_value(m: &DwarfModel, ty: TypeId, reg: u64) -> Option<Str
             },
             DW_ATE_SIGNED_CHAR | DW_ATE_UNSIGNED_CHAR if m.type_name(core) == "char" => {
                 let mut out = String::new();
-                push_char(&mut out, signed(1) as f64);
+                let code = match *enc {
+                    DW_ATE_SIGNED_CHAR => signed(1) as f64,
+                    _ => unsigned(1) as f64,
+                };
+                push_char(&mut out, code);
                 Some(out)
             }
             DW_ATE_SIGNED | DW_ATE_SIGNED_CHAR => Some(signed(*size).to_string()),
@@ -441,7 +484,11 @@ pub(crate) fn returned_value(m: &DwarfModel, ty: TypeId, reg: u64) -> Option<Str
             }
             _ => None,
         },
-        Type::Enum { size, .. } if (1..=8).contains(size) => Some(signed(*size).to_string()),
+        Type::Enum { size, .. } if (1..=8).contains(size) => Some(if is_signed(m, core) {
+            signed(*size).to_string()
+        } else {
+            unsigned(*size).to_string()
+        }),
         Type::Pointer { size: 8, .. } | Type::Reference { .. } => Some(match reg {
             0 => "null".into(),
             at => format!("0x{at:x}"),

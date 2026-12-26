@@ -461,6 +461,86 @@ fn labels_name_functions_as_written() {
     assert!(!tree.has_recursion, "a lambda is not its function");
 }
 
+/// The label of every call, in order.
+fn labels(source: &str) -> Vec<String> {
+    let s = recorded(source, runner::Lang::Cpp);
+    s.call_tree().nodes.iter().map(|n| final_label(n)).collect()
+}
+
+/// What the function does to its parameters is not what it was called with.
+#[test]
+#[ignore = "needs Docker"]
+fn a_label_has_the_arguments_as_they_were_passed() {
+    let got = labels(
+        r#"#include <cstdio>
+struct T { ~T() { puts("d"); } };
+enum class Color : unsigned char { Red = 200 };
+enum Small : signed char { Low = -3 };
+enum Big : unsigned { Top = 4000000000u };
+int countdown(int n) {
+    while (n > 0)
+        n--;
+    return n;
+}
+int gcd(int a, int b) {
+    if (b == 0) return a;
+    return gcd(b, a % b);
+}
+int swp(int a, int b) {
+    int t = a;
+    a = b;
+    b = t;
+    return a - b;
+}
+int withdtor(int n) { T t; return n * 2; }
+int nested(int n) { return n <= 0 ? 0 : 1 + nested(n - 1); }
+Color pass(Color c) { return c; }
+Small low(Small c) { return c; }
+Big top(Big b) { return b; }
+char passc(char c) { return c; }
+long long far(long long v) { return v; }
+int unset(int n) { return 1; }
+int main() {
+    int x;
+    countdown(3);
+    gcd(12, 18);
+    swp(1, 2);
+    withdtor(3);
+    nested(2);
+    pass(Color::Red);
+    low(Low);
+    top(Top);
+    passc((char)200);
+    far(9223372036854775807LL);
+    unset(x);
+    return 0;
+}
+"#,
+    );
+    let want = [
+        "main()",
+        "countdown(3) → 0",
+        "gcd(12, 18) → 6",
+        "gcd(18, 12) → 6",
+        "gcd(12, 6) → 6",
+        "gcd(6, 0) → 6",
+        "swp(1, 2) → 1",
+        "withdtor(3) → 6",
+        "T::~T()",
+        "nested(2) → 2",
+        "nested(1) → 1",
+        "nested(0) → 0",
+        "pass(200) → 200",
+        "low(-3) → -3",
+        "top(4000000000) → 4000000000",
+        "passc(200) → 200",
+        "far(9223372036854775807) → 9223372036854775807",
+        "unset(not set yet) → 1",
+    ];
+    assert!(got[0].starts_with("main()"));
+    assert_eq!(got[1..], want[1..]);
+}
+
 // ---- Looking calls up by step and by row ----------------------------------
 
 use engine::analysis::calls::{Call, CallTree};

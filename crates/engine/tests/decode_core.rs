@@ -169,8 +169,7 @@ fn scalars_render_as_today() {
     assert_eq!(dv("nul"), "'\\0'");
     assert_eq!(dv("flag"), "true");
     assert_eq!(dv("neg"), "-2");
-    // JavaScript's String() of 2^64 - 1 after JSON.parse.
-    assert_eq!(dv("big"), "18446744073709552000");
+    assert_eq!(dv("big"), "18446744073709551615");
     assert_eq!(dv("half"), "0.5");
     // Enums are integers, typed by the enum's name.
     assert_eq!(dv("col"), "6");

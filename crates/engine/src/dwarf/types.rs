@@ -46,6 +46,8 @@ pub enum Type {
     Enum {
         name: NameId,
         size: u64,
+        /// What its values are stored as; [`TypeId::VOID`] when not said.
+        under: TypeId,
     },
     /// Element type and bounds, outermost first (`int a[2][3]` is `[2, 3]`);
     /// an unknown bound is 0.
@@ -73,4 +75,6 @@ pub struct Field {
     pub ty: TypeId,
     /// Byte offset in the enclosing struct; 0 for union members.
     pub offset: u64,
+    /// A bit field: its first bit in the byte at `offset`, and its width.
+    pub bits: Option<(u8, u8)>,
 }

@@ -99,7 +99,6 @@ struct Draft {
     /// Whether it reached a return statement.
     ran_return: bool,
     depth: usize,
-    args_step: usize,
     parent: Option<usize>,
     children: Vec<Arc<CallTreeNode>>,
 }
@@ -193,7 +192,6 @@ pub fn build_call_tree(s: &Session) -> CallTree {
                 result: CallResult::Unknown,
                 ran_return: false,
                 depth,
-                args_step: step,
                 children: Vec::new(),
             });
             live.push(id);
@@ -205,12 +203,6 @@ pub fn build_call_tree(s: &Session) -> CallTree {
             if let Some(&id) = live.last() {
                 drafts[id].return_value = row.ret_value.map(|v| v.to_string());
                 drafts[id].result = s.call_result(step, drafts[id].ran_return);
-            }
-        }
-        // Only the last eligible top-of-stack snapshot survives in the label.
-        if !glitch_absorbed && row.event != Event::Return {
-            if let Some(&id) = live.last() {
-                drafts[id].args_step = step;
             }
         }
         prev_event = Some(row.event);
@@ -225,7 +217,8 @@ pub fn build_call_tree(s: &Session) -> CallTree {
     let mut nodes = Vec::with_capacity(drafts.len());
     while let Some(mut d) = drafts.pop() {
         d.children.reverse();
-        let args = frame_args(s, d.args_step, d.depth, &mut arena);
+        let last = d.exit_step.unwrap_or(s.rows() - 1);
+        let args = passed_args(s, &d, last, &mut arena);
         let mut written = None;
         let label = if d.func_name == UNKNOWN {
             "library code".into()
@@ -234,10 +227,10 @@ pub fn build_call_tree(s: &Session) -> CallTree {
             // was written.
             let first = args.first().map_or("", |a| &a.name);
             let implicit = first == "__closure"
-                || first == "this" && s.has_implicit_object(d.args_step, d.depth);
+                || first == "this" && s.has_implicit_object(d.enter_step, d.depth);
             let args = &args[usize::from(implicit)..];
             if is_mangled(&d.func_name) {
-                let row = s.row(d.args_step);
+                let row = s.row(d.enter_step);
                 let full = row.frames.get(d.depth).map_or("", |f| &f.name);
                 written = Some(names::call(full, &label_values(args)).into());
             }
@@ -343,6 +336,54 @@ fn join_library_frames(drafts: Vec<Draft>) -> Vec<Draft> {
     out
 }
 
+/// The arguments as the call was made: read where its body begins, before
+/// it can change them.
+fn passed_args(s: &Session, d: &Draft, last: usize, arena: &mut CellArena) -> Vec<CallArgument> {
+    let unknown = |name: String| CallArgument {
+        name,
+        value: "?".into(),
+    };
+    let Some(at) = s.body_step(d.enter_step, d.depth, last) else {
+        let names = s.parameter_names(d.enter_step, d.depth);
+        return names.into_iter().map(unknown).collect();
+    };
+    let names = s.parameters_at(d.enter_step, d.depth, at);
+    if names.is_empty() {
+        return Vec::new();
+    }
+    if let Some(values) = s.integers_at(d.enter_step, d.depth, at, &names) {
+        return arguments(names, values);
+    }
+    let mem = s.frame_at(d.enter_step, d.depth, at, arena);
+    let cells = mem
+        .frames
+        .first()
+        .map_or(&[][..], |f| mem.cells.cells(f.cells));
+    let args = names
+        .into_iter()
+        .map(|name| {
+            let cell = cells.iter().find(|c| mem.cells.get(c.name) == name);
+            match cell {
+                Some(c) => CallArgument {
+                    value: compact_value(c, &mem.cells),
+                    name,
+                },
+                None => unknown(name),
+            }
+        })
+        .collect();
+    *arena = mem.into_arena();
+    args
+}
+
+fn arguments(names: Vec<String>, values: Vec<i32>) -> Vec<CallArgument> {
+    let of = |(name, n): (String, i32)| CallArgument {
+        name,
+        value: n.to_string(),
+    };
+    names.into_iter().zip(values).map(of).collect()
+}
+
 fn frame_args(
     s: &Session,
     step: usize,
@@ -354,14 +395,7 @@ fn frame_args(
         return Vec::new();
     }
     if let Some(parameters) = s.integer_parameters(step, frame_index, &names) {
-        return names
-            .into_iter()
-            .zip(parameters)
-            .map(|(name, n)| CallArgument {
-                name,
-                value: n.to_string(),
-            })
-            .collect();
+        return arguments(names, parameters);
     }
     let mem = s.model_at(step, arena);
     let Some(frame) = mem.frames.get(frame_index) else {
