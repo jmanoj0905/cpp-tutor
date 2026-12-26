@@ -73,7 +73,8 @@
 {"id":"frame[0:main]/v.inset","rect":[745.0,182.0,2.0,26.0],"fill":"#f2b100"},
 {"id":"frame[0:main]/v/label","rect":[753.0,186.0,7.2,18.0],"text":"v","font":{"size":12.0,"weight":700},"color":"#111111"},
 {"id":"frame[0:main]/v","rect":[745.0,182.0,640.0,26.0],"fill":"rgba(241, 178, 0, 0.22)"},
-{"id":"frame[0:main]/v/value","rect":[841.0,186.0,144.0,18.0],"text":"vector<int>, 0 items","font":{"size":12.0,"weight":700},"color":"#111111"},
+{"id":"frame[0:main]/v/type","rect":[1311.0,186.0,66.0,18.0],"text":"vector<int>","font":{"size":10.0,"weight":400},"color":"#555555"},
+{"id":"frame[0:main]/v/value","rect":[841.0,186.0,64.8,18.0],"text":"destroyed","font":{"size":12.0,"weight":700},"color":"rgba(86, 86, 86, 0.55)"},
 {"id":"conn[frame[0:main]/it]","rect":[1377.0,227.0,16.0,0.0],"border":{"style":"dashed","width":1.5,"color":"#d6322a"}},
 {"id":"conn[frame[0:main]/p]","rect":[1377.0,259.0,16.0,0.0],"border":{"style":"dashed","width":1.5,"color":"#d6322a"}}
 ]}

@@ -421,18 +421,30 @@ fn own_pointers(m: &DwarfModel, ty: TypeId, from: u64, out: &mut Vec<u64>) {
     }
 }
 
-/// Whether the container at `addr` was not constructed yet: a pointer its
-/// constructor sets holds nothing.
-fn unbuilt(cx: &mut DecodeCx, addr: u64, ty: TypeId) -> bool {
+/// What stands in for the container at `addr` outside its lifetime: a
+/// pointer its constructor sets holds nothing yet, or what it owned was
+/// freed. A smart pointer's object can be freed behind its back, so one is
+/// only ever "not set yet".
+fn outside_lifetime(cx: &mut DecodeCx, addr: u64, ty: TypeId) -> Option<&'static str> {
     use crate::memory::Access;
-    info(cx, ty);
-    let Some(t) = &cx.st.stl[ty.0 as usize] else {
-        return false;
-    };
-    t.pointers.iter().any(|&p| {
-        let got = cx.mem.read(addr.wrapping_add(p), &mut [0; 8]);
-        matches!(got, Access::Uninit | Access::PartialUninit)
-    })
+    const SMART: u32 = 1 << StlKind::SharedPtr as u32
+        | 1 << StlKind::UniquePtr as u32
+        | 1 << StlKind::WeakPtr as u32;
+    let owns = info(cx, ty).mask & SMART == 0;
+    let t = cx.st.stl[ty.0 as usize].as_ref()?;
+    let mut freed = false;
+    for &p in &t.pointers {
+        let mut b = [0; 8];
+        match cx.mem.read(addr.wrapping_add(p), &mut b) {
+            Access::Uninit | Access::PartialUninit => return Some("<UNINITIALIZED>"),
+            Access::Ok if owns => {
+                let to = cx.mem.allocation_at(u64::from_le_bytes(b));
+                freed |= to.is_some_and(|a| a.freed_raw.is_some());
+            }
+            _ => {}
+        }
+    }
+    freed.then_some("<DESTROYED>")
 }
 
 impl Decoder for StlDecoder {
@@ -442,8 +454,11 @@ impl Decoder for StlDecoder {
 
     fn decode(&self, cx: &mut DecodeCx, at: CellId, addr: u64, ty: TypeId, name: &str) {
         // The library's internals, holding whatever was there before, say
-        // nothing about a container whose line has not run.
-        if cx.st.shown && !cx.st.raw_stl && unbuilt(cx, addr, ty) {
+        // nothing about a container whose line has not run, or that is gone.
+        let instead = (cx.st.shown && !cx.st.raw_stl)
+            .then(|| outside_lifetime(cx, addr, ty))
+            .flatten();
+        if let Some(text) = instead {
             let size = cx.elem_size(ty) as usize;
             cx.mem.note(|l| l.opaque(addr, size));
             cx.begin(at, name);
@@ -453,7 +468,7 @@ impl Decoder for StlDecoder {
             c.address = Some(crate::model::Addr::Num(addr));
             c.ty = Some(ty_s);
             c.pointer_type = short;
-            return super::scalar::text_value(cx, at, addr, ty_q, "<UNINITIALIZED>");
+            return super::scalar::text_value(cx, at, addr, ty_q, text);
         }
         decode_struct(cx, at, addr, ty, name);
         // Whether a container is shown at all, and how, can hang on any

@@ -576,6 +576,7 @@ fn sequence(m: &VisualMemory, c: &Cell) -> bool {
 fn plain(s: &str) -> &str {
     match s {
         "<UNINITIALIZED>" => "not set yet",
+        "<DESTROYED>" => "destroyed",
         "<UNALLOCATED>" => "not allocated",
         _ => s,
     }

@@ -90,11 +90,11 @@ struct Selected {
     to: String,
 }
 
-/// A value the program has not written yet.
+/// No value to read: not written yet, or its container is gone.
 fn pending(mem: &VisualMemory, c: &engine::model::Cell) -> bool {
     matches!(
         mem.cells.get(c.display_value),
-        "<UNINITIALIZED>" | "<UNALLOCATED>"
+        "<UNINITIALIZED>" | "<UNALLOCATED>" | "<DESTROYED>"
     )
 }
 

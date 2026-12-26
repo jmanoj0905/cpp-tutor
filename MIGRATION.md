@@ -45,7 +45,7 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - Pointers show the exact address they hold, and their arrows end on that very element or field. Null, freed, one-past-the-end and unknown pointers say so. References say what they refer to, and show the address on a click.
 - Arrays and sequences carry an index above each element. A `bitset` is indexed from its lowest bit, as `bs[i]` is; the site numbers it from the left.
 - 64-bit integers, small enums and bit fields are exact. The site rounds integers past 2^53 and reads small enums and bit fields with their neighbours' bytes.
-- A container whose line has not run yet is "not set yet". The site shows the library's internals there.
+- A container whose line has not run yet is "not set yet", and one whose destructor ran is "destroyed". The site shows the library's internals there.
 - Calls are labelled with the values they were passed, not with what a parameter holds later.
 - Steps are counted from 1 everywhere, line numbers are normal by default, and settings are kept.
 - Step always moves one step. Breakpoints have their own buttons, and Over and Out cross a call.

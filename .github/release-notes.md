@@ -6,7 +6,7 @@ Step through C17 and C++17 programs on your Mac and see the stack, heap, pointer
 - Pointers show the exact address they hold, and each arrow ends on that very element or field. Bad pointers (null, freed, past the end) are marked in red and say why.
 - References say in plain words what they refer to. Click one to see the address.
 - Arrays, vectors, deques and grids carry an index for every element.
-- Variables and containers read "not set yet" until their line runs. 64-bit numbers, enums and bit fields are exact.
+- Variables and containers read "not set yet" until their line runs, and "destroyed" once a container is gone. 64-bit numbers, enums and bit fields are exact.
 
 **Code and controls**
 - The lines that just ran and run next are tagged, and the code follows along. Rest the pointer on a name to see its value.

@@ -818,3 +818,45 @@ int main() {
     let b = g.boxes.iter().find(|b| b.cell == bs).unwrap();
     assert_eq!(b.children.unwrap().1, layout::ChildrenKind::Grid);
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn a_destroyed_container_says_so() {
+    let s = record(
+        r#"#include <deque>
+#include <list>
+#include <map>
+#include <memory>
+#include <queue>
+#include <stack>
+#include <string>
+#include <unordered_map>
+#include <vector>
+int main() {
+    std::queue<int> q;
+    std::stack<int> st;
+    std::deque<int> d{1};
+    std::vector<int> v{1};
+    std::list<int> l{1};
+    std::map<int, int> m{{1, 2}};
+    std::unordered_map<int, int> u{{1, 2}};
+    std::string s(40, 'x');
+    std::vector<int> empty;
+    std::vector<int> moved{1, 2};
+    std::vector<int> into = std::move(moved);
+    v.push_back(2);
+    q.push(1); // LIVE
+}"#,
+    );
+    let names = ["q", "st", "d", "v", "l", "m", "u", "s", "into"];
+    let live = at(&s, "// LIVE");
+    for name in names {
+        assert_ne!(text(&live, name), "destroyed", "{name}");
+    }
+    check_texts(&live, &[("moved", "vector<int>, 0 items")]);
+    let end = shown(&s, s.rows() - 1);
+    for name in names {
+        assert_eq!(text(&end, name), "destroyed", "{name}");
+    }
+    check_texts(&end, &[("empty", "vector<int>, 0 items")]);
+}

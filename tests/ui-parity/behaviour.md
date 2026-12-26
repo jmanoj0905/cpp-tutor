@@ -250,6 +250,7 @@ The desktop's own behaviour, with no counterpart on the site.
 | A pointer shows its address and where it is bad: null, freed (with the step), one past the end, unknown | `crates/app/tests/memory_recordings.rs › exact_pointer_targets_and_lifetimes` |
 | A reference says "refers to x"; a click shows the address | `crates/app/tests/memory_recordings.rs › targets_are_named_as_the_program_names_them` |
 | A container is "not set yet" until its line runs | `crates/app/tests/memory_recordings.rs › a_container_is_not_set_before_its_line_runs` |
+| A container is "destroyed" once its destructor ran | `crates/app/tests/memory_recordings.rs › a_destroyed_container_says_so` |
 | A `bitset` is indexed as the program indexes it | `crates/app/tests/memory_recordings.rs › a_bitset_is_indexed_as_the_program_indexes_it` |
 | Wide integers, enums and bit fields are exact | `crates/app/tests/memory_recordings.rs › numbers_are_exact_whatever_their_width` |
 | An empty heap says why | `crates/app/tests/memory_recordings.rs › an_empty_heap_pane_says_why` |

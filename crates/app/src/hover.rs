@@ -1050,6 +1050,9 @@ impl<'a> Memory<'a> {
     fn show(&self, i: u32, depth: u32) -> String {
         let c = self.cell(i);
         let value = self.get(c.display_value);
+        if value == "<DESTROYED>" {
+            return "destroyed".into();
+        }
         if value.starts_with("<UN") {
             return "not set yet".into();
         }
