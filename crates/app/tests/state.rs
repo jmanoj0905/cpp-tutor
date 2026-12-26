@@ -1805,7 +1805,7 @@ mod traced {
         assert!(find(&nodes, "heaptree").is_none());
         assert_eq!(
             node(&nodes, "topbar.run").text.as_deref(),
-            Some("VISUALIZE EXECUTION")
+            Some("Visualize")
         );
     }
 
@@ -1824,6 +1824,17 @@ mod traced {
         for step in [first_out.saturating_sub(1), first_out, last] {
             app.s.player.goto(step);
             let nodes = app.settle();
+            // One line until something prints, with nothing to drag.
+            let h = node(&nodes, "stdout").rect[3];
+            if s.stdout_at(step).is_empty() {
+                assert_eq!(h, layout::shell::STDOUT_EMPTY_H);
+                assert_eq!(
+                    node(&nodes, "stdout.title").text.as_deref(),
+                    Some("Output: nothing printed yet")
+                );
+            } else {
+                assert!(h > 2. * layout::shell::STDOUT_EMPTY_H);
+            }
             let shown = find(&nodes, "stdout.text")
                 .and_then(|n| n.text.clone())
                 .unwrap_or_default();

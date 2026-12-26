@@ -143,6 +143,9 @@ pub fn stdout_content_height(lines: usize) -> f32 {
     8. + 11. * LINE + 2. * 8. + lines as f32 * 12. * LINE + 1.
 }
 
+/// The one line the region is until something prints.
+pub const STDOUT_EMPTY_H: f32 = 30.;
+
 /// `.stdout-region`: its content height, held between 10 % and 60 % of the
 /// right column, or pinned to a dragged fraction.
 pub fn stdout_height(content: f32, column: f32, pinned: Option<f32>) -> f32 {
