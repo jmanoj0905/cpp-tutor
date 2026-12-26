@@ -169,15 +169,17 @@ fn wide_strings_stay_inside_the_frame() {
     assert_eq!(bx.children.unwrap().1, ChildrenKind::StringChars);
     assert!(l.boxes.iter().any(|b| b.cell == last && b.tinted));
     assert_eq!(l.content_size.0, 714.);
-    // Without the changed glyph, a long string stays behind its chip.
+    // Without the changed glyph, the first complete row stays visible.
     let opts = MemoryOptions {
         changed: &|_| false,
         ..opts
     };
     let l = layout_memory(&m, DATA_PX, 714., &opts);
     assert_eq!(l.more.len(), 1);
-    assert_eq!(l.more[0].text(), "show 1000 chars");
-    assert_eq!(l.boxes.len(), 1);
+    let shown = l.boxes.len() - 1;
+    assert!(shown > 8 && shown < 1000);
+    assert_eq!(l.more[0].count, 1000 - shown);
+    assert_eq!(l.boxes[shown - 1].index, Some(shown - 1));
 }
 
 #[test]

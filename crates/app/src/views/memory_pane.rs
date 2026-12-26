@@ -46,7 +46,7 @@ fn pointer_hint(m: &VisualMemory, l: &MemoryLayout, i: u32) -> String {
 pub enum MemoryAction {
     /// A head chip on the cell at this arena index.
     Chip(u32, Chip),
-    /// "… N more" / "show N chars" on this cell id.
+    /// "… N more" on this cell id.
     Expand(String),
     /// "▸ N internals" on this frame id.
     Internals(String),
@@ -628,28 +628,6 @@ pub fn paint_with(
                         style(NodeStyle::new().border(Line::solid(2., Theme::BLUE))),
                     );
                 }
-                let value = mem.cells.get(cell.display_value);
-                if b.char_box {
-                    let font = FontSpec::mono(DATA_PX * k);
-                    let w = layout::advance(value) * DATA_PX * k;
-                    css_text(
-                        &painter,
-                        Pos2::new(r.center().x - w / 2., r.top() + 3. * k),
-                        value,
-                        font,
-                        0.,
-                        line_h,
-                        Theme::INK,
-                        None,
-                    );
-                    rec.node(
-                        || path(b.cell).to_owned(),
-                        r,
-                        style(node.text(value, font, Theme::INK)),
-                    );
-                    continue;
-                }
-                rec.node(|| path(b.cell).to_owned(), r, style(node));
                 let name = mem.cells.get(cell.name);
                 let label = if let Some(n) = b.index {
                     scratch.clear();
@@ -696,6 +674,28 @@ pub fn paint_with(
                         NodeStyle::new().text(&shown, font, color).opacity(op),
                     );
                 }
+                let value = mem.cells.get(cell.display_value);
+                if b.char_box {
+                    let font = FontSpec::mono(DATA_PX * k);
+                    let w = layout::advance(value) * DATA_PX * k;
+                    css_text(
+                        &painter,
+                        Pos2::new(r.center().x - w / 2., r.top() + 3. * k),
+                        value,
+                        font,
+                        0.,
+                        line_h,
+                        Theme::INK,
+                        None,
+                    );
+                    rec.node(
+                        || path(b.cell).to_owned(),
+                        r,
+                        style(node.text(value, font, Theme::INK)),
+                    );
+                    continue;
+                }
+                rec.node(|| path(b.cell).to_owned(), r, style(node));
                 if let Some(tr) = b.type_rect {
                     let ty = if !cell.pointer_type.is_empty() {
                         mem.cells.get(cell.pointer_type)

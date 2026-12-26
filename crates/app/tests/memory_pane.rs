@@ -532,6 +532,9 @@ fn strings_show_glyphs_or_stay_behind_their_chip() {
     let pane = Pane::new();
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
     let glyph = node(&nodes, "frame[0:main]/s/[1]");
+    let index = node(&nodes, "frame[0:main]/s/[1]/label");
+    assert_eq!(index.text.as_deref(), Some("1"));
+    assert!(index.rect[1] < glyph.rect[1]);
     assert_eq!(
         (glyph.text.as_deref(), glyph.font.as_ref().unwrap().weight),
         (Some("b"), 400)
@@ -560,31 +563,39 @@ fn strings_show_glyphs_or_stay_behind_their_chip() {
     let chip = node(&nodes, "frame[0:main]/s/chip");
     assert_eq!(chip.text.as_deref(), Some("⇄ string"));
     assert_eq!(chip.border.clone().unwrap().color, "#2452cc");
-    // Long: "show N chars", unless a char just changed.
-    let b = string(&"z".repeat(9));
-    let (nodes, _) = pane.frame(&b.0, &lay(&b.0), 0, vec![]);
-    assert_eq!(
-        node(&nodes, "frame[0:main]/s/more").text.as_deref(),
-        Some("show 9 chars")
-    );
-    let last =
-        b.0.cells
-            .cell(b.0.frames[0].cells.start)
-            .children
-            .unwrap()
-            .start
-            + 8;
-    let l = layout_memory(
-        &b.0,
-        12.,
-        714.,
-        &MemoryOptions {
-            changed: &|i| i == last,
-            ..Default::default()
-        },
-    );
+    // A long string folds on a row boundary. Opening it or changing
+    // the final character exposes its original index.
+    let b = string(&"z".repeat(80));
+    let l = lay(&b.0);
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
-    node(&nodes, "frame[0:main]/s/[8]");
+    assert!(node(&nodes, "frame[0:main]/s/more")
+        .text
+        .as_ref()
+        .unwrap()
+        .contains("more"));
+    let end = 80 - l.more[0].count - 1;
+    assert_eq!(
+        node(&nodes, &format!("frame[0:main]/s/[{end}]/label")).text,
+        Some(end.to_string())
+    );
+    let last = b.0.cells.cell(s).children.unwrap().start + 79;
+    for expand in [false, true] {
+        let l = layout_memory(
+            &b.0,
+            12.,
+            714.,
+            &MemoryOptions {
+                changed: &|i| !expand && i == last,
+                expanded: &|_| expand,
+                ..Default::default()
+            },
+        );
+        let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+        assert_eq!(
+            node(&nodes, "frame[0:main]/s/[79]/label").text.as_deref(),
+            Some("79")
+        );
+    }
 }
 
 #[test]

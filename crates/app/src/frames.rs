@@ -370,7 +370,7 @@ impl Frames {
             self.revision += 1
         }
     }
-    /// Opens a "… N more" / "show N chars" chip for good (the site has no
+    /// Opens a "… N more" chip for good (the site has no
     /// way to fold it again).
     pub fn expand(&mut self, cell_id: &str) {
         if self.view.expanded.insert(cell_id.to_owned()) {

@@ -130,7 +130,7 @@ pub struct MemoryOptions<'a> {
     /// `Some(on)` for a cell with a char-view toggle.
     pub char_view: &'a dyn Fn(u32) -> Option<bool>,
     pub dp: &'a dyn Fn(u32) -> Option<DpChip>,
-    /// Whether the cell's "… N more" / "show N chars" was clicked open.
+    /// Whether the cell's "… N more" was clicked open.
     pub expanded: &'a dyn Fn(u32) -> bool,
     /// Whether frame `i`'s internals toggle is open.
     pub internals: &'a dyn Fn(usize) -> bool,
@@ -352,15 +352,11 @@ pub enum ChildrenKind {
     Linear,
     Default,
     StringChars,
-    StringCollapsed,
 }
 impl ChildrenKind {
     /// Whether the box draws `.cell-children`'s dotted left rule.
     pub fn rule(self) -> bool {
-        matches!(
-            self,
-            ChildrenKind::Linear | ChildrenKind::Default | ChildrenKind::StringCollapsed
-        )
+        matches!(self, ChildrenKind::Linear | ChildrenKind::Default)
     }
 }
 
@@ -373,23 +369,18 @@ pub struct ChipLayout {
     pub opacity: f32,
 }
 
-/// A "… N more" or "show N chars" chip.
+/// A "… N more" chip.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoreLayout {
     pub cell: u32,
     pub rect: Rect,
     pub count: usize,
-    pub chars: bool,
     /// The owning box's opacity.
     pub opacity: f32,
 }
 impl MoreLayout {
     pub fn text(&self) -> String {
-        if self.chars {
-            format!("show {} chars", self.count)
-        } else {
-            format!("… {} more", self.count)
-        }
+        format!("… {} more", self.count)
     }
 }
 
@@ -954,15 +945,13 @@ impl Engine<'_, '_> {
         });
         r.height()
     }
-    fn pitch(&self, ch: CellRange, chars: bool) -> f32 {
+    fn pitch(&self, ch: CellRange) -> f32 {
         let k = self.k;
         let mut width = 24. * k;
         for j in ch.start..ch.start + ch.len {
             let c = self.m.cells.cell(j);
             width = width.max(self.tw(plain(self.m.cells.get(c.display_value)), DATA_PX) + 10. * k);
-            if !chars {
-                width = width.max(((j - ch.start).max(1).ilog10() + 1) as f32 * 6. * k + 8. * k);
-            }
+            width = width.max(((j - ch.start).max(1).ilog10() + 1) as f32 * 6. * k + 8. * k);
         }
         width
     }
@@ -988,11 +977,11 @@ impl Engine<'_, '_> {
         let pitch = if let Some(width) = uniform {
             width
         } else {
-            self.pitch(ch, chars)
+            self.pitch(ch)
         }
         .min(w);
         let cols = ((w / pitch).floor() as usize).max(1);
-        let shown = if chars || expanded {
+        let shown = if expanded || (chars && (ch.start..ch.start + ch.len).any(self.opts.changed)) {
             n
         } else {
             n.min(COLLAPSE_AT.div_ceil(cols) * cols)
@@ -1003,7 +992,7 @@ impl Engine<'_, '_> {
         let mut top = y;
         for start in (0..shown).step_by(cols) {
             let end = (start + cols).min(shown);
-            let head = if chars { 0. } else { 16. * k };
+            let head = 16. * k;
             let h = 24. * k;
             for j in start..end {
                 let cell = ch.start + j as u32;
@@ -1027,7 +1016,7 @@ impl Engine<'_, '_> {
                     tinted: (self.opts.changed)(cell),
                     clamped: false,
                     span,
-                    index: (!chars).then_some(j),
+                    index: Some(j),
                     hide_head: false,
                 });
                 self.out.targets.insert(cell, r);
@@ -1069,7 +1058,7 @@ impl Engine<'_, '_> {
             }
         }
         if shown < n {
-            top += self.more_line(i, x, top + 4. * k, n - shown, false, ctx.opacity) + 4. * k;
+            top += self.more_line(i, x, top + 4. * k, n - shown, ctx.opacity) + 4. * k;
         }
         top - y
     }
@@ -1091,12 +1080,6 @@ impl Engine<'_, '_> {
         let expanded = (self.opts.expanded)(i);
         let ids = ch.start..ch.start + ch.len;
         let chars = kind == "string";
-        if chars && n > COLLAPSE_AT && !expanded && !ids.clone().any(self.opts.changed) {
-            return (
-                self.more_line(i, x, y, n, true, ctx.opacity),
-                StringCollapsed,
-            );
-        }
         if (sequence(self.m, c) || chars) && ids.clone().all(|j| self.simple(j)) {
             return (
                 self.strip(i, ctx, ch, x, y, w, chars, None),
@@ -1141,7 +1124,7 @@ impl Engine<'_, '_> {
         let pitch = if matrix {
             ids.clone()
                 .take(shown)
-                .map(|j| self.pitch(kids(self.m.cells.cell(j)).unwrap(), false))
+                .map(|j| self.pitch(kids(self.m.cells.cell(j)).unwrap()))
                 .fold(0., f32::max)
         } else {
             0.
@@ -1257,7 +1240,7 @@ impl Engine<'_, '_> {
             top += self.place(j, sub, x, top, w);
         }
         if shown < n {
-            top += self.more_line(i, x, top, n - shown, false, ctx.opacity);
+            top += self.more_line(i, x, top, n - shown, ctx.opacity);
         }
         (top - y, mode)
     }
@@ -1265,20 +1248,8 @@ impl Engine<'_, '_> {
     /// inline-block in a 12 px / 1.5 line): the box is 18.06 px tall at M
     /// and the chip 0.66 px below its top. Returns the line height.
     #[allow(clippy::too_many_arguments)]
-    fn more_line(
-        &mut self,
-        i: u32,
-        x: f32,
-        y: f32,
-        count: usize,
-        chars: bool,
-        opacity: f32,
-    ) -> f32 {
-        let label = if chars {
-            format!("show {count} chars")
-        } else {
-            format!("… {count} more")
-        };
+    fn more_line(&mut self, i: u32, x: f32, y: f32, count: usize, opacity: f32) -> f32 {
+        let label = format!("… {count} more");
         let w = self.chip_w(&label);
         let first = self.out.folded_targets.len();
         if !self.incoming.is_empty() {
@@ -1315,7 +1286,6 @@ impl Engine<'_, '_> {
                 bottom: top + self.px(17.4) + extra,
             },
             count,
-            chars,
             opacity,
         });
         self.px(18.06) + extra
