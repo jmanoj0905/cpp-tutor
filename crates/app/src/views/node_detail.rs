@@ -10,7 +10,8 @@ use crate::{
 use eframe::egui::*;
 use engine::{
     analysis::calls::{
-        final_label, inspect_variable, settled_entry_step, CallTreeNode, InspectedCell,
+        final_label, inspect_variable, readable, settled_entry_step, CallResult, CallTreeNode,
+        InspectedCell,
     },
     Session,
 };
@@ -67,7 +68,7 @@ fn inspected_lines(cell: &InspectedCell, depth: usize, out: &mut Vec<String>) {
         "  ".repeat(depth),
         cell.name,
         ty,
-        cell.value
+        readable(&cell.value)
     ));
     for c in &cell.children {
         inspected_lines(c, depth + 1, out)
@@ -89,7 +90,7 @@ pub fn show(
         .iter()
         .map(|a| Row {
             key: a.name.clone(),
-            value: a.value.clone(),
+            value: readable(&a.value),
             arg: true,
         })
         .collect();
@@ -99,14 +100,18 @@ pub fn show(
             value: if node.exit_step.is_none() {
                 "not returned yet".into()
             } else {
-                node.return_value.clone().unwrap_or_else(|| "?".into())
+                match &node.result {
+                    CallResult::Void => "nothing".into(),
+                    CallResult::Value(v) => v.clone(),
+                    CallResult::Unknown => "?".into(),
+                }
             },
             arg: false,
         });
     }
     rows.push(Row {
         key: "frame".into(),
-        value: node.address.clone(),
+        value: readable(&node.address),
         arg: false,
     });
     let steps = match node.exit_step {

@@ -1,6 +1,6 @@
 //! The site's `CallTreePanel`: the whole run as an SVG-like canvas inside a
 //! dotted box, panned by dragging and zoomed by the wheel or the + / −
-//! buttons; clicking a node opens its `NodeDetail`. Selection is an
+//! buttons. It opens fitted to the pane, and Fit brings that back; clicking a node opens its `NodeDetail`. Selection is an
 //! invocation, so it survives stepping.
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
@@ -9,10 +9,12 @@ use crate::{
 };
 use eframe::egui::*;
 use engine::{
-    analysis::calls::{final_label, node_state, CallTree, CallTreeNode, NodeState},
+    analysis::calls::{call_label, final_label, CallTree, CallTreeNode, NodeState},
     Session,
 };
-use layout::tree::{layout_tree, node_width, Camera, Node, NodePos, NODE_H};
+use layout::tree::{
+    crossing, layout_tree, node_width, Camera, Node, NodePos, NODE_H, READABLE_TEXT, V_GAP,
+};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -29,6 +31,9 @@ pub struct State {
     /// The step the canvas last followed the current call for: the site
     /// follows on a step change only, never fighting a manual pan.
     pub(crate) tree_followed: Option<usize>,
+    /// The tree is shown as [`Camera::open`] puts it, until the user pans
+    /// or zooms: the pane size it was put for, if it was already.
+    fitted: Option<Option<Vec2>>,
     placed: Option<Rc<Placed>>,
 }
 
@@ -38,23 +43,38 @@ struct Placed {
     root: Arc<CallTreeNode>,
     /// By node id, like [`CallTree::nodes`].
     pos: Vec<NodePos>,
-    parent: Vec<Option<usize>>,
+    /// The calls with as many callers as its place, left to right.
+    levels: Vec<Vec<usize>>,
+    /// The box around all of them.
+    all: layout::tree::Rect,
 }
 
 impl Placed {
     fn new(tree: &CallTree) -> Option<Placed> {
         let roots: Vec<_> = tree.roots.iter().map(|n| layout_node(n)).collect();
         let pos = layout_tree(&roots);
-        let mut parent = vec![None; tree.nodes.len()];
-        for n in &tree.nodes {
-            for c in &n.children {
-                parent[c.id] = Some(n.id);
+        let pos: Vec<NodePos> = tree.nodes.iter().map(|n| pos[&n.id]).collect();
+        let mut levels: Vec<Vec<usize>> = Vec::new();
+        for id in 0..pos.len() {
+            let depth = tree.depth(id);
+            if depth == levels.len() {
+                levels.push(Vec::new());
             }
+            levels[depth].push(id);
         }
+        let left = pos.iter().map(|p| p.x - p.w / 2.);
+        let left = left.fold(f32::INFINITY, f32::min);
+        let right = pos.iter().map(|p| p.x + p.w / 2.).fold(0., f32::max);
         Some(Placed {
             root: tree.roots.first()?.clone(),
-            pos: tree.nodes.iter().map(|n| pos[&n.id]).collect(),
-            parent,
+            all: layout::tree::Rect {
+                x: left,
+                y: 0.,
+                w: right - left,
+                h: levels.len() as f32 * (NODE_H + V_GAP) - V_GAP,
+            },
+            pos,
+            levels,
         })
     }
 }
@@ -64,6 +84,9 @@ impl State {
         let root = tree.roots.first()?;
         if !matches!(&self.placed, Some(p) if Arc::ptr_eq(&p.root, root)) {
             self.placed = Placed::new(tree).map(Rc::new);
+            if self.fitted.is_some() {
+                self.fitted = Some(None);
+            }
         }
         self.placed.clone()
     }
@@ -71,17 +94,13 @@ impl State {
 impl Default for State {
     fn default() -> Self {
         State {
-            // `useState<Camera>({ x: -24, y: -24, scale: 1 })`.
-            camera: Camera {
-                x: -24.,
-                y: -24.,
-                zoom: 1.,
-            },
+            camera: Camera::default(),
             selected: None,
             collapsed: HashMap::new(),
             expanded: HashSet::new(),
             followed: None,
             tree_followed: None,
+            fitted: Some(None),
             placed: None,
         }
     }
@@ -138,17 +157,33 @@ pub fn node_look(state: NodeState, selected: bool, lit: bool) -> NodeLook {
     }
 }
 
-fn trim(s: &str) -> String {
-    if s.chars().count() > 32 {
-        format!("{}…", s.chars().take(31).collect::<String>())
-    } else {
+/// The line down to a call: width, colour and opacity.
+pub fn edge_look(state: NodeState, lit: bool) -> (f32, Color32, f32) {
+    match state {
+        NodeState::Current => (2., T::BLUE, 1.),
+        NodeState::Future if !lit => (1.5, T::INK_SOFT, 0.25),
+        _ => (1.5, T::INK_SOFT, 1.),
+    }
+}
+
+/// About as many lines as there are pixels between two levels.
+const BAND: usize = 32;
+/// The most characters a box is made wide enough for.
+const TRIM: usize = 32;
+/// `s` in at most `most` characters; nothing when that says too little.
+fn shorten(s: &str, most: usize) -> String {
+    if s.chars().count() <= most {
         s.to_owned()
+    } else if most < 4 {
+        String::new()
+    } else {
+        format!("{}…", s.chars().take(most - 1).collect::<String>())
     }
 }
 fn layout_node(n: &CallTreeNode) -> Node {
     Node {
         id: n.id,
-        width: node_width(&trim(&final_label(n))),
+        width: node_width(&shorten(&final_label(n), TRIM)),
         children: n.children.iter().map(|c| layout_node(c)).collect(),
     }
 }
@@ -163,9 +198,9 @@ pub fn show(
 ) {
     let area = ui.max_rect();
     if log {
-        call_log::show(ui, s, step, state, rec);
+        call_log::show(ui, s.call_tree(), step, state, rec);
     } else {
-        canvas(ui, s, step, state, rec);
+        canvas(ui, s.call_tree(), step, state, rec);
     }
     if let Some(id) = state.selected {
         if let Some(node) = s.call_tree().nodes.get(id) {
@@ -178,7 +213,15 @@ pub fn show(
     }
 }
 
-fn canvas(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut SceneRecorder) {
+/// The tree itself. Only the calls in view are looked at, so a frame costs
+/// the same however many calls the program made.
+pub fn canvas(
+    ui: &mut Ui,
+    tree: &CallTree,
+    step: usize,
+    state: &mut State,
+    rec: &mut SceneRecorder,
+) {
     let area = ui.max_rect();
     rec.node(|| "tree".into(), area, NodeStyle::new());
     let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
@@ -193,13 +236,34 @@ fn canvas(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut Sc
     );
     // The SVG's viewport is inside its 1px border.
     let view = area.shrink(1.);
-    let tree = s.call_tree();
-    let placed = state.placed(tree);
-    let placed = placed.as_deref();
+    let Some(placed) = state.placed(tree) else {
+        return;
+    };
+    let current = tree.current(step);
+    let size = layout::tree::Size {
+        w: view.width(),
+        h: view.height(),
+    };
+    let world = |id: usize| {
+        let p = placed.pos[id];
+        layout::tree::Rect {
+            x: p.x - p.w / 2.,
+            y: p.y,
+            w: p.w,
+            h: NODE_H,
+        }
+    };
+    // Fitted until the user pans or zooms; again when the pane or the tree
+    // changes.
+    if state.fitted.is_some_and(|to| to != Some(view.size())) {
+        state.camera = Camera::open(placed.all, world(current.unwrap_or(0)), size);
+        state.fitted = Some(Some(view.size()));
+    }
     let response = ui.interact(view, Id::new("call-tree-canvas"), Sense::click_and_drag());
     if response.dragged() {
         let d = response.drag_delta();
         state.camera = state.camera.pan(d.x, d.y);
+        state.fitted = None;
     }
     if response.hovered() {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -209,147 +273,170 @@ fn canvas(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut Sc
                 state
                     .camera
                     .zoom_at(if scroll > 0. { 1.15 } else { 1. / 1.15 }, at.x, at.y);
+            state.fitted = None;
         }
     }
     // Keep the current invocation in view while stepping (on a step change
     // only, as the site's effect on `[step, tree, pos]`).
     let follow = state.tree_followed != Some(step);
     state.tree_followed = Some(step);
-    let current = tree
-        .nodes
-        .iter()
-        .find(|n| node_state(n, step) == NodeState::Current);
-    if let Some(n) = current.filter(|_| follow) {
-        if let Some(p) = placed.map(|p| p.pos[n.id]) {
-            state.camera = state.camera.follow_if_offscreen(
-                layout::tree::Rect {
-                    x: p.x - p.w / 2.,
-                    y: p.y,
-                    w: p.w,
-                    h: NODE_H,
-                },
-                layout::tree::Size {
-                    w: view.width(),
-                    h: view.height(),
-                },
-                24.,
-            );
-        }
+    if let Some(id) = current.filter(|_| follow) {
+        state.camera = state.camera.follow_if_offscreen(world(id), size, 24.);
     }
     let cam = state.camera;
     let screen = |x: f32, y: f32| view.min + vec2((x - cam.x) * cam.zoom, (y - cam.y) * cam.zoom);
     let p = ui.painter().with_clip_rect(view.intersect(ui.clip_rect()));
     let selected = state.selected.and_then(|id| tree.nodes.get(id));
+    let lit = |id: usize, st: NodeState| {
+        st == NodeState::Future
+            && selected.is_some_and(|sel| tree.nodes[id].enter_step <= sel.enter_step)
+    };
     let mut clicked_node = None;
-    let font = FontSpec::mono(12.);
     let ctx = ui.ctx().clone();
-    // Pre-order, as the site renders: each node's edge in, then the node.
-    for n in &tree.nodes {
-        let Some(placed) = placed else { break };
-        let at = placed.pos[n.id];
-        let st = node_state(n, step);
-        let lit =
-            selected.is_some_and(|sel| st == NodeState::Future && n.enter_step <= sel.enter_step);
-        let look = node_look(st, selected.is_some_and(|x| x.id == n.id), lit);
-        if let Some(pp) = placed.parent[n.id].map(|id| placed.pos[id]) {
+    // The levels in view, and in each the calls (and the lines down to
+    // them) between the pane's sides.
+    let level = NODE_H + V_GAP;
+    let (left, right) = (cam.x, cam.x + size.w / cam.zoom);
+    let first = (cam.y / level).floor().max(0.) as usize;
+    let last = ((cam.y + size.h / cam.zoom) / level).ceil().max(0.) as usize + 1;
+    let levels = first..last.min(placed.levels.len());
+    let boxed = |id: usize| {
+        let p = placed.pos[id];
+        (p.x - p.w / 2., p.x + p.w / 2.)
+    };
+    for row in placed.levels.get(levels.clone()).unwrap_or_default() {
+        let span = |i: usize| {
+            let (x, up) = (placed.pos[row[i]].x, tree.parent(row[i]));
+            let px = up.map_or(x, |up| placed.pos[up].x);
+            (x.min(px) - 2., x.max(px) + 2.)
+        };
+        let lines = crossing(row.len(), span, left, right);
+        let ends = crossing(row.len(), |i| boxed(row[i]), left, right);
+        // A caller of thousands draws a solid band of lines to calls out of
+        // view: a line a pixel is as many as can be told apart.
+        let few = |r: std::ops::Range<usize>| r.clone().step_by(r.len() / BAND + 1);
+        let before = lines.start..ends.start.max(lines.start);
+        let after = ends.end.min(lines.end)..lines.end;
+        for i in few(before).chain(ends).chain(few(after)) {
+            let id = row[i];
+            let Some(pp) = tree.parent(id).map(|id| placed.pos[id]) else {
+                continue;
+            };
+            let st = tree.state(id, step);
             let a = screen(pp.x, pp.y + NODE_H);
-            let b = screen(at.x, at.y);
-            let (w, c) = if st == NodeState::Current {
-                (2., T::BLUE)
-            } else {
-                (1.5, T::INK_SOFT)
-            };
-            let o = if st == NodeState::Future && !lit {
-                0.25
-            } else {
-                1.
-            };
-            if view.intersects(Rect::from_two_pos(a, b).expand(w * cam.zoom)) {
-                let mut ep = p.clone();
-                ep.multiply_opacity(o);
-                ep.line_segment([a, b], Stroke::new(w * cam.zoom, c));
-            }
+            let b = screen(placed.pos[id].x, placed.pos[id].y);
+            let (w, c, o) = edge_look(st, lit(id, st));
+            let mut ep = p.clone();
+            ep.multiply_opacity(o);
+            ep.line_segment([a, b], Stroke::new(w * cam.zoom, c));
             // A vertical edge has no box to compare (the site's getBBox
             // is zero-wide and its capture drops it).
             if (a.x - b.x).abs() > 0.01 {
                 rec.node(
-                    || format!("tree.edge[{}]", n.id),
+                    || format!("tree.edge[{id}]"),
                     Rect::from_two_pos(a, b),
                     NodeStyle::new().border(Line::solid(w, c)).opacity(o),
                 );
             }
         }
-        let r = Rect::from_min_size(
-            screen(at.x - at.w / 2., at.y),
-            vec2(at.w, NODE_H) * cam.zoom,
-        );
-        if !view.intersects(r) {
-            continue;
-        }
-        let mut np = p.clone();
-        np.multiply_opacity(look.opacity);
-        np.rect_filled(r, 0., look.fill);
-        match look.stroke.style {
-            layout::scene::BorderStyle::Dotted => dotted_in(&np, r, look.stroke.color),
-            _ => {
-                np.rect_stroke(
-                    r,
-                    0.,
-                    Stroke::new(look.stroke.width * cam.zoom, look.stroke.color),
-                    StrokeKind::Middle,
+    }
+    for row in placed.levels.get(levels).unwrap_or_default() {
+        for &id in &row[crossing(row.len(), |i| boxed(row[i]), left, right)] {
+            let n = &tree.nodes[id];
+            let at = placed.pos[id];
+            let st = tree.state(id, step);
+            let look = node_look(st, selected.is_some_and(|x| x.id == id), lit(id, st));
+            let r = Rect::from_min_size(
+                screen(at.x - at.w / 2., at.y),
+                vec2(at.w, NODE_H) * cam.zoom,
+            );
+            if !view.intersects(r) {
+                continue;
+            }
+            let mut np = p.clone();
+            np.multiply_opacity(look.opacity);
+            np.rect_filled(r, 0., look.fill);
+            match look.stroke.style {
+                layout::scene::BorderStyle::Dotted => dotted_in(&np, r, look.stroke.color),
+                _ => {
+                    np.rect_stroke(
+                        r,
+                        0.,
+                        Stroke::new(look.stroke.width * cam.zoom, look.stroke.color),
+                        StrokeKind::Middle,
+                    );
+                }
+            }
+            rec.node(
+                || format!("tree.node[{id}]"),
+                r,
+                NodeStyle::new()
+                    .fill(look.fill)
+                    .border(look.stroke)
+                    .opacity(look.opacity),
+            );
+            let full = if st == NodeState::Returned {
+                final_label(n)
+            } else {
+                call_label(n)
+            };
+            // Zoomed out, the text stops shrinking and is cut to its box.
+            let px = (12. * cam.zoom).max(READABLE_TEXT);
+            let text = shorten(&full, TRIM.min(((r.width() - 4.) / (0.6 * px)) as usize));
+            let line = 16. * px / 12.;
+            if !text.is_empty() && line <= r.height() {
+                let f = FontSpec::mono(px);
+                let g = css_galley(&ctx, &text, f, 0., line, T::INK, None);
+                let tr = Rect::from_center_size(r.center(), vec2(g.size().x, line));
+                np.galley(tr.min + vec2(0., half_leading(&ctx, f, line)), g, T::INK);
+                rec.node(
+                    || format!("tree.node[{id}].label"),
+                    tr,
+                    NodeStyle::new()
+                        .text(&text, f, T::INK)
+                        .opacity(look.opacity),
                 );
             }
-        }
-        rec.node(
-            || format!("tree.node[{}]", n.id),
-            r,
-            NodeStyle::new()
-                .fill(look.fill)
-                .border(look.stroke)
-                .opacity(look.opacity),
-        );
-        let text = trim(&if st == NodeState::Returned {
-            final_label(n)
-        } else {
-            n.label.clone()
-        });
-        let f = FontSpec::mono(12. * cam.zoom);
-        let g = css_galley(&ctx, &text, f, 0., 16. * cam.zoom, T::INK, None);
-        let tr = Rect::from_center_size(r.center(), vec2(g.size().x, 16. * cam.zoom));
-        let lead = half_leading(&ctx, f, 16. * cam.zoom);
-        np.galley(tr.min + vec2(0., lead), g, T::INK);
-        rec.node(
-            || format!("tree.node[{}].label", n.id),
-            tr,
-            NodeStyle::new()
-                .text(&text, font, T::INK)
-                .opacity(look.opacity),
-        );
-        let hit = ui.interact(r, Id::new(("call-tree-node", n.id)), Sense::click());
-        if hit.clicked() {
-            clicked_node = Some(n.id)
+            let hit = ui.interact(r, Id::new(("call-tree-node", id)), Sense::click());
+            if hit.clicked() {
+                clicked_node = Some(id)
+            }
+            if text != full {
+                hit.on_hover_text(RichText::new(full).monospace());
+            }
         }
     }
-    // `.calltree-zoom`: top-right, two 28px buttons 4px apart.
-    let zoom = Rect::from_min_size(area.right_top() + vec2(-8. - 60., 8.), vec2(60., 28.));
+    // Top right: Fit, then the site's two 28px buttons, 4px apart.
+    let zoom = Rect::from_min_size(area.right_top() + vec2(-8. - 104., 8.), vec2(104., 28.));
     rec.node(|| "tree.zoom".into(), zoom, NodeStyle::new());
-    for (i, (label, id, factor)) in [
-        ("+", "tree.zoom.in", 1.25),
-        ("−", "tree.zoom.out", 1. / 1.25),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let b = Rect::from_min_size(zoom.min + vec2(i as f32 * 32., 0.), vec2(28., 28.));
+    let mut x = zoom.left();
+    for (label, id, width, tip) in [
+        (
+            "Fit",
+            "tree.zoom.fit",
+            40.,
+            "Show the whole tree, or the current call if the tree is too big to read",
+        ),
+        ("+", "tree.zoom.in", 28., "Zoom in (or scroll up)"),
+        ("−", "tree.zoom.out", 28., "Zoom out (or scroll down)"),
+    ] {
+        let b = Rect::from_min_size(pos2(x, zoom.top()), vec2(width, 28.));
+        x = b.right() + 4.;
         let hit = ui
             .interact(b, Id::new(id), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(tip);
         let color = if hit.hovered() { T::INK } else { T::INK_SOFT };
         p.rect_filled(b, 0., T::PANEL);
         dotted_in(&p, b, T::INK);
-        let f = FontSpec::mono(16.);
-        let g = css_galley(&ctx, label, f, 0., b.height(), color, None);
-        p.galley(b.center() - g.size() / 2., g, color);
+        let f = FontSpec::mono(if label.len() == 3 && label.is_ascii() {
+            12.
+        } else {
+            16.
+        });
+        let g = css_galley(&ctx, label, f, 0., 20., color, None);
+        let lead = vec2(0., half_leading(&ctx, f, 20.));
+        p.galley(b.center() - g.size() / 2. + lead, g, color);
         rec.node(
             || id.into(),
             b,
@@ -359,9 +446,17 @@ fn canvas(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut Sc
                 .text(label, f, color),
         );
         if hit.clicked() {
-            state.camera = state
-                .camera
-                .zoom_at(factor, view.width() / 2., view.height() / 2.);
+            state.fitted = if label == "Fit" {
+                state.tree_followed = None;
+                ctx.request_repaint();
+                Some(None)
+            } else {
+                let factor = if label == "+" { 1.25 } else { 1. / 1.25 };
+                state.camera = state
+                    .camera
+                    .zoom_at(factor, view.width() / 2., view.height() / 2.);
+                None
+            }
         }
     }
     if let Some(id) = clicked_node {

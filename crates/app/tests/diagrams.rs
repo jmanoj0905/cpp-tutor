@@ -3,7 +3,7 @@
 use cpp_tutor_app::{
     run::{RunEvent, RunState},
     scene::SceneRecorder,
-    state::{AppState, View},
+    state::{AppState, TreeMode, View},
     views::{editor_pane::Editor, root},
 };
 use eframe::egui::{
@@ -183,4 +183,270 @@ fn a_memory_error_names_the_players_step() {
         });
     });
     assert_eq!(text(&rec.take(), "ub.step"), "step 4");
+}
+
+// ---- Call log -------------------------------------------------------------
+
+use cpp_tutor_app::views::{call_log, call_tree};
+use engine::analysis::calls::{Call, CallTree};
+
+/// `main` calling `work` over and over, each calling `leaf` twice, and the
+/// step count: six steps a round.
+fn long_run(rounds: usize) -> (CallTree, usize) {
+    let call = |parent, enter, exit, label: String| Call {
+        parent,
+        enter_step: enter,
+        exit_step: exit,
+        label,
+    };
+    let mut calls = vec![call(None, 0, None, "main()".into())];
+    for r in 0..rounds {
+        let (id, at) = (calls.len(), 1 + r * 6);
+        calls.push(call(Some(0), at, Some(at + 4), format!("work({r})")));
+        for k in 0..2 {
+            let e = at + 1 + 2 * k;
+            calls.push(call(Some(id), e, Some(e), format!("leaf({k})")));
+        }
+    }
+    (CallTree::from_calls(calls), 1 + rounds * 6)
+}
+/// The log, or the tree, alone in a window.
+struct Log {
+    ctx: Context,
+    state: call_tree::State,
+    tree: bool,
+}
+impl Log {
+    fn new() -> Log {
+        let ctx = Context::default();
+        ctx.set_fonts(cpp_tutor_app::theme::fonts());
+        Log {
+            ctx,
+            state: Default::default(),
+            tree: false,
+        }
+    }
+    fn frame(&mut self, t: &CallTree, step: usize, events: Vec<Event>, record: bool) -> Vec<Node> {
+        let mut rec = if record {
+            SceneRecorder::on()
+        } else {
+            SceneRecorder::off()
+        };
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(700., 700.))),
+            events,
+            ..Default::default()
+        };
+        let _ = self.ctx.run(input, |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                if self.tree {
+                    call_tree::canvas(ui, t, step, &mut self.state, &mut rec)
+                } else {
+                    call_log::show(ui, t, step, &mut self.state, &mut rec)
+                }
+            });
+        });
+        rec.take()
+    }
+    fn settle(&mut self, t: &CallTree, step: usize) -> Vec<Node> {
+        // Scrolling to a row takes a moment.
+        (0..40).fold(vec![], |_, _| self.frame(t, step, vec![], true))
+    }
+    fn click(&mut self, t: &CallTree, step: usize, id: &str) -> Vec<Node> {
+        let at = rect(node(&self.settle(t, step), id)).center();
+        self.frame(t, step, vec![Event::PointerMoved(at)], true);
+        for pressed in [true, false] {
+            let press = Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(t, step, vec![press], true);
+        }
+        self.settle(t, step)
+    }
+}
+
+#[test]
+fn the_log_follows_the_current_call_and_keeps_the_users_folds() {
+    let (t, _) = long_run(2_000);
+    let mut log = Log::new();
+    // Inside the first leaf of round 1000.
+    let (work, step) = (1 + 1000 * 3, 2 + 1000 * 6);
+    let nodes = log.settle(&t, step);
+    let row = node(&nodes, &format!("log.node[{}]", work + 1));
+    assert!(row.fill.is_some(), "the current call is marked");
+    assert!(row.rect[1] > 0. && row.rect[1] + row.rect[3] < 700.);
+    // The rounds before it folded themselves; the user opens one.
+    let earlier = work - 6;
+    let leaf = format!("log.node[{}]", earlier + 1);
+    assert!(find(&nodes, &leaf).is_none());
+    assert_eq!(
+        text(&nodes, &format!("log.node[{earlier}].count")),
+        "(2 calls)"
+    );
+    let nodes = log.click(&t, step, &format!("log.node[{earlier}].fold"));
+    assert!(find(&nodes, &leaf).is_some());
+    // It stays open while stepping on, and the log keeps following.
+    let nodes = log.settle(&t, step + 1);
+    assert!(find(&nodes, &leaf).is_some());
+    let nodes = log.settle(&t, step + 6 * 500);
+    assert!(find(&nodes, &format!("log.node[{}]", work + 1500 + 1)).is_some());
+    // …also when a longer recording of the run takes its place.
+    let (longer, _) = long_run(3_000);
+    log.settle(&longer, step - 6 * 100);
+    let nodes = log.settle(&longer, step);
+    assert!(find(&nodes, &leaf).is_some());
+    // A fold of a call still running hides what it is in.
+    let nodes = log.click(&longer, step, &format!("log.node[{work}].fold"));
+    assert!(find(&nodes, &format!("log.node[{}]", work + 1)).is_none());
+    let nodes = log.settle(&longer, step + 1);
+    assert!(find(&nodes, &format!("log.node[{}]", work + 1)).is_none());
+}
+
+#[test]
+fn a_frame_of_the_log_does_not_depend_on_the_number_of_calls() {
+    let (t, steps) = long_run(400_000);
+    let mut log = Log::new();
+    log.frame(&t, 0, vec![], false);
+    for id in (1..1_200_000).step_by(90_000) {
+        log.state.collapsed.insert(id, id % 2 == 0);
+    }
+    let start = Instant::now();
+    for k in 0..200 {
+        log.frame(&t, k * 7919 * 101 % steps, vec![], false);
+    }
+    // Walking 1.2 million calls 200 times takes several seconds.
+    let took = start.elapsed();
+    assert!(took.as_millis() < 1_000, "200 frames took {took:?}");
+}
+
+/// `true` and `false` for bool, nothing for void, `?` for a value the
+/// recording does not have: the tree, the log and the detail agree.
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn results_read_the_same_in_the_tree_the_log_and_the_detail() {
+    let src = include_str!("data/results.cpp");
+    let rec = runner::record_compat(src, runner::Lang::Cpp, "").unwrap();
+    let s = Arc::new(Session::open(&rec).unwrap());
+    let tree = s.call_tree();
+    let find_call = |name: &str| {
+        let n = tree.nodes.iter().find(|n| n.func_name == name).unwrap();
+        n.id
+    };
+    let (even, add) = (find_call("is_even"), find_call("add"));
+    let (average, biggest) = (find_call("average"), find_call("biggest"));
+    let last = s.rows() - 1;
+    let mut app = App::new(s.clone(), View::CallTree);
+    // Room for every call of the tree.
+    app.size.x = 2_800.;
+    for (mode, id) in [(TreeMode::Tree, "tree"), (TreeMode::Log, "log")] {
+        app.s.panels.tree_mode = mode;
+        let nodes = app.at(last);
+        let label = |n: usize| text(&nodes, &format!("{id}.node[{n}].label")).to_owned();
+        assert_eq!(label(even), "is_even(3) → false");
+        assert_eq!(label(add), "add(3, false)");
+        assert_eq!(label(average), "average(24, 3) → ?");
+        assert!(label(biggest).contains(") → 0x"), "{}", label(biggest));
+    }
+    for (call, want) in [(even, "false"), (add, "nothing"), (average, "?")] {
+        app.s.panels.calls.select(call);
+        let nodes = app.settle();
+        assert_eq!(text(&nodes, "detail.row[returns].value"), want);
+    }
+    app.s.panels.calls.select(biggest);
+    let nodes = app.settle();
+    let shown = text(&nodes, "detail.row[v].value");
+    assert!(
+        shown.starts_with("0x") && shown == shown.to_lowercase(),
+        "{shown}"
+    );
+}
+
+// ---- Call tree ------------------------------------------------------------
+
+/// The boxes of the tree, without what is written in them.
+fn boxes(nodes: &[Node]) -> Vec<&Node> {
+    let all = nodes.iter().filter(|n| n.id.starts_with("tree.node["));
+    all.filter(|n| n.id.ends_with(']')).collect()
+}
+
+#[test]
+fn the_call_tree_opens_whole_and_fit_brings_it_back() {
+    let s = fib();
+    let mut app = App::new(s.clone(), View::CallTree);
+    let whole = |nodes: &[Node]| {
+        let canvas = rect(node(nodes, "tree.canvas"));
+        let all = boxes(nodes);
+        all.len() == s.call_tree().nodes.len() && all.iter().all(|n| canvas.contains_rect(rect(n)))
+    };
+    let nodes = app.at(0);
+    assert!(whole(&nodes));
+    let zoom = app.s.panels.calls.camera.zoom;
+    assert!((0.75..=1.).contains(&zoom), "{zoom}");
+    // It stays whole when the pane changes and while stepping.
+    app.size = vec2(1300., 700.);
+    assert!(whole(&app.at(40)));
+    // What the user did is kept, whatever happens to the pane.
+    app.click("tree.zoom.in");
+    let mine = app.s.panels.calls.camera.zoom;
+    app.size = vec2(1440., 900.);
+    app.at(41);
+    assert_eq!(app.s.panels.calls.camera.zoom, mine);
+    assert!(!whole(&app.click("tree.zoom.in")));
+    let nodes = app.click("tree.zoom.fit");
+    assert_eq!(text(&nodes, "tree.zoom.fit"), "Fit");
+    assert!(whole(&nodes));
+    assert_eq!(app.s.player.index, 41, "a click never moves the step");
+}
+
+#[test]
+fn a_tree_too_big_to_read_opens_on_the_current_call() {
+    let (t, _) = long_run(2_000);
+    let mut view = Log::new();
+    view.tree = true;
+    let (leaf, step) = (2 + 1000 * 3, 2 + 1000 * 6);
+    let shown = |nodes: &[Node], id: usize| {
+        let canvas = rect(node(nodes, "tree.canvas"));
+        find(nodes, &format!("tree.node[{id}]")).is_some_and(|n| canvas.contains_rect(rect(n)))
+    };
+    let nodes = view.settle(&t, step);
+    assert!(shown(&nodes, leaf));
+    assert_eq!(view.state.camera.zoom, 1.);
+    // Its caller is joined to it.
+    assert!(find(&nodes, &format!("tree.edge[{leaf}]")).is_some());
+    // Zoomed out as far as it goes, what is written can still be read.
+    for _ in 0..12 {
+        let nodes = view.click(&t, step, "tree.zoom.out");
+        for n in nodes.iter().filter(|n| n.id.ends_with("].label")) {
+            assert!(n.font.as_ref().unwrap().size >= 9., "{n:?}");
+            let id = n.id.trim_end_matches(".label");
+            assert!(rect(node(&nodes, id)).contains_rect(rect(n)), "{n:?}");
+        }
+    }
+    assert!(view.state.camera.zoom < 0.25);
+    // Fit cannot show all of it: back to the current call.
+    let nodes = view.click(&t, step, "tree.zoom.fit");
+    assert!(shown(&nodes, leaf));
+    assert_eq!(view.state.camera.zoom, 1.);
+    // Stepping keeps the current call in view.
+    let nodes = view.settle(&t, step + 6 * 40);
+    assert!(shown(&nodes, leaf + 40 * 3));
+}
+
+#[test]
+fn a_frame_of_the_tree_does_not_depend_on_the_number_of_calls() {
+    let (t, steps) = long_run(100_000);
+    let mut view = Log::new();
+    view.tree = true;
+    // Where the calls go is worked out once.
+    view.frame(&t, 0, vec![], false);
+    let start = Instant::now();
+    for k in 0..200 {
+        view.frame(&t, k * 7919 * 101 % steps, vec![], false);
+    }
+    // Looking at 300,000 calls 200 times takes several times as long.
+    let took = start.elapsed();
+    assert!(took.as_millis() < 300, "200 frames took {took:?}");
 }

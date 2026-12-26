@@ -1,4 +1,6 @@
-use layout::tree::{layout_tree, Camera, Node, NODE_H, NODE_W, V_GAP};
+use layout::tree::{
+    crossing, layout_tree, Camera, Node, Rect, Size, NODE_H, NODE_W, READABLE_ZOOM, V_GAP,
+};
 
 fn node(id: usize, children: Vec<Node>) -> Node {
     Node {
@@ -49,4 +51,36 @@ fn node_boxes_do_not_overlap_for_variable_widths() {
         ],
     }]);
     assert!(p[&2].x - p[&2].w / 2.0 >= p[&1].x + p[&1].w / 2.0);
+}
+
+#[test]
+fn a_small_tree_opens_whole_and_a_big_one_on_the_call() {
+    let view = Size { w: 700., h: 600. };
+    let call = Rect {
+        x: 4_000.,
+        y: 64.,
+        w: 132.,
+        h: 34.,
+    };
+    let all = |w, h| Rect { x: 0., y: 0., w, h };
+    // Never drawn bigger than life, its root at the top.
+    let c = Camera::open(all(400., 162.), call, view);
+    assert_eq!(c.zoom, 1.);
+    assert_eq!((c.x, c.y < 0.), (-150., true));
+    let c = Camera::open(all(800., 300.), call, view);
+    assert!((READABLE_ZOOM..1.).contains(&c.zoom));
+    assert!((800. - c.x) * c.zoom <= 700. && -c.x * c.zoom >= 0.);
+    let c = Camera::open(all(9_000., 300.), call, view);
+    assert_eq!(c.zoom, 1.);
+    assert_eq!(c.x, 4_000. + 66. - 350.);
+    assert!(c.y <= 0., "no empty space above a tree that fits in height");
+}
+
+#[test]
+fn only_what_crosses_the_view_is_found() {
+    let spans = [(0., 10.), (20., 60.), (55., 70.), (90., 95.)];
+    let find = |l, r| crossing(spans.len(), |i| spans[i], l, r);
+    assert_eq!(find(30., 57.), 1..3);
+    assert_eq!(find(71., 80.), 3..3);
+    assert_eq!(find(-5., 500.), 0..4);
 }

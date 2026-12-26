@@ -2,18 +2,15 @@
 //! depth, ▶/▼ folds (a subtree that returned before the current step folds
 //! itself) with "(N calls)", future rows at 0.35, the current call yellow,
 //! the selection outlined. The current row scrolls into view on each step.
+//! Only the rows in view are looked up, so a frame costs the same however
+//! many calls the program made.
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     theme::{css_galley, dotted_in, half_leading, Theme as T},
     views::call_tree::State,
 };
 use eframe::egui::*;
-use engine::{
-    analysis::calls::{
-        count_descendants, final_label, is_collapsed, node_state, CallTreeNode, NodeState,
-    },
-    Session,
-};
+use engine::analysis::calls::{call_label, final_label, is_collapsed, CallTree, NodeState};
 
 /// `.calllog-list`: 12px text on a 1.6 line.
 pub const LINE: f32 = 12. * 1.6;
@@ -24,24 +21,12 @@ pub const ROW_GAP: f32 = 2.;
 const INDENT: f32 = 16.;
 const EM: f32 = 7.2;
 
-pub(super) fn show(
-    ui: &mut Ui,
-    s: &Session,
-    step: usize,
-    state: &mut State,
-    rec: &mut SceneRecorder,
-) {
+pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, state: &mut State, rec: &mut SceneRecorder) {
     let area = ui.max_rect();
     rec.node(|| "log".into(), area, NodeStyle::new());
     rec.node(|| "log.list".into(), area, NodeStyle::new());
-    let tree = s.call_tree();
-    let mut rows = Vec::new();
-    for root in &tree.roots {
-        collect(root, 0, step, &state.collapsed, &mut rows);
-    }
-    let current = rows
-        .iter()
-        .position(|(n, _)| node_state(n, step) == NodeState::Current);
+    let rows = tree.log_rows(step, &state.collapsed);
+    let current = tree.current(step).and_then(|id| rows.find(id));
     let follow = state.followed != Some(step);
     state.followed = Some(step);
     let font = FontSpec::mono(12.);
@@ -71,10 +56,14 @@ pub(super) fn show(
             let last =
                 (((viewport.max.y - 12.) / pitch).ceil().max(0.) as usize + 1).min(rows.len());
             let p = ui.painter().clone();
-            for (i, (n, depth)) in rows.iter().enumerate().take(last).skip(first) {
+            for i in first..last {
+                let Some((id, depth)) = rows.get(i) else {
+                    break;
+                };
+                let n = &tree.nodes[id];
                 let r =
                     Rect::from_min_size(origin + vec2(0., i as f32 * pitch), vec2(width, ROW_H));
-                let st = node_state(n, step);
+                let st = tree.state(id, step);
                 let opacity = if st == NodeState::Future { 0.35 } else { 1. };
                 let mut rp = p.clone();
                 rp.multiply_opacity(opacity);
@@ -107,7 +96,7 @@ pub(super) fn show(
                             .opacity(opacity),
                     );
                 }
-                let mut x = r.left() + 1. + *depth as f32 * INDENT;
+                let mut x = r.left() + 1. + depth as f32 * INDENT;
                 let y = r.top() + 3.;
                 let lead = half_leading(&ctx, font, LINE);
                 let mut put =
@@ -141,11 +130,12 @@ pub(super) fn show(
                 let label = if st == NodeState::Returned {
                     final_label(n)
                 } else {
-                    n.label.clone()
+                    call_label(n)
                 };
                 let lr = put(&rp, "label", x, &label, T::INK);
                 if collapsed {
-                    let count = format!("({} calls)", count_descendants(n));
+                    let inside = tree.descendants(id);
+                    let count = format!("({inside} call{})", if inside == 1 { "" } else { "s" });
                     put(&rp, "count", lr.right() + 6., &count, T::INK_SOFT);
                 }
             }
@@ -155,20 +145,5 @@ pub(super) fn show(
         state.collapsed.insert(id, c);
     } else if let Some(id) = select {
         state.select(id)
-    }
-}
-
-fn collect<'a>(
-    n: &'a CallTreeNode,
-    depth: usize,
-    step: usize,
-    collapsed: &std::collections::HashMap<usize, bool>,
-    out: &mut Vec<(&'a CallTreeNode, usize)>,
-) {
-    out.push((n, depth));
-    if !is_collapsed(n, step, collapsed) {
-        for child in &n.children {
-            collect(child, depth + 1, step, collapsed, out);
-        }
     }
 }

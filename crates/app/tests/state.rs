@@ -1448,9 +1448,10 @@ mod traced {
             if st == NodeState::Returned {
                 assert!(want.contains(" → "), "{want}");
             }
-            let fit = layout::tree::node_width(&final_label(n));
+            let zoom = app.s.panels.calls.camera.zoom;
+            let fit = layout::tree::node_width(&final_label(n)) * zoom;
             assert!(
-                (b.rect[2] - fit).abs() < 0.01,
+                (b.rect[2] - fit).abs() < 0.02,
                 "box {} fits its final label",
                 n.id
             );
