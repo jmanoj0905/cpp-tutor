@@ -283,3 +283,32 @@ int main(){
     assert!(f.geometry.boxes.iter().any(|b| b.cell == j));
     assert!(f.geometry.addresses.iter().any(|(i, _)| *i == j));
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn deep_pointer_reaches_a_local_outside_the_caller_page() {
+    let s = record(
+        r#"int descend(int n,int *p) {
+    int here=n;
+    if (n==150) p=&here;
+    if (!n) return *p;
+    return descend(n-1,p);
+}
+int main() {
+    return descend(300,nullptr);
+}"#,
+    );
+    let i = (0..s.rows())
+        .max_by_key(|&i| s.row(i).frames.len())
+        .unwrap();
+    let top = s.row(i).frames.len() - 1;
+    let m = s.memory_page(i, top - 16..top, &mut CellArena::default());
+    assert!(m.frames.len() <= 20);
+    let p = m.cells.cell(local(&m, "p"));
+    let engine::model::PointerState::Target(j) = p.pointer else {
+        panic!("unresolved {p:?}")
+    };
+    assert_eq!(m.cells.get(m.cells.cell(j).name), "here");
+    assert_eq!(m.cells.get(m.cells.cell(j).display_value), "150");
+    check_arrow(&m, "p", j);
+}

@@ -482,9 +482,9 @@ impl Session {
         (i < self.rows()).then_some(i)
     }
 
-    /// Materialize only the requested caller depths (outermost first)
-    /// and the running frame. The shared stack provides O(1) access to
-    /// each saved call site, including callers thousands of frames away.
+    /// Decode the running frame, main and the requested caller depths.
+    /// Also include directly referenced locals outside this window, up
+    /// to one additional page. Never walk a chain of hidden callers.
     pub fn memory_page(
         &self,
         i: usize,
@@ -506,24 +506,28 @@ impl Session {
             frames: Default::default(),
             frame_source: Default::default(),
         };
-        let mut add = |d: usize| {
-            let f = &r.frames[d];
-            row.frames.push(FrameKey {
-                location: f.location,
-                func: f.func,
-                name: &f.name,
-                frame_id: f.frame_id,
-                line: f.line,
-            });
-            row.frame_source.push(r.frame_source[d]);
-        };
+        let mut depths = smallvec::SmallVec::<[usize; 20]>::new();
+        depths.push(0);
+        depths.extend(callers.start.max(1)..callers.end.min(top));
         if top > 0 {
-            add(0)
+            depths.push(top);
         }
-        for d in callers.start.max(1)..callers.end.min(top) {
-            add(d)
+        fn fill<'a>(r: &'a SessionRow, row: &mut StepRow<'a>, depths: &[usize]) {
+            row.frames.clear();
+            row.frame_source.clear();
+            for &d in depths {
+                let f = &r.frames[d];
+                row.frames.push(FrameKey {
+                    location: f.location,
+                    func: f.func,
+                    name: &f.name,
+                    frame_id: f.frame_id,
+                    line: f.line,
+                });
+                row.frame_source.push(r.frame_source[d]);
+            }
         }
-        add(top);
+        fill(r, &mut row, &depths);
         let inp = Inputs {
             trace: &self.trace,
             model: &self.program.model,
@@ -531,10 +535,46 @@ impl Session {
             sites: &self.sites,
         };
         let mem = self.trace.seek(r.raw as usize);
-        self.decoder
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .decode_indexed(inp, &row, &mem, arena, true)
+        let mut decoder = self.decoder.lock().unwrap_or_else(|p| p.into_inner());
+        let page = decoder.decode_indexed(inp, &row, &mem, arena, true);
+        let count = depths.len();
+        // On both recorder architectures SP decreases toward the callee.
+        // The search only chooses a frame to decode. As on a short stack,
+        // an arrow still requires a decoded cell at the exact address.
+        for c in page.cells.all_cells() {
+            use crate::model::{Addr, PointerState};
+            let (PointerState::Unknown, Some(Addr::Num(t))) = (c.pointer, c.target_address) else {
+                continue;
+            };
+            if t < r.frames[top].location.sp || t >= r.frames[0].location.sp {
+                continue;
+            }
+            let (mut lo, mut hi) = (1, top);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if r.frames[mid].location.sp > t {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            let loc = r.frames[lo].location;
+            if loc.sp == 0 || !loc.cfa.is_some_and(|end| t < end) {
+                continue;
+            }
+            if let Err(ix) = depths.binary_search(&lo) {
+                depths.insert(ix, lo);
+                if depths.len() == count + 16 {
+                    break;
+                }
+            }
+        }
+        if depths.len() == count {
+            return page;
+        }
+        *arena = page.into_arena();
+        fill(r, &mut row, &depths);
+        decoder.decode_indexed(inp, &row, &mem, arena, true)
     }
 
     /// Decode one row into the caller's reusable arena.
