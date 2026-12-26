@@ -681,6 +681,42 @@ fn container_shapes_keep_labels_and_hierarchy() {
     let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);
     node(&nodes, "frame[0:main]/m/[1]/[2]");
     node(&nodes, "frame[0:main]/m/[1]/label");
+    node(&nodes, "frame[0:main]/m/[0]/[2]/label");
+    assert!(!nodes
+        .iter()
+        .any(|n| n.id == "frame[0:main]/m/[1]/[2]/label"));
+    let mut jagged = nested(&[2, 3]);
+    let second = jagged.0.cells.cell(0).children.unwrap().start + 1;
+    jagged
+        .0
+        .cells
+        .cell_mut(second)
+        .children
+        .as_mut()
+        .unwrap()
+        .len = 2;
+    let (nodes, _) = Pane::new().frame(&jagged.0, &lay(&jagged.0), 0, vec![]);
+    node(&nodes, "frame[0:main]/m/[1]/[1]/label");
+    let wide = nested(&[2, 40]);
+    let l = layout_memory(
+        &wide.0,
+        12.,
+        300.,
+        &MemoryOptions {
+            expanded: &|_| true,
+            ..Default::default()
+        },
+    );
+    let headers = l
+        .boxes
+        .iter()
+        .filter(|b| b.index.is_some() && b.name_rect.height() > 0.)
+        .count();
+    assert_eq!(headers, 40);
+    let a = wide.0.cells.cell(1).children.unwrap().start;
+    let b = wide.0.cells.cell(2).children.unwrap().start;
+    assert!(l.targets[&b].top < l.targets[&(a + 39)].top);
+    assert_eq!(l.targets[&(a + 39)].left, l.targets[&(b + 39)].left);
     // A map -> key/value rows with a bottom rule.
     let mut b = B::new();
     let top = b.0.cells.alloc(1);

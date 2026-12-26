@@ -459,6 +459,8 @@ pub struct MemoryLayout {
     parents: HashMap<u32, u32>,
     pub destinations: HashMap<u32, u32>,
     pub addresses: Vec<(u32, Rect)>,
+    /// Row label for each continuation of a wide rectangular matrix.
+    pub row_labels: Vec<(u32, usize, Rect)>,
     pub vertical: HashSet<u32>,
     pub changed: HashSet<u32>,
     pub implicit: HashSet<u32>,
@@ -525,6 +527,12 @@ impl Ctx {
             heap: direct == Direct::None,
         }
     }
+}
+#[derive(Clone, Copy)]
+struct MatrixStrip {
+    pitch: f32,
+    first: usize,
+    header: bool,
 }
 struct Engine<'a, 'o> {
     m: &'a VisualMemory,
@@ -969,19 +977,17 @@ impl Engine<'_, '_> {
         y: f32,
         w: f32,
         chars: bool,
-        uniform: Option<f32>,
+        matrix: Option<MatrixStrip>,
     ) -> f32 {
         let k = self.k;
         let n = ch.len as usize;
-        let expanded = (self.opts.expanded)(i);
-        let pitch = if let Some(width) = uniform {
-            width
-        } else {
-            self.pitch(ch)
-        }
-        .min(w);
+        let pitch = matrix.map_or_else(|| self.pitch(ch), |m| m.pitch).min(w);
         let cols = ((w / pitch).floor() as usize).max(1);
-        let shown = if expanded || (chars && (ch.start..ch.start + ch.len).any(self.opts.changed)) {
+        let offset = matrix.map_or(0, |m| m.first);
+        let shown = if matrix.is_some()
+            || (self.opts.expanded)(i)
+            || (chars && (ch.start..ch.start + ch.len).any(self.opts.changed))
+        {
             n
         } else {
             n.min(COLLAPSE_AT.div_ceil(cols) * cols)
@@ -992,7 +998,11 @@ impl Engine<'_, '_> {
         let mut top = y;
         for start in (0..shown).step_by(cols) {
             let end = (start + cols).min(shown);
-            let head = 16. * k;
+            let head = if matrix.is_none_or(|m| m.header) {
+                16. * k
+            } else {
+                0.
+            };
             let h = 24. * k;
             for j in start..end {
                 let cell = ch.start + j as u32;
@@ -1016,7 +1026,7 @@ impl Engine<'_, '_> {
                     tinted: (self.opts.changed)(cell),
                     clamped: false,
                     span,
-                    index: Some(j),
+                    index: Some(offset + j),
                     hide_head: false,
                 });
                 self.out.targets.insert(cell, r);
@@ -1042,7 +1052,7 @@ impl Engine<'_, '_> {
                     continue;
                 };
                 let digits = (64 - n.leading_zeros()).max(1).div_ceil(4);
-                let chars = digits + 6 + (cell - ch.start).max(1).ilog10();
+                let chars = digits + 6 + (cell - ch.start + offset as u32).max(1).ilog10();
                 let width = (chars as f32 * 6. + 8.) * k;
                 if left > x && left + width > x + w {
                     left = x;
@@ -1121,53 +1131,95 @@ impl Engine<'_, '_> {
                     && !self.incoming.contains(&j)
                     && kids(row).is_some_and(|r| (r.start..r.start + r.len).all(|v| self.simple(v)))
             });
-        let pitch = if matrix {
-            ids.clone()
+        if matrix {
+            let row_cells = |j| kids(self.m.cells.cell(j)).unwrap();
+            let width = row_cells(ch.start).len as usize;
+            let rectangular = ids.clone().all(|j| row_cells(j).len as usize == width);
+            let col = ids
+                .clone()
                 .take(shown)
-                .map(|j| self.pitch(kids(self.m.cells.cell(j)).unwrap()))
+                .map(|j| self.tw(self.m.cells.get(self.m.cells.cell(j).name), DATA_PX) + 10. * k)
+                .fold(36. * k, f32::max);
+            let available = (w - col).max(1.);
+            let pitch = ids
+                .clone()
+                .take(shown)
+                .map(|j| self.pitch(row_cells(j)))
                 .fold(0., f32::max)
-        } else {
-            0.
-        };
+                .min(available);
+            // Wrap a rectangular matrix in blocks of columns, so each
+            // header still describes every cell vertically beneath it.
+            let columns = if rectangular {
+                ((available / pitch).floor() as usize).max(1)
+            } else {
+                width
+            };
+            for first in (0..width).step_by(columns) {
+                if first > 0 {
+                    top += 6. * k;
+                }
+                for j in ids.clone().take(shown) {
+                    let start = top;
+                    let mut cells = kids(self.m.cells.cell(j)).unwrap();
+                    let header = !rectangular || j == ch.start;
+                    if rectangular {
+                        cells.start += first as u32;
+                        cells.len = (width - first).min(columns) as u32;
+                    }
+                    top += self.strip(
+                        j,
+                        ctx,
+                        cells,
+                        x + col,
+                        start,
+                        available,
+                        false,
+                        rectangular.then_some(MatrixStrip {
+                            pitch,
+                            first,
+                            header,
+                        }),
+                    );
+                    let label = rect(
+                        x,
+                        start + if header { 19. * k } else { 3. * k },
+                        col,
+                        18. * k,
+                    );
+                    if first > 0 {
+                        self.out.row_labels.push((j, first, label));
+                        continue;
+                    }
+                    let r = rect(x, start, w, top - start);
+                    self.out.targets.insert(j, r);
+                    self.out.boxes.push(BoxLayout {
+                        cell: j,
+                        rect: r,
+                        border: Border::None,
+                        name_rect: label,
+                        caption: false,
+                        type_rect: None,
+                        value_rect: rect(x, start, 0., 0.),
+                        port: None,
+                        badge: None,
+                        children: Some((r, Grid)),
+                        char_box: false,
+                        opacity: ctx.opacity,
+                        tinted: false,
+                        clamped: false,
+                        span: (0, 0),
+                        index: None,
+                        hide_head: false,
+                    });
+                }
+            }
+            if shown < n {
+                top += self.more_line(i, x, top, n - shown, ctx.opacity);
+            }
+            return (top - y, Matrix);
+        }
         for j in ids.take(shown) {
             let row = self.m.cells.cell(j);
-            if matrix {
-                let start = top;
-                let label = self.m.cells.get(row.name);
-                let col = (self.tw(label, DATA_PX) + 10. * k).max(36. * k);
-                top += self.strip(
-                    j,
-                    ctx,
-                    kids(row).unwrap(),
-                    x + col,
-                    start,
-                    (w - col).max(1.),
-                    false,
-                    Some(pitch),
-                );
-                let r = rect(x, start, w, top - start);
-                self.out.targets.insert(j, r);
-                self.out.boxes.push(BoxLayout {
-                    cell: j,
-                    rect: r,
-                    border: Border::None,
-                    name_rect: rect(x, start + 19. * k, col, 18. * k),
-                    caption: false,
-                    type_rect: None,
-                    value_rect: rect(x, start, 0., 0.),
-                    port: None,
-                    badge: None,
-                    children: Some((r, Grid)),
-                    char_box: false,
-                    opacity: ctx.opacity,
-                    tinted: false,
-                    clamped: false,
-                    span: (0, 0),
-                    index: None,
-                    hide_head: false,
-                });
-                continue;
-            }
             // Scalar map entries read across in key/value order. A pointer
             // or targeted field keeps a full row and its routing channel.
             if kv && !self.incoming.contains(&j) {

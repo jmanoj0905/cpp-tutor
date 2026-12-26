@@ -641,7 +641,11 @@ pub fn paint_with(
                 } else {
                     name
                 };
-                if !label.is_empty() && !b.hide_head && b.name_rect.width() > 0. {
+                if !label.is_empty()
+                    && !b.hide_head
+                    && b.name_rect.width() > 0.
+                    && b.name_rect.height() > 0.
+                {
                     let (font, color, lh) = if b.caption {
                         (FontSpec::mono(CAPTION_PX * k), Theme::INK_SOFT, 15. * k)
                     } else {
@@ -997,6 +1001,19 @@ pub fn paint_with(
                 );
             }
 
+            for &(j, first, r) in &layout.row_labels {
+                let r = at(r);
+                if !painter.clip_rect().intersects(r) {
+                    continue;
+                }
+                let label = mem.cells.get(mem.cells.cell(j).name);
+                css_text(&painter, r.min, label, data, 0., line_h, Theme::INK, None);
+                rec.node(
+                    || format!("{}/label[{first}]", path(j)),
+                    r,
+                    NodeStyle::new().text(label, data, Theme::INK),
+                );
+            }
             for &(j, r) in &layout.addresses {
                 let Some(Addr::Num(n)) = mem.cells.cell(j).address else {
                     continue;
