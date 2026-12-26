@@ -2,8 +2,8 @@
 //! `bitset` (its smart pointers are in [`super::pointerlike`]).
 
 use super::{
-    adopt, deep_copy_into, find_member, index_id, index_str, js_parse_int, kids, set_container,
-    Info,
+    addr_of, adopt, deep_copy_into, find_member, index_id, index_str, js_parse_int, kids,
+    set_container, Info,
 };
 use crate::decode::{CellId, DecodeCx};
 use crate::model::{Cell, CellRange, Kind, Raw};
@@ -149,10 +149,64 @@ fn binary(v: f64, out: &mut String) {
     }
 }
 
+/// The most bits shown one by one.
+const MAX_BITS: usize = 4096;
+
+/// [`bitset`] for the memory view: any width, and `[i]` is the program's
+/// `bs[i]`, the lowest bit first. The value reads as the program prints it.
+fn bitset_shown(cx: &mut DecodeCx, at: CellId, n: usize) -> bool {
+    use crate::memory::Access;
+    let word = find_member(cx.arena, at, "_M_w");
+    let Some(base) = word.and_then(|w| addr_of(cx.arena, w)) else {
+        return false;
+    };
+    let mut words = [0u64; MAX_BITS / 64];
+    let words = &mut words[..n.div_ceil(64)];
+    for (k, w) in words.iter_mut().enumerate() {
+        let mut b = [0; 8];
+        match cx.mem.read(base + k as u64 * 8, &mut b) {
+            Access::Ok => *w = u64::from_le_bytes(b),
+            _ => return false,
+        }
+    }
+    let bit = |i: usize| words[i / 64] >> (i % 64) & 1 == 1;
+    let mk = cx.arena.mark();
+    for i in (0..n).rev() {
+        cx.arena.push(if bit(i) { "1" } else { "0" });
+    }
+    let bits = cx.arena.since(mk);
+    let (pid, source) = {
+        let c = cx.arena.cell(at);
+        (c.id, c.source)
+    };
+    let bit_s = cx.arena.intern("bit");
+    let r = cx.arena.alloc(n as u32);
+    for i in 0..n {
+        let d = bits.sub((n - 1 - i) as u32, 1);
+        let name = index_str(cx.arena, i);
+        let id = index_id(cx, pid, i);
+        *cx.arena.cell_mut(r.start + i as u32) = Cell {
+            id,
+            name,
+            source,
+            kind: Kind::Scalar,
+            ty: Some(bit_s),
+            display_value: d,
+            raw: Raw::Str(d),
+            ..Default::default()
+        };
+    }
+    set_container(cx, at, "bitset", r, Some(r.len), Some(bit_s), bits);
+    true
+}
+
 pub fn bitset(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
     let n = inf.bits as usize;
     if n == 0 {
         return false;
+    }
+    if cx.st.shown && n <= MAX_BITS && bitset_shown(cx, at, n) {
+        return true;
     }
     let Some(w) = find_member(cx.arena, at, "_M_w") else {
         return false;

@@ -775,3 +775,46 @@ int main() {
     let bits: Vec<_> = bits.map(|c| m.cells.get(c.display_value)).collect();
     assert_eq!(bits, ["5", "-7", "70000"]);
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
+fn a_bitset_is_indexed_as_the_program_indexes_it() {
+    let s = record(
+        r#"#include <bitset>
+#include <list>
+#include <set>
+int main() {
+    std::bitset<8> bs(5);
+    std::bitset<100> wide;
+    wide[63] = wide[64] = wide[99] = 1;
+    std::list<int> l{7};
+    std::multiset<int> ms{7, 7};
+    std::list<int> none;
+    return bs[2] ? 0 : 1; // CHECK
+}"#,
+    );
+    let m = at(&s, "// CHECK");
+    let set = |name: &str| -> Vec<String> {
+        let r = m.cells.cell(local(&m, name)).children.unwrap();
+        let on = m.cells.cells(r).iter();
+        on.filter(|c| m.cells.get(c.display_value) == "1")
+            .map(|c| m.cells.get(c.name).to_string())
+            .collect()
+    };
+    assert_eq!(set("bs"), ["[0]", "[2]"]);
+    assert_eq!(set("wide"), ["[63]", "[64]", "[99]"]);
+    check_texts(
+        &m,
+        &[
+            // As the program prints it.
+            ("bs", "00000101"),
+            ("l", "list<int>, 1 item"),
+            ("ms", "multiset<int>, 2 items"),
+            ("none", "list<int>, 0 items"),
+        ],
+    );
+    let g = layout::layout_memory(&m, 12., 1400., &Default::default());
+    let bs = local(&m, "bs");
+    let b = g.boxes.iter().find(|b| b.cell == bs).unwrap();
+    assert_eq!(b.children.unwrap().1, layout::ChildrenKind::Grid);
+}

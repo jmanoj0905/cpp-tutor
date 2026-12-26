@@ -189,7 +189,7 @@ pub struct Scratch {
     pointer_names: FxHashMap<TypeId, Str>,
     targets: links::Targets,
     /// Decoding for the memory view (see [`StepDecoder::decode_indexed`]).
-    shown: bool,
+    pub(crate) shown: bool,
     /// The variable being decoded, itself and not a part of it.
     pub(crate) variable: CellId,
     /// Blocks reached by a variable that points at a plain number. An

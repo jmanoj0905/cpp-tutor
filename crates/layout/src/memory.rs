@@ -681,6 +681,12 @@ fn value(out: &mut String, m: &VisualMemory, c: &Cell, step: &dyn Fn(u32) -> Opt
             }
             return;
         }
+    } else if let Some((head, n)) = dv
+        .rsplit_once(" · ")
+        .filter(|_| c.kind == Kind::Container && container(m, c) != "string")
+    {
+        engine::decode::stl::write_short_type(out, head);
+        let _ = write!(out, ", {n} item{}", if n == "1" { "" } else { "s" });
     } else {
         out.push_str(plain(dv))
     }
@@ -1268,7 +1274,8 @@ impl Engine<'_, '_> {
         let expanded = (self.opts.expanded)(i);
         let ids = ch.start..ch.start + ch.len;
         let chars = kind == "string";
-        if (sequence(self.m, c) || chars) && ids.clone().all(|j| self.simple(j)) {
+        if (sequence(self.m, c) || chars || kind == "bitset") && ids.clone().all(|j| self.simple(j))
+        {
             return (
                 self.strip(i, ctx, ch, x, y, w, chars, None),
                 if chars { StringChars } else { Grid },
