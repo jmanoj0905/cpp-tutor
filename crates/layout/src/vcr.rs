@@ -304,12 +304,20 @@ fn marks_for(n: usize) -> Vec<f32> {
     marks(n, 0., 600.)
 }
 
+/// The slider and the counter keep the site's places; the buttons under them
+/// are the app's own. `tests/ui-parity/allowed.json` cites this test.
+#[test]
+fn bar_matches_site() {
+    // stl-node-containers at 1440x900: the left column is 719 wide.
+    let v = layout(0., 828., 719., "Step 16 of 17", None, false);
+    near(v.slider, rect(12., 837., 591.38, 18.));
+    near(v.counter, rect(613.38, 837., 93.63, 18.));
+}
+
 #[test]
 fn the_bar_is_one_row_until_breakpoints_are_set() {
     let v = layout(0., 828., 719., "Step 16 of 17", None, false);
     assert_eq!(height(719., None, false), 72.);
-    near(v.slider, rect(12., 837., 591.38, 18.));
-    near(v.counter, rect(613.38, 837., 93.63, 18.));
     assert_eq!(v.buttons.len(), 6);
     assert!(v.buttons.iter().all(|b| (b.top, b.bottom) == (863., 892.)));
     // "Step ▸": six characters, 10px a side.
