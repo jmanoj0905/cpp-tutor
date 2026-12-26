@@ -2,9 +2,9 @@
 //! (`.help-backdrop`, `.help-panel`, `.help-head`, `.help-table`): a dimmed
 //! backdrop over the window, a white panel with a 2px ink border centred in
 //! it, the title and a browser-default "×" button, then one table row per
-//! [`SHORTCUT_TABLE`] entry with dotted rules between rows.
+//! [`SHORTCUTS`] entry with dotted rules between rows.
 use crate::{
-    keymap::SHORTCUT_TABLE,
+    keymap::SHORTCUTS,
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     theme::{css_galley, css_text, dots, Theme as T},
 };
@@ -25,17 +25,20 @@ fn er(r: layout::Rect) -> Rect {
 pub fn show(ctx: &Context, rec: &mut SceneRecorder) -> bool {
     let screen = ctx.content_rect();
     let inner_w = HELP_W - 2. * PAD_X;
-    let longest = SHORTCUT_TABLE
+    let table: Vec<(String, &str)> = SHORTCUTS
         .iter()
-        .map(|r| r.0.chars().count())
-        .max()
-        .unwrap_or(0);
+        .map(|s| {
+            let keys: Vec<_> = s.keys.iter().map(|k| k.1).collect();
+            (keys.join(" / "), s.does)
+        })
+        .collect();
+    let longest = table.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
     let keys_w = help_keys_width(longest);
     // A cell wraps inside its 10px right padding.
     let desc_wrap = inner_w - keys_w - 10.;
-    let lines: Vec<usize> = SHORTCUT_TABLE
+    let lines: Vec<usize> = table
         .iter()
-        .map(|&(_, desc)| {
+        .map(|(_, desc)| {
             css_galley(ctx, desc, TEXT, 0., LINE_H, T::INK, Some(desc_wrap))
                 .rows
                 .len()
@@ -96,6 +99,7 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder) -> bool {
             );
             let hit = ui
                 .interact(button, Id::new("help-close"), Sense::click())
+                .on_hover_text("Close  (Esc)")
                 .on_hover_cursor(CursorIcon::PointingHand);
             let p = ui.painter();
             p.rect_filled(button, 0., T::BUTTON_FACE);
@@ -117,7 +121,7 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder) -> bool {
             );
             let left = panel.left() + PAD_X;
             let last = rows.len().saturating_sub(1);
-            for (i, (&(keys, desc), &(top, h))) in SHORTCUT_TABLE.iter().zip(&rows).enumerate() {
+            for (i, ((keys, desc), &(top, h))) in table.iter().zip(&rows).enumerate() {
                 let row = Rect::from_min_size(pos2(left, top), vec2(inner_w, h));
                 rec.node(|| format!("help.row[{i}]"), row, NodeStyle::new().z(Z));
                 // A collapsed border: half of it in each neighbouring row.
@@ -135,8 +139,8 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder) -> bool {
                     Line::NONE
                 };
                 for (part, text, x, w, n) in [
-                    ("keys", keys, left, keys_w, 1),
-                    ("desc", desc, left + keys_w, inner_w - keys_w, lines[i]),
+                    ("keys", keys.as_str(), left, keys_w, 1),
+                    ("desc", *desc, left + keys_w, inner_w - keys_w, lines[i]),
                 ] {
                     let cell = Rect::from_min_size(pos2(x, top), vec2(w, h));
                     let y = inner_top + (inner_h - n as f32 * LINE_H) / 2.;

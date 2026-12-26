@@ -2,7 +2,8 @@
 use crate::live::{follow, Feed};
 use engine::{Session, SessionError};
 use runner::{
-    CancelToken, EnvStatus, Phase, RecordError, RecordRequest, Recording, WallLimit, WarmContainer,
+    CancelToken, CompileError, EnvStatus, Phase, RecordError, RecordRequest, Recording, WallLimit,
+    WarmContainer,
 };
 use std::{
     sync::{mpsc, Arc, Mutex},
@@ -24,10 +25,7 @@ pub enum RunState {
         stopping: bool,
     },
     Ready(Arc<Session>),
-    CompileError {
-        message: String,
-        line: Option<u32>,
-    },
+    CompileError(Arc<CompileError>),
     Failed(String),
     Cancelled,
 }
@@ -58,7 +56,7 @@ impl RunState {
             Self::Cancelled => "Cancelled",
             Self::Streaming { .. } => "Recording",
             Self::Ready(_) => "Playback",
-            Self::CompileError { .. } => "Compile error",
+            Self::CompileError(_) => "Compile error",
             Self::Failed(_) => "Run failed",
             Self::Idle => "Editor",
         }
@@ -135,7 +133,7 @@ pub fn due(last_edit: Instant, now: Instant, delay: Duration) -> bool {
 pub fn speculation_allowed(run: &RunState) -> bool {
     matches!(
         run,
-        RunState::Idle | RunState::CompileError { .. } | RunState::Failed(_) | RunState::Cancelled
+        RunState::Idle | RunState::CompileError(_) | RunState::Failed(_) | RunState::Cancelled
     )
 }
 
@@ -310,13 +308,7 @@ pub fn reduce(s: &RunState, event: RunEvent) -> (RunState, Vec<Effect>) {
             match result {
                 Ok(mut r) => {
                     if let Some(e) = r.compile_error.take() {
-                        (
-                            RunState::CompileError {
-                                message: e.message,
-                                line: e.line,
-                            },
-                            vec![EnterEdit],
-                        )
+                        (RunState::CompileError(Arc::new(e)), vec![EnterEdit])
                     } else {
                         (RunState::Indexing, vec![StartIndex(r)])
                     }
@@ -508,6 +500,10 @@ impl Worker {
                             continue;
                         }
                         let result = Session::open(&recording).map(Arc::new);
+                        // Read every row here, not at the first press of Over.
+                        if let Ok(s) = &result {
+                            s.index_calls()
+                        }
                         if uncached {
                             let _ = recording.remove_dir();
                         }

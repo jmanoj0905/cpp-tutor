@@ -19,6 +19,13 @@ fn key(key: Key, command: bool) -> Event {
         },
     }
 }
+fn shift(k: Key) -> Event {
+    let mut e = key(k, false);
+    if let Event::Key { modifiers, .. } = &mut e {
+        *modifiers = Modifiers::SHIFT
+    }
+    e
+}
 fn paint(ctx: &Context, state: &mut AppState, editor: &mut Editor, events: Vec<Event>) {
     // A key tap includes release. Otherwise egui treats the next Esc as
     // auto-repeat and the shortcut correctly ignores it.
@@ -62,8 +69,8 @@ fn visualize_step_close_overlays_stop_and_compile_error() {
         }
         if pass == 1 {
             assert!(matches!(
-                s.run,
-                RunState::CompileError { line: Some(_), .. }
+                &s.run,
+                RunState::CompileError(e) if e.line.is_some()
             ));
             break;
         }
@@ -91,7 +98,7 @@ fn visualize_step_close_overlays_stop_and_compile_error() {
 
 #[test]
 #[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
-fn next_honors_breakpoints_across_reruns_and_clear() {
+fn breakpoints_stop_across_reruns_and_clear() {
     use cpp_tutor_app::run::RunEvent;
     let ctx = Context::default();
     let mut state = AppState::new(&ctx, true);
@@ -109,12 +116,7 @@ fn next_honors_breakpoints_across_reruns_and_clear() {
             state.player.toggle_breakpoint(1);
         }
         paint(&ctx, &mut state, &mut editor, vec![]);
-        paint(
-            &ctx,
-            &mut state,
-            &mut editor,
-            vec![key(Key::ArrowRight, false)],
-        );
+        paint(&ctx, &mut state, &mut editor, vec![shift(Key::ArrowRight)]);
         assert_eq!(state.player.index, target, "run {run}");
         assert_eq!(state.player.dead_breakpoint_lines(), [1]);
         if run == 1 {
@@ -328,6 +330,7 @@ fn relative_line_numbers_match_site() {
     use cpp_tutor_app::settings::LineNumbers;
     assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
     let (ctx, mut s, mut ed) = traced(include_str!("../../../tests/fixtures/stl/vector-bool.cpp"));
+    s.settings.line_numbers = LineNumbers::Relative;
     let session = s.run.session().unwrap().clone();
     let label = |nodes: &[Node], line: i32| {
         let n = get(nodes, &format!("code.gutter[{line}]"));
@@ -346,7 +349,7 @@ fn relative_line_numbers_match_site() {
     assert!(find(&nodes, "code.marker.prev").is_none());
     // Later: the just-executed line is current (bold ink, its own number),
     // every other line shows its distance; green arrow and tint on it, the
-    // red arrow on the next line.
+    // ink arrow on the next line, and the two words saying so.
     let k = (2..session.rows())
         .find(|&i| session.row(i).line != session.row(i - 1).line)
         .unwrap();
@@ -370,9 +373,35 @@ fn relative_line_numbers_match_site() {
     let prev = get(&nodes, "code.marker.prev");
     assert!(inside(prev, just));
     assert_eq!(prev.color.as_deref(), Some(css(Theme::GREEN).as_str()));
-    let red = get(&nodes, "code.marker.next");
-    assert!(inside(red, next));
-    assert_eq!(red.color.as_deref(), Some(css(Theme::RED).as_str()));
+    let arrow = get(&nodes, "code.marker.next");
+    assert!(inside(arrow, next));
+    assert_eq!(arrow.color.as_deref(), Some(css(Theme::INK).as_str()));
+    let tags = |nodes: &[Node]| -> Vec<Node> {
+        let tags = nodes.iter().filter(|n| n.id == "code.tag");
+        tags.cloned().collect()
+    };
+    for tag in tags(&nodes) {
+        let line = match tag.text.as_deref() {
+            Some("ran") => just,
+            Some("next") => next,
+            other => panic!("{other:?}"),
+        };
+        assert!(inside(&tag, line));
+    }
+    assert_eq!(tags(&nodes).len(), 2);
+    assert_eq!(
+        get(&nodes, &format!("code.next[{next}]")).fill,
+        Some(css(Theme::INK))
+    );
+    // One line that both ran and runs next has one word for it.
+    let same = (1..session.rows())
+        .find(|&i| session.row(i).line == session.row(i - 1).line)
+        .unwrap();
+    s.player.goto(same);
+    let again = tags(&scene(&ctx, &mut s, &mut ed));
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].text.as_deref(), Some("ran \u{b7} next"));
+    s.player.goto(k);
     let tint = |nodes: &[Node], line: i32| get(nodes, &format!("code.line[{line}]")).fill.clone();
     assert_eq!(tint(&nodes, just), Some(css(Theme::JUST_EXECUTED)));
     assert_eq!(tint(&nodes, next), None, "the next line is not tinted");
@@ -406,20 +435,23 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
         find(&nodes, "vcr.clear").is_none(),
         "no Clear without breakpoints"
     );
-    // A click on a line in trace mode toggles a breakpoint: a 3px red bar.
+    // A click on a line in trace mode toggles a breakpoint: a 3px blue bar.
     click_node(&ctx, &mut s, &mut ed, "code.line[7]");
     assert!(s.player.breakpoints.contains(&7));
     let nodes = scene(&ctx, &mut s, &mut ed);
     let bar = get(&nodes, "code.breakpoint[7]");
-    assert_eq!((bar.rect[2], bar.fill.clone()), (3., Some(css(Theme::RED))));
+    assert_eq!(
+        (bar.rect[2], bar.fill.clone()),
+        (3., Some(css(Theme::BLUE)))
+    );
     assert_eq!(bar.rect[0], get(&nodes, "code.line[7]").rect[0]);
-    // One red tick per step on the line.
+    // One tick per step on the line.
     let ticks: Vec<&Node> = nodes
         .iter()
         .filter(|n| n.id.starts_with("vcr.tick["))
         .collect();
     assert_eq!(ticks.len(), s.player.hits().len());
-    assert!(!ticks.is_empty() && ticks.iter().all(|t| t.fill == Some(css(Theme::RED))));
+    assert!(!ticks.is_empty() && ticks.iter().all(|t| t.fill == Some(css(Theme::BLUE))));
     assert!(find(&nodes, "vcr.clear").is_some());
     assert!(find(&nodes, "vcr.notice").is_none());
     // Line 2 never runs: a dead breakpoint, grey bar, dimmed line, and the
@@ -463,7 +495,7 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
     let nodes = scene(&ctx, &mut s, &mut ed);
     for line in [2, 7] {
         let bar = get(&nodes, &format!("code.breakpoint[{line}]"));
-        assert_eq!(bar.fill, Some(css(Theme::RED)));
+        assert_eq!(bar.fill, Some(css(Theme::BLUE)));
         assert_eq!(get(&nodes, &format!("code.line[{line}]")).opacity, 1.);
     }
     assert!(find(&nodes, "code.dead[2]").is_none());
@@ -495,8 +527,8 @@ fn compile_error_marks_its_line_until_the_next_visualize() {
     s.source = broken.into();
     paint(&ctx, &mut s, &mut ed, vec![]);
     visualize(&mut s, &mut ed);
-    let line = match s.run {
-        RunState::CompileError { line: Some(l), .. } => l as i32,
+    let line = match &s.run {
+        RunState::CompileError(e) => e.line.unwrap() as i32,
         _ => panic!("expected a compile error, got {}", s.run.stage()),
     };
     assert_eq!(line, 10);

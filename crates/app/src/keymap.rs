@@ -21,6 +21,10 @@ pub struct ShortcutContext {
 pub enum Action {
     Prev,
     Next,
+    /// To the next step in this or an outer invocation.
+    Over,
+    /// To the first step after this invocation returned.
+    Out,
     First,
     Last,
     PrevHit,
@@ -40,19 +44,79 @@ pub enum Action {
     /// Cmd/Ctrl 0: back to M.
     FontReset,
 }
-/// The help overlay's rows, verbatim from the site's `SHORTCUT_TABLE`
-/// (`legacy-web:frontend/src/shortcuts/keymap.ts`). The desktop's own keys
-/// (Shift+←/→ between breakpoints, Cmd +/−/0 for the font size) are shown
-/// in the palette's hints and the View menu instead.
-pub const SHORTCUT_TABLE: &[(&str, &str)] = &[
-    ("Ctrl/Cmd+Enter", "Visualize execution"),
-    ("← / →", "Previous / next step"),
-    ("Home / End", "First / last step"),
-    ("Esc", "Stop trace (or close an open popup)"),
-    ("T", "Toggle Memory / Call Tree panel"),
-    ("?", "Toggle this help"),
-    ("Cmd/Ctrl+Shift+K", "Open command palette"),
+/// One row of the help: what its keys do, and each key with the id of the
+/// command it runs.
+pub struct Shortcut {
+    pub does: &'static str,
+    pub keys: &'static [(&'static str, &'static str)],
+}
+/// Every shortcut, once. The help lists the rows; tooltips, the palette and
+/// the menu bar look their keys up by command id ([`keys_for`]).
+pub const SHORTCUTS: &[Shortcut] = &[
+    Shortcut {
+        does: "Visualize",
+        keys: &[("visualize", "⌘Enter")],
+    },
+    Shortcut {
+        does: "Step forward / back",
+        keys: &[("next", "→"), ("prev", "←")],
+    },
+    Shortcut {
+        does: "Step over / out of a call",
+        keys: &[("over", "↓"), ("out", "↑")],
+    },
+    Shortcut {
+        does: "Next / previous breakpoint",
+        keys: &[("next-hit", "⇧→"), ("prev-hit", "⇧←")],
+    },
+    Shortcut {
+        does: "First / last step",
+        keys: &[("first", "Home"), ("last", "End")],
+    },
+    Shortcut {
+        does: "Edit the code, stop, or close a popup",
+        keys: &[("stop", "Esc")],
+    },
+    Shortcut {
+        does: "Memory / Call Tree",
+        keys: &[("toggle-tree", "T")],
+    },
+    Shortcut {
+        does: "Open / save / save as",
+        keys: &[("open", "⌘O"), ("save", "⌘S"), ("save-as", "⇧⌘S")],
+    },
+    Shortcut {
+        does: "All commands / this help",
+        keys: &[("palette", "⌘K"), ("help", "?")],
+    },
+    Shortcut {
+        does: "Bigger / smaller / normal text",
+        keys: &[
+            ("font-bigger", "⌘+"),
+            ("font-smaller", "⌘-"),
+            ("font-reset", "⌘0"),
+        ],
+    },
+    Shortcut {
+        does: "Quit",
+        keys: &[("quit", "⌘Q")],
+    },
 ];
+/// The keys of a command, as shown (empty: it has none).
+pub fn keys_for(id: &str) -> &'static str {
+    SHORTCUTS
+        .iter()
+        .flat_map(|s| s.keys)
+        .find(|(of, _)| *of == id)
+        .map_or("", |(_, keys)| keys)
+}
+/// A tooltip: what a control does, then its command's keys.
+pub fn tip(what: &str, id: &str) -> String {
+    match keys_for(id) {
+        "" => what.to_owned(),
+        keys => format!("{what}  ({keys})"),
+    }
+}
 pub fn resolve_shortcut(e: &KeyDescriptor<'_>, c: &ShortcutContext) -> Option<Action> {
     use Action::*;
     if e.prevented || e.alt {
@@ -97,12 +161,22 @@ pub fn resolve_shortcut(e: &KeyDescriptor<'_>, c: &ShortcutContext) -> Option<Ac
     if e.key == "Enter" && (e.ctrl ^ e.meta) && !e.shift && !e.repeat && !c.trace && !c.loading {
         return Some(Visualize);
     }
-    if !c.trace || c.editable || !plain {
+    if !c.trace || c.editable || e.meta || e.ctrl {
         return None;
+    }
+    if e.shift {
+        return match e.key {
+            "ArrowLeft" => Some(PrevHit),
+            "ArrowRight" => Some(NextHit),
+            _ => None,
+        };
     }
     match e.key {
         "ArrowLeft" => Some(Prev),
         "ArrowRight" => Some(Next),
+        "ArrowDown" => Some(Over),
+        // Held down, it would leave every call at once.
+        "ArrowUp" if !e.repeat => Some(Out),
         "Home" if !e.repeat => Some(First),
         "End" if !e.repeat => Some(Last),
         "t" if !e.repeat => Some(ToggleTree),

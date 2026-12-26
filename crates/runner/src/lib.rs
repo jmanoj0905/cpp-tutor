@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod cache;
+mod diagnostics;
 mod docker;
 mod preflight;
 mod pull;
@@ -81,11 +82,18 @@ impl Lang {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why a program did not compile. `message` and `line` are the first error,
+/// as the old pipeline reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CompileError {
     pub message: String,
     pub line: Option<u32>,
+    /// Every error, in the compiler's order.
+    pub diagnostics: Vec<Diagnostic>,
+    /// What the compiler and the linker wrote, unchanged.
+    pub raw: String,
 }
+pub use diagnostics::{byte_of_column, Diagnostic, Note};
 
 #[derive(Debug, Clone)]
 pub struct Recording {
@@ -805,37 +813,46 @@ fn valgrind_msg(line: &str) -> Option<&str> {
     rest.strip_prefix("== ")
 }
 
-/// Parses GCC's stderr the way `run_cpp_backend.py` does: the first line
-/// matching `usercode.<ext>:(\d+):(\d+):.+?(error:.*$)` wins; failing that,
-/// the first line containing `undefined ` (a linker error) gives its last
-/// `:`-separated field, and its line number when the first field names the
-/// source file.
+/// Reads GCC's stderr: every diagnostic, and the first error the way
+/// `run_cpp_backend.py` read it.
 pub fn parse_compile_error(stderr: &str, lang: Lang) -> CompileError {
-    let fname = lang.file_name();
-    for line in stderr.lines() {
-        if let Some((lineno, msg)) = match_error_line(line, fname) {
-            return CompileError {
-                message: msg,
-                line: Some(lineno),
-            };
-        }
-        if line.contains("undefined ") {
-            let parts: Vec<&str> = line.split(':').collect();
-            let message = parts.last().map(|s| s.trim()).unwrap_or("").to_string();
-            let mut lineno = None;
-            if parts[0].contains(fname) && parts.len() > 1 {
-                lineno = parts[1].trim().parse::<u32>().ok();
-            }
-            return CompileError {
-                message,
-                line: lineno,
-            };
-        }
+    let (message, line) = first_error(stderr, lang.file_name());
+    let mut diagnostics = diagnostics::parse(stderr, lang.file_name());
+    if diagnostics.is_empty() {
+        diagnostics.push(Diagnostic {
+            line,
+            message: message.clone(),
+            ..Default::default()
+        });
     }
     CompileError {
-        message: "unknown compiler error".to_string(),
-        line: None,
+        message,
+        line,
+        diagnostics,
+        raw: stderr.to_owned(),
     }
+}
+
+/// The first line matching `usercode.<ext>:(\d+):(\d+):.+?(error:.*$)` wins;
+/// failing that, the first line containing `undefined ` (a linker error)
+/// gives its message, and its line number when the first field names the
+/// source file.
+fn first_error(stderr: &str, fname: &str) -> (String, Option<u32>) {
+    for line in stderr.lines() {
+        if let Some((lineno, msg)) = match_error_line(line, fname) {
+            return (msg, Some(lineno));
+        }
+        if let Some(at) = line.find("undefined ") {
+            let mut fields = line.split(':');
+            let named = fields.next().is_some_and(|f| f.contains(fname));
+            let lineno = fields.next().filter(|_| named);
+            return (
+                line[at..].trim().to_string(),
+                lineno.and_then(|n| n.trim().parse().ok()),
+            );
+        }
+    }
+    ("unknown compiler error".to_string(), None)
 }
 
 /// `fname:(\d+):(\d+):.+?(error:.*$)`, searched anywhere in `line`.
@@ -919,13 +936,10 @@ mod tests {
     #[test]
     fn unknown_error() {
         let ce = parse_compile_error("collect2: something odd\n", Lang::Cpp);
-        assert_eq!(
-            ce,
-            CompileError {
-                message: "unknown compiler error".into(),
-                line: None
-            }
-        );
+        assert_eq!(ce.message, "unknown compiler error");
+        assert_eq!(ce.line, None);
+        assert_eq!(ce.diagnostics[0].message, "unknown compiler error");
+        assert_eq!(ce.raw, "collect2: something odd\n");
     }
 
     #[test]

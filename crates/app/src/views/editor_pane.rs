@@ -363,6 +363,23 @@ fn job(spans: &[(Range<usize>, Token)], src: &str, folds: &Folds, size: f32) -> 
     job
 }
 
+/// Puts each row on its line. egui makes a row whole pixels high, so a
+/// hundred lines down the text would be a third of a line above its number,
+/// its tint and what a click there hits.
+fn on_lines(ui: &Ui, mut galley: Arc<Galley>, size: f32) -> Arc<Galley> {
+    let pixels = ui.ctx().pixels_per_point();
+    let g = Arc::make_mut(&mut galley);
+    for (i, row) in g.rows.iter_mut().enumerate() {
+        row.pos.y = (i as f32 * line_height(size) * pixels).round() / pixels;
+    }
+    if let Some(last) = g.rows.last() {
+        let grown = last.max_y() - g.rect.bottom();
+        g.rect.max.y += grown;
+        g.mesh_bounds.max.y += grown;
+    }
+    galley
+}
+
 /// A job for the given text with its colours (no folds).
 pub fn layout(parser: &mut Parser, text: &str, size: f32) -> text::LayoutJob {
     job(&spans_with(parser, text), text, &Folds::default(), size)
@@ -457,7 +474,7 @@ impl Editor {
             size,
         );
         let display = j.text.clone();
-        let galley = ui.painter().layout_job(j);
+        let galley = on_lines(ui, ui.painter().layout_job(j), size);
         self.cached = Some(Cache {
             key,
             src: src.to_string(),
@@ -475,12 +492,13 @@ impl Editor {
                 return c.galley.clone();
             }
         }
-        ui.painter().layout_job(job(
+        let j = job(
             &spans_with(&mut parser(lang), text),
             text,
             &Folds::default(),
             size,
-        ))
+        );
+        on_lines(ui, ui.painter().layout_job(j), size)
     }
 
     fn sel_to_display(&self, src: &str, sel: Sel) -> CCursorRange {

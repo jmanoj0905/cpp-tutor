@@ -37,6 +37,7 @@ fn compile_error_marks_line_and_stays_in_edit() {
         compile_error: Some(CompileError {
             message: "expected ;".into(),
             line: Some(5),
+            ..Default::default()
         }),
         end_error: None,
         stages: None,
@@ -44,7 +45,7 @@ fn compile_error_marks_line_and_stays_in_edit() {
         stopped: None,
     };
     let (s, e) = reduce(&RunState::Compiling, RunEvent::Recorded(Ok(r)));
-    assert!(matches!(s, RunState::CompileError { line: Some(5), .. }));
+    assert!(matches!(s, RunState::CompileError(e) if e.line == Some(5)));
     assert!(matches!(e.as_slice(), [Effect::EnterEdit]));
 }
 #[test]
@@ -260,10 +261,9 @@ fn no_speculation_while_playing_back() {
     // Playback (Ready) needs a session; Ready is covered by `editing`.
     assert!(!speculation_allowed(&RunState::Compiling));
     assert!(speculation_allowed(&RunState::Idle));
-    assert!(speculation_allowed(&RunState::CompileError {
-        message: String::new(),
-        line: None
-    }));
+    assert!(speculation_allowed(&RunState::CompileError(
+        Default::default()
+    )));
 }
 
 #[test]

@@ -10,12 +10,12 @@ fn defaults_corrupt_legacy_and_roundtrip() {
     std::fs::write(&p, r#"{"fontSize":"L"}"#).unwrap();
     let mut s = Settings::load(&p);
     assert_eq!(s.font_size, FontSize::L);
-    assert_eq!(s.line_numbers, LineNumbers::Relative);
+    assert_eq!(s.line_numbers, LineNumbers::Absolute, "the default");
     assert_eq!(
         [FontSize::S, FontSize::M, FontSize::L].map(FontSize::px),
         [11., 12., 14.]
     );
-    s.line_numbers = LineNumbers::Absolute;
+    s.line_numbers = LineNumbers::Relative;
     for id in ["1", "2", "3", "4", "5", "6", "3"] {
         s.remember(id);
     }
@@ -83,4 +83,110 @@ fn run_limits_in_the_file_are_held_to_what_the_recorder_takes() {
     // Unset, they are not written: a later default still applies.
     let text = serde_json::to_string(&Settings::default()).unwrap();
     assert!(!text.contains("maxSteps"), "{text}");
+}
+
+/// A folder of its own for a settings file, gone at the end.
+struct Dir(std::path::PathBuf);
+impl Dir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("tutor-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+    fn file(&self) -> std::path::PathBuf {
+        self.0.join("settings.json")
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn one_unreadable_setting_costs_only_itself() {
+    let dir = Dir::new("tolerant");
+    std::fs::write(
+        dir.file(),
+        r#"{"fontSize":"XXL","lineNumbers":"relative","split":"wide","recordAhead":false,
+            "language":"c","heapSplit":9,"outputSplit":0.3,"window":[100,900],
+            "recentFiles":"no","fromTheFuture":{"a":1}}"#,
+    )
+    .unwrap();
+    let s = Settings::load(&dir.file());
+    let want = Settings {
+        line_numbers: LineNumbers::Relative,
+        record_ahead: false,
+        language: Language::C,
+        heap_split: Some(0.8),
+        output_split: Some(0.3),
+        window: Some([740., 900.]),
+        ..Default::default()
+    };
+    assert_eq!(s, want);
+    for text in ["", "[1]", "null", "{\"split\":1e999}"] {
+        std::fs::write(dir.file(), text).unwrap();
+        assert_eq!(Settings::load(&dir.file()), Settings::default(), "{text}");
+    }
+}
+
+#[test]
+fn recent_files_are_few_and_newest_first() {
+    let mut s = Settings::default();
+    for n in ["a", "b", "c", "d", "e", "f", "g", "c"] {
+        s.remember_file(std::path::Path::new(n));
+    }
+    let names: Vec<_> = s.recent_files.iter().map(|p| p.to_str().unwrap()).collect();
+    assert_eq!(names, ["c", "g", "f", "e", "d", "b"]);
+}
+
+/// Everything the user sets comes back at the next start, and is on disk as
+/// soon as it changed.
+#[test]
+fn choices_survive_a_restart() {
+    use cpp_tutor_app::state::AppState;
+    use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput};
+    let dir = Dir::new("restart");
+    let ctx = Context::default();
+    let open = || AppState::with_store(&ctx, true, Some(dir.file()));
+    let mut s = open();
+    let frame = |s: &mut AppState, events| {
+        let input = RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| s.autosave(ctx));
+    };
+    frame(&mut s, vec![]);
+    assert!(!dir.file().exists(), "nothing changed yet");
+    for id in ["font-L", "ln-rel", "lang-c", "record-ahead"] {
+        s.menu(id);
+    }
+    assert!(s.source.contains("stdio.h"), "the C program to start with");
+    frame(&mut s, vec![]);
+    assert_eq!(Settings::load(&dir.file()), s.settings);
+    // A divider is written when it is let go.
+    let press = |pressed| Event::PointerButton {
+        pos: Pos2::ZERO,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut s, vec![Event::PointerMoved(Pos2::ZERO), press(true)]);
+    s.settings.split = 0.3;
+    s.settings.output_split = Some(0.25);
+    s.settings.heap_split = Some(0.6);
+    frame(&mut s, vec![]);
+    assert_eq!(Settings::load(&dir.file()).split, 0.5);
+    frame(&mut s, vec![press(false)]);
+    assert_eq!(Settings::load(&dir.file()).split, 0.3);
+    // The last change of all is not lost either.
+    s.settings
+        .remember_file(std::path::Path::new("/tmp/two-sum.cpp"));
+    let left = s.settings.clone();
+    drop(s);
+    let s = open();
+    assert_eq!(s.settings, left);
+    assert_eq!(s.lang, runner::Lang::C);
+    assert!(s.source.contains("stdio.h"));
 }

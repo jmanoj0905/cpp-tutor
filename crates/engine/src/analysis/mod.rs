@@ -1,13 +1,16 @@
 //! Whole-trace results belong to one recording and are shared by its views.
 
 use crate::Session;
-use std::sync::OnceLock;
+use boundaries::CallSteps;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Each result is initialized just once per recording.
 #[derive(Default)]
 pub struct Analyses {
     graph: OnceLock<graph::History>,
     calls: OnceLock<calls::CallTree>,
+    /// Shared by the growing versions of one live recording.
+    pub(crate) steps: OnceLock<Arc<Mutex<CallSteps>>>,
     shapes: OnceLock<shapes::ShapeInfo>,
     pub(crate) dp: OnceLock<dp::DpAnalysis>,
 }
@@ -27,7 +30,31 @@ impl Session {
             .calls
             .get_or_init(|| calls::build_call_tree(self))
     }
+    fn call_steps(&self) -> &Mutex<CallSteps> {
+        self.analyses().steps.get_or_init(|| {
+            let mut steps = CallSteps::default();
+            steps.extend(self);
+            Arc::new(Mutex::new(steps))
+        })
+    }
+    /// Readies [`step_over`](Self::step_over) and [`step_out`](Self::step_out),
+    /// which reads every row once.
+    pub fn index_calls(&self) {
+        self.call_steps();
+    }
+    /// The first step after `step` in the same invocation or an outer one.
+    /// `None`: there is none (yet, in a live recording).
+    pub fn step_over(&self, step: usize) -> Option<usize> {
+        let to = self.call_steps().lock().unwrap().over(step)?;
+        (to < self.rows()).then_some(to)
+    }
+    /// The first step after the invocation on top at `step` has returned.
+    pub fn step_out(&self, step: usize) -> Option<usize> {
+        let to = self.call_steps().lock().unwrap().out(step)?;
+        (to < self.rows()).then_some(to)
+    }
 }
+pub mod boundaries;
 pub mod calls;
 pub mod dp;
 pub mod graph;

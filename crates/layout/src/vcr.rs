@@ -1,5 +1,4 @@
-//! The site's step controls (`legacy-web:frontend/src/controls/Vcr.tsx` and
-//! the `.vcr` rules in `index.css`). Pure numbers in CSS pixels (points);
+//! The step controls under the code: the slider, a notice, and the buttons. Pure numbers in CSS pixels (points);
 //! JetBrains Mono advances every glyph 0.6 em.
 use crate::Rect;
 
@@ -8,14 +7,10 @@ use crate::Rect;
 pub const STEP_MARK_LIMIT: usize = 60;
 /// The slider thumb's width and height (`::-webkit-slider-thumb`).
 pub const THUMB: f32 = 11.;
-/// The button labels, in order; the last only while breakpoints are set.
-pub const LABELS: [&str; 5] = [
-    "<< First",
-    "< Prev",
-    "Next >",
-    "Last >>",
-    "Clear breakpoints",
-];
+/// The step buttons, in order.
+pub const STEPS: [&str; 6] = ["First", "◂ Back", "Step ▸", "Over", "Out", "Last"];
+/// The breakpoint buttons, on a row of their own while breakpoints are set.
+pub const BREAKPOINTS: [&str; 3] = ["◂ Breakpoint", "Breakpoint ▸", "Clear"];
 /// `.vcr` padding: 8px 12px, plus its 1px dotted top border.
 const PAD_X: f32 = 12.;
 const PAD_Y: f32 = 8.;
@@ -31,12 +26,11 @@ const SMALL: f32 = 12. * 0.6;
 const NOTICE_MARGIN: f32 = 6.;
 const NOTICE_PAD: (f32, f32) = (8., 4.);
 const NOTICE_LINE: f32 = 18.;
-/// `.vcr button`: 13px text, padding 5px 10px, 1px border, the UA's normal
-/// line height (17px for JetBrains Mono at 13px); `.vcr-buttons` gap 6.
+/// A button: 13px text, 5px 10px padding, a 1px border, a 17px line; gaps
+/// of 6. The side padding gives way before a row breaks.
 const BUTTON_CHAR: f32 = 13. * 0.6;
-const BUTTON_EDGE: f32 = 2. * 10. + 2.;
-const BUTTON_LINE: f32 = 17.;
-const BUTTON_EDGE_Y: f32 = 2. * 5. + 2.;
+const BUTTON_PAD: (f32, f32) = (4., 10.);
+const BUTTON_H: f32 = 17. + 2. * 5. + 2.;
 const BUTTON_GAP: f32 = 6.;
 
 /// `markLeft`: the centre x of `step` of `n` on a track `w` wide at `left`.
@@ -163,13 +157,6 @@ fn notice_h(width: f32, notice: &str) -> f32 {
     2. * NOTICE_PAD.1 + NOTICE_LINE * wrapped_lines(notice, per_line) as f32
 }
 
-/// One VCR button: its box and how many lines its label wraps to.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Button {
-    pub rect: Rect,
-    pub lines: usize,
-}
-
 /// The bar's parts: the slider and counter on the timeline row, the
 /// dead-breakpoint notice, and the button row.
 #[derive(Debug, Clone, PartialEq)]
@@ -177,58 +164,49 @@ pub struct Vcr {
     pub slider: Rect,
     pub counter: Rect,
     pub notice: Option<Rect>,
-    pub buttons: Vec<Button>,
+    /// [`STEPS`], then [`BREAKPOINTS`] when they are shown.
+    pub buttons: Vec<Rect>,
 }
 
-/// `.vcr-buttons`: centred, and when they do not fit, shrunk like flex
-/// items (in proportion to their inner widths, never under the longest
-/// word), each label wrapping inside its box.
-fn buttons(left: f32, top: f32, width: f32, clear: bool) -> Vec<Button> {
-    let labels = &LABELS[..if clear { 5 } else { 4 }];
-    let chars = |l: &str| l.chars().count() as f32;
-    let natural: Vec<f32> = labels.iter().map(|l| chars(l) * BUTTON_CHAR).collect();
-    let floor: Vec<f32> = labels
-        .iter()
-        .map(|l| l.split(' ').map(chars).fold(0., f32::max) * BUTTON_CHAR)
-        .collect();
+/// Centred rows of buttons in `left..left + width`, from `top`. They get
+/// narrower to stay on one row, and break onto more when that is not enough.
+fn rows(left: f32, top: f32, width: f32, labels: &[&str], out: &mut Vec<Rect>) {
     let avail = width - 2. * PAD_X;
-    let gaps = BUTTON_GAP * (labels.len() - 1) as f32;
-    let total: f32 = natural.iter().sum::<f32>() + BUTTON_EDGE * labels.len() as f32 + gaps;
-    let deficit = (total - avail).max(0.);
-    let inner_sum: f32 = natural.iter().sum();
-    let inner: Vec<f32> = natural
-        .iter()
-        .zip(&floor)
-        .map(|(n, f)| (n - deficit * n / inner_sum).max(*f))
-        .collect();
-    let lines: Vec<usize> = labels
-        .iter()
-        .zip(&inner)
-        .map(|(l, w)| wrapped_lines(l, (w / BUTTON_CHAR + 1e-3).floor() as usize))
-        .collect();
-    let h = BUTTON_EDGE_Y + BUTTON_LINE * lines.iter().copied().max().unwrap_or(1) as f32;
-    let used: f32 = inner.iter().sum::<f32>() + BUTTON_EDGE * labels.len() as f32 + gaps;
-    let mut x = left + PAD_X + (avail - used) / 2.;
-    inner
-        .iter()
-        .zip(lines)
-        .map(|(w, lines)| {
-            let rect = Rect {
+    let text = |l: &str| l.chars().count() as f32 * BUTTON_CHAR;
+    let n = labels.len() as f32;
+    let bare = labels.iter().map(|l| text(l)).sum::<f32>() + 2. * n + BUTTON_GAP * (n - 1.);
+    let pad = ((avail - bare) / (2. * n))
+        .floor()
+        .clamp(BUTTON_PAD.0, BUTTON_PAD.1);
+    let full = |l: &str| text(l) + 2. * pad + 2.;
+    let (mut top, mut at) = (top, 0);
+    while at < labels.len() {
+        let mut used = full(labels[at]);
+        let mut end = at + 1;
+        while end < labels.len() && used + BUTTON_GAP + full(labels[end]) <= avail + 0.01 {
+            used += BUTTON_GAP + full(labels[end]);
+            end += 1;
+        }
+        let mut x = left + PAD_X + ((avail - used) / 2.).max(0.);
+        for l in &labels[at..end] {
+            let right = x + full(l);
+            out.push(Rect {
                 left: x,
                 top,
-                right: x + w + BUTTON_EDGE,
-                bottom: top + h,
-            };
-            x = rect.right + BUTTON_GAP;
-            Button { rect, lines }
-        })
-        .collect()
+                right,
+                bottom: top + BUTTON_H,
+            });
+            x = right + BUTTON_GAP;
+        }
+        top += BUTTON_H + BUTTON_GAP;
+        at = end;
+    }
 }
 
 /// The bar's height for a column `width` wide.
-pub fn height(width: f32, notice: Option<&str>, clear: bool) -> f32 {
-    let v = layout(0., 0., width, "", notice, clear);
-    v.buttons[0].rect.bottom + PAD_Y
+pub fn height(width: f32, notice: Option<&str>, breakpoints: bool) -> f32 {
+    let v = layout(0., 0., width, "", notice, breakpoints);
+    v.buttons.last().unwrap().bottom + PAD_Y
 }
 
 /// Lays the bar out in a column `width` wide whose bar starts (its top
@@ -239,7 +217,7 @@ pub fn layout(
     width: f32,
     counter: &str,
     notice: Option<&str>,
-    clear: bool,
+    breakpoints: bool,
 ) -> Vcr {
     let row = top + BORDER + PAD_Y;
     let cw = counter.chars().count() as f32 * SMALL;
@@ -268,11 +246,17 @@ pub fn layout(
         y = r.bottom + GAP;
         r
     });
+    let mut buttons = Vec::with_capacity(STEPS.len() + BREAKPOINTS.len());
+    rows(left, y, width, &STEPS, &mut buttons);
+    if breakpoints {
+        let y = buttons[STEPS.len() - 1].bottom + BUTTON_GAP;
+        rows(left, y, width, &BREAKPOINTS, &mut buttons);
+    }
     Vcr {
         slider,
         counter,
         notice,
-        buttons: buttons(left, y, width, clear),
+        buttons,
     }
 }
 
@@ -320,29 +304,36 @@ fn marks_for(n: usize) -> Vec<f32> {
     marks(n, 0., 600.)
 }
 
+/// The slider and the counter keep the site's places; the buttons under them
+/// are the app's own. `tests/ui-parity/allowed.json` cites this test.
 #[test]
 fn bar_matches_site() {
-    // stl-node-containers at 1440x900: the left column is 719 wide, the bar
-    // 72 high at the bottom (900).
+    // stl-node-containers at 1440x900: the left column is 719 wide.
     let v = layout(0., 828., 719., "Step 16 of 17", None, false);
-    assert_eq!(height(719., None, false), 72.);
     near(v.slider, rect(12., 837., 591.38, 18.));
     near(v.counter, rect(613.38, 837., 93.63, 18.));
-    let web = [
-        (201.17, 84.41),
-        (291.58, 68.81),
-        (366.39, 68.81),
-        (441.2, 76.61),
-    ];
-    assert_eq!(v.buttons.len(), 4);
-    for (b, (x, w)) in v.buttons.iter().zip(web) {
-        assert!((b.rect.left - x).abs() < 0.1 && (b.rect.right - b.rect.left - w).abs() < 0.1);
-        assert_eq!(
-            (b.rect.top, b.rect.bottom - b.rect.top, b.lines),
-            (863., 29., 1)
-        );
-    }
-    // stl-vector-bool-dead: the notice under the slider, Clear beside Last.
+}
+
+#[test]
+fn the_bar_is_one_row_until_breakpoints_are_set() {
+    let v = layout(0., 828., 719., "Step 16 of 17", None, false);
+    assert_eq!(height(719., None, false), 72.);
+    assert_eq!(v.buttons.len(), 6);
+    assert!(v.buttons.iter().all(|b| (b.top, b.bottom) == (863., 892.)));
+    // "Step ▸": six characters, 10px a side.
+    assert!((v.buttons[2].right - v.buttons[2].left - 68.8).abs() < 0.01);
+    let (l, r) = (v.buttons[0].left - 12., 707. - v.buttons[5].right);
+    assert!((l - r).abs() < 0.01, "centred: {l} and {r}");
+    // The breakpoint buttons come under them, so none of the six moves.
+    let b = layout(0., 828., 719., "Step 16 of 17", None, true);
+    assert_eq!(b.buttons[..6], v.buttons);
+    assert_eq!(b.buttons.len(), 9);
+    assert!(b.buttons[6..].iter().all(|b| b.top == 898.));
+    assert_eq!(height(719., None, true), 107.);
+}
+
+#[test]
+fn a_dead_breakpoint_is_named_above_the_buttons() {
     let notice = notice_text(&[2]).unwrap();
     assert_eq!(
         notice,
@@ -353,35 +344,32 @@ fn bar_matches_site() {
         "Breakpoints on lines 2, 5 are never reached in this trace."
     );
     assert_eq!(notice_text(&[]), None);
-    assert_eq!(height(719., Some(&notice), true), 112.);
     let v = layout(0., 788., 719., "Step 9 of 10", Some(&notice), true);
     near(v.notice.unwrap(), rect(12., 829., 695., 26.));
-    assert_eq!(v.buttons.len(), 5);
-    let clear = v.buttons[4].rect;
-    assert!((clear.left - 443.52).abs() < 0.1 && (clear.right - clear.left - 154.6).abs() < 0.1);
-    assert_eq!(clear.top, 863.);
+    assert_eq!(v.buttons[0].top, 863.);
 }
 
 #[test]
-fn narrow_buttons_shrink_and_wrap_like_flexbox() {
-    // stl-node-containers-narrow@1280: a 282 wide column. The buttons shrink
-    // by their inner widths and each label breaks onto two lines.
-    let v = layout(0., 711., 282., "Step 16 of 17", None, false);
-    assert_eq!(height(282., None, false), 89.);
-    let web = [
-        (12., 67.03),
-        (85.03, 55.78),
-        (146.81, 55.78),
-        (208.59, 61.41),
-    ];
-    for (b, (x, w)) in v.buttons.iter().zip(web) {
-        assert!((b.rect.left - x).abs() < 0.1, "{:?}", b.rect);
-        assert!((b.rect.right - b.rect.left - w).abs() < 0.1, "{:?}", b.rect);
-        assert_eq!(
-            (b.rect.top, b.rect.bottom - b.rect.top, b.lines),
-            (746., 46., 2)
-        );
+fn a_narrow_bar_keeps_every_button_inside() {
+    for breakpoints in [false, true] {
+        for w in 140..720 {
+            let w = w as f32;
+            let v = layout(5., 0., w, "Step 16 of 17", None, breakpoints);
+            for b in &v.buttons {
+                assert!(
+                    b.left >= 5. + 11.9 && b.right <= 5. + w - 11.9,
+                    "{w}: {b:?}"
+                );
+            }
+            for (a, b) in v.buttons.iter().zip(&v.buttons[1..]) {
+                assert!(b.top > a.bottom || b.left > a.right, "{w}: {a:?} {b:?}");
+            }
+        }
     }
+    // Half of the narrowest window: all six step buttons still share a row.
+    let v = layout(0., 0., 369., "Step 16 of 17", None, true);
+    assert_eq!(v.buttons[0].top, v.buttons[5].top);
+    assert_eq!(v.buttons[6].top, v.buttons[8].top);
 }
 
 #[test]

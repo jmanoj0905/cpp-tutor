@@ -1,14 +1,16 @@
-//! The stdout region, as the site's `.stdout-region`: the right column's
-//! top, sized to its output between 10 % and 60 % of the column (or pinned
-//! by a drag of the divider under it), a grey "STDOUT" title, the output in
-//! a scrolling 12px `pre`, and a dotted bottom border.
+//! The program's output, at the right column's top: one line until something
+//! prints, then sized to it between 10 % and 60 % of the column (or pinned
+//! by a drag of the divider under it), with a grey title, the output in a
+//! scrolling 12px `pre`, and a dotted bottom border.
 use crate::{
     output_rows::{OutputRows, OutputText, BIG},
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     theme::{css_galley, css_text, dots, Theme},
 };
 use eframe::egui::*;
-use layout::shell::{flex_shrink, stdout_content_height, stdout_height, FlexItem, LINE};
+use layout::shell::{
+    flex_shrink, stdout_content_height, stdout_height, FlexItem, LINE, STDOUT_EMPTY_H,
+};
 
 const TITLE_H: f32 = 8. + 11. * LINE;
 /// What a dragged stdout region always leaves under it: the tabs, their
@@ -59,6 +61,26 @@ pub fn content_height(
     };
     // The site's text is 12px; a bigger font setting grows the lines.
     stdout_content_height(n) + n as f32 * (size - 12.) * LINE
+}
+
+/// The region's height for `output`: one line while there is none, whatever
+/// size it was dragged to, else [`height`].
+#[allow(clippy::too_many_arguments)]
+pub fn region_height(
+    ctx: &Context,
+    output: &dyn OutputText,
+    size: f32,
+    rows: &mut OutputRows,
+    right: Vec2,
+    pinned: Option<f32>,
+    fixed: f32,
+    below: Option<f32>,
+) -> f32 {
+    if output.is_empty() {
+        return STDOUT_EMPTY_H;
+    }
+    let content = content_height(ctx, output, size, right.x, rows);
+    height(content, right.y, pinned, fixed, below)
 }
 
 /// The region's height in a right column `column` high: its content held
@@ -127,7 +149,27 @@ pub fn show(
             Line::NONE,
         ),
     );
-    let title = "STDOUT";
+    if output.is_empty() {
+        let text = "Output: nothing printed yet";
+        let font = FontSpec::mono(12.);
+        css_text(
+            p,
+            r.min + vec2(12., 0.),
+            text,
+            font,
+            0.,
+            r.height() - 1.,
+            Theme::INK_SOFT,
+            None,
+        );
+        rec.node(
+            || "stdout.title".into(),
+            r,
+            NodeStyle::new().text(text, font, Theme::INK_SOFT),
+        );
+        return;
+    }
+    let title = "OUTPUT";
     let font = FontSpec::new(11., 700);
     let title_box = Rect::from_min_size(r.min, vec2(r.width(), TITLE_H));
     css_text(

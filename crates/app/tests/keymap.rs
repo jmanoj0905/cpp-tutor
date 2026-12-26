@@ -10,6 +10,8 @@ fn navigation_in_trace_only() {
     for (k, a, repeat) in [
         ("ArrowLeft", Action::Prev, true),
         ("ArrowRight", Action::Next, true),
+        ("ArrowDown", Action::Over, true),
+        ("ArrowUp", Action::Out, false),
         ("Home", Action::First, false),
         ("End", Action::Last, false),
         ("t", Action::ToggleTree, false),
@@ -28,7 +30,12 @@ fn navigation_in_trace_only() {
                 2 => m.1.shift = true,
                 _ => m.1.meta = true,
             };
-            assert_eq!(resolve_shortcut(&m.1, &c), None);
+            let hit = match (m.1.shift, k) {
+                (true, "ArrowLeft") => Some(Action::PrevHit),
+                (true, "ArrowRight") => Some(Action::NextHit),
+                _ => None,
+            };
+            assert_eq!(resolve_shortcut(&m.1, &c), hit);
         }
         c.editable = true;
         assert_eq!(resolve_shortcut(&key(k), &c), None);
@@ -165,7 +172,6 @@ fn help_and_unbound_keys() {
             assert_eq!(resolve_shortcut(&e, &c), None);
         }
     }
-    assert!(SHORTCUT_TABLE.len() >= 7);
 }
 /// Ctrl/Cmd+Enter does nothing while a run is loading; Esc does nothing in
 /// edit mode with a modifier or on key repeat; Cmd/Ctrl +, − and 0 resolve
@@ -230,4 +236,64 @@ fn loading_escape_edges_and_font_keys() {
         };
         assert_eq!(resolve_shortcut(&both, &typing), None);
     }
+}
+
+/// What the help and the tooltips say is what the keys do.
+#[test]
+fn every_shown_shortcut_runs_its_command() {
+    let want = [
+        ("visualize", Action::Visualize),
+        ("next", Action::Next),
+        ("prev", Action::Prev),
+        ("over", Action::Over),
+        ("out", Action::Out),
+        ("next-hit", Action::NextHit),
+        ("prev-hit", Action::PrevHit),
+        ("first", Action::First),
+        ("last", Action::Last),
+        ("stop", Action::Stop),
+        ("toggle-tree", Action::ToggleTree),
+        ("palette", Action::TogglePalette),
+        ("help", Action::ToggleHelp),
+        ("font-bigger", Action::FontBigger),
+        ("font-smaller", Action::FontSmaller),
+        ("font-reset", Action::FontReset),
+    ];
+    // Keys only the menu bar has.
+    let menu = ["open", "save", "save-as", "quit"];
+    for (id, shown) in SHORTCUTS.iter().flat_map(|s| s.keys) {
+        if menu.contains(id) {
+            assert!(cpp_tutor_app::menu::accelerator(id).is_some(), "{id}");
+            continue;
+        }
+        let (mut name, mut e) = (*shown, key(""));
+        while let Some(c) = name.chars().next().filter(|c| "⌘⇧".contains(*c)) {
+            match c {
+                '⌘' => e.meta = true,
+                _ => e.shift = true,
+            }
+            name = &name[c.len_utf8()..];
+        }
+        e.key = match name {
+            "→" => "ArrowRight",
+            "←" => "ArrowLeft",
+            "↓" => "ArrowDown",
+            "↑" => "ArrowUp",
+            "Esc" => "Escape",
+            "T" => "t",
+            other => other,
+        };
+        let c = ShortcutContext {
+            trace: *id != "visualize",
+            ..Default::default()
+        };
+        let does = want.iter().find(|w| w.0 == *id).map(|w| w.1);
+        assert!(does.is_some(), "{id} is not checked here");
+        assert_eq!(resolve_shortcut(&e, &c), does, "{id}: {shown}");
+    }
+    assert_eq!(tip("One step", "next"), "One step  (→)");
+    assert_eq!(
+        tip("Remove all breakpoints", "clear-bp"),
+        "Remove all breakpoints"
+    );
 }

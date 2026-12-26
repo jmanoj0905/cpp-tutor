@@ -322,3 +322,31 @@ fn cmd_enter_in_the_focused_editor_visualizes() {
     assert!(h.s.run.busy(), "{}", h.s.run.stage());
     assert_eq!(h.s.source, before);
 }
+
+/// Line 300's number, tint and hit box are on line 300's text, whatever the
+/// screen's pixels.
+#[test]
+fn the_text_stays_on_its_lines_far_down() {
+    let source: String = (1..=300).map(|i| format!("int v{i};\n")).collect();
+    for pixels in [1., 1.5, 2.] {
+        let ctx = Context::default();
+        ctx.set_pixels_per_point(pixels);
+        let mut e = Editor::default();
+        for _ in 0..2 {
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let galley = e.galley(ui, runner::Lang::Cpp, &source, 14.);
+                    for (i, row) in galley.rows.iter().enumerate() {
+                        let line = layout::code::line_top(-layout::code::PAD_Y, i as i32 + 1, 14.);
+                        assert!(
+                            (row.pos.y - line).abs() <= 0.51 / pixels,
+                            "{pixels}: row {i}"
+                        );
+                    }
+                    let bottom = 301. * layout::code::line_h(14.);
+                    assert!((galley.size().y - bottom).abs() < 1.);
+                });
+            });
+        }
+    }
+}

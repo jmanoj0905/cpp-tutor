@@ -1,0 +1,216 @@
+//! The program in the editor as a file: opening, saving, and what happens to
+//! changes that are not saved when something else is about to replace them.
+use crate::{
+    examples::Example,
+    run::RunEvent,
+    state::{AppState, FileRequest},
+    views::files as dialog,
+};
+use eframe::egui::{Event, ViewportCommand};
+use runner::Lang;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// Something that replaces the program in the editor or closes the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Intent {
+    /// Ask which file to open.
+    Open,
+    OpenFile(PathBuf),
+    Example(usize),
+    /// The clipboard's text.
+    Paste,
+    Quit,
+}
+/// The answer to "save the changes first?".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Save,
+    Discard,
+    Cancel,
+}
+/// How long the clipboard may take to answer.
+const CLIPBOARD: Duration = Duration::from_millis(1500);
+
+impl AppState {
+    /// Whether the editor holds something no file does.
+    pub fn unsaved(&self) -> bool {
+        self.source != self.saved
+    }
+    /// The file's name, as shown.
+    pub fn file_name(&self) -> String {
+        match self.path.as_ref().and_then(|p| p.file_name()) {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => "untitled".into(),
+        }
+    }
+    /// Whether the program can be replaced: not while it is recorded.
+    pub fn replaceable(&self) -> bool {
+        !self.run.running()
+    }
+    /// Does `intent`, once the user has decided about unsaved changes.
+    pub fn intend(&mut self, intent: Intent) {
+        if intent != Intent::Quit && !self.replaceable() {
+            return;
+        }
+        if self.unsaved() {
+            self.ask = Some(intent)
+        } else {
+            self.carry_out(intent)
+        }
+    }
+    /// The window was asked to close: stays open while the user decides about
+    /// unsaved changes.
+    pub fn closing(&mut self) {
+        let asked = self.ctx.input(|i| i.viewport().close_requested());
+        if asked && !self.quitting && self.unsaved() {
+            self.ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.ask = Some(Intent::Quit)
+        }
+    }
+    fn carry_out(&mut self, intent: Intent) {
+        match intent {
+            Intent::Open => self.file_request = Some(FileRequest::Open),
+            Intent::OpenFile(path) => self.open_file(&path),
+            Intent::Example(i) => self.load_example(&crate::examples::EXAMPLES[i]),
+            Intent::Paste => {
+                self.pasting = Some(Instant::now());
+                self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste)
+            }
+            Intent::Quit => {
+                self.quitting = true;
+                self.ctx.send_viewport_cmd(ViewportCommand::Close)
+            }
+        }
+    }
+    pub fn answer(&mut self, answer: Answer) {
+        let Some(intent) = self.ask.take() else {
+            return;
+        };
+        match answer {
+            Answer::Cancel => self.focus = self.editable(),
+            Answer::Discard => self.carry_out(intent),
+            Answer::Save => match self.path.clone() {
+                Some(path) => {
+                    if self.save_file(&path) {
+                        self.carry_out(intent)
+                    }
+                }
+                None => self.file_request = Some(FileRequest::SaveThen(intent)),
+            },
+        }
+    }
+    /// Runs a file dialog asked for in the last frame. An automated run has
+    /// nobody to answer one: there the request stays, and nothing opens.
+    pub fn show_dialog(&mut self) {
+        if self.automated {
+            return;
+        }
+        match self.file_request.take() {
+            Some(FileRequest::Open) => dialog::open(self),
+            Some(FileRequest::Save) => {
+                dialog::save(self);
+            }
+            Some(FileRequest::SaveThen(intent)) => {
+                if dialog::save(self) {
+                    self.carry_out(intent)
+                }
+            }
+            None => {}
+        }
+    }
+    /// Saves where the program came from, or asks.
+    pub fn save(&mut self) {
+        match self.path.clone() {
+            Some(path) => {
+                self.save_file(&path);
+            }
+            None => self.file_request = Some(FileRequest::Save),
+        }
+    }
+    /// False when it could not be written; the reason is on screen.
+    pub fn save_file(&mut self, path: &Path) -> bool {
+        if let Err(e) = fs::write(path, &self.source) {
+            self.error = Some(format!("Could not save {} · {e}", path.display()));
+            return false;
+        }
+        self.error = None;
+        self.saved = self.source.clone();
+        self.settings.remember_file(path);
+        self.path = Some(path.to_owned());
+        self.suggested = None;
+        true
+    }
+    pub fn open_file(&mut self, path: &Path) {
+        match fs::read_to_string(path) {
+            Ok(source) => {
+                self.replace(source, Lang::from_path(path));
+                self.path = Some(path.to_owned());
+                self.settings.remember_file(path);
+                self.edited()
+            }
+            Err(e) => {
+                let why = match e.kind() {
+                    io::ErrorKind::NotFound => {
+                        self.settings.recent_files.retain(|p| p != path);
+                        "the file is not there any more".to_owned()
+                    }
+                    io::ErrorKind::InvalidData => "it is not a text file".to_owned(),
+                    _ => e.to_string(),
+                };
+                self.error = Some(format!("Could not open {} · {why}", path.display()))
+            }
+        }
+    }
+    /// Shows an example. Nothing runs, not even ahead of time, until asked.
+    pub fn load_example(&mut self, example: &Example) {
+        self.replace(
+            example.source.to_owned(),
+            Lang::from_path(Path::new(example.file)),
+        );
+        self.suggested = Some(example.file);
+        self.dispatch(RunEvent::Edited);
+        self.last_edit = None
+    }
+    /// Text from the clipboard: no file holds it yet.
+    fn load_pasted(&mut self, text: String) {
+        self.replace(text, self.lang);
+        self.saved.clear();
+        self.edited()
+    }
+    /// Another program in the editor, with nothing left of the one before.
+    fn replace(&mut self, source: String, lang: Lang) {
+        // From playback, back to the editor.
+        self.dispatch(RunEvent::Esc);
+        self.player.clear();
+        self.saved = source.clone();
+        self.source = source;
+        self.lang = lang;
+        self.path = None;
+        self.suggested = None;
+        self.error = None;
+        self.replaced = true;
+        self.focus = true
+    }
+    /// Takes the clipboard's answer to [`Intent::Paste`] out of this frame's
+    /// events, so that the editor does not insert it as well.
+    pub fn take_paste(&mut self) {
+        let Some(since) = self.pasting else { return };
+        let text = self.ctx.input_mut(|i| {
+            let at = i.events.iter().position(|e| matches!(e, Event::Paste(_)))?;
+            Some(i.events.remove(at))
+        });
+        if let Some(Event::Paste(text)) = text {
+            self.pasting = None;
+            self.load_pasted(text.replace("\r\n", "\n"))
+        } else if since.elapsed() > CLIPBOARD {
+            self.pasting = None;
+            self.error = Some("There is no text on the clipboard to paste.".into())
+        } else {
+            self.ctx.request_repaint_after(CLIPBOARD)
+        }
+    }
+}

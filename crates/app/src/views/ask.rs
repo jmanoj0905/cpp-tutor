@@ -1,0 +1,119 @@
+//! "Save the changes first?", over the window, before unsaved changes would
+//! be lost.
+use super::button::{self, Look};
+use crate::{
+    files::{Answer, Intent},
+    scene::{FontSpec, Line, NodeStyle},
+    state::AppState,
+    theme::{css_text, Theme as T},
+};
+use eframe::egui::*;
+use layout::shell;
+
+const Z: i32 = 60;
+const W: f32 = 420.;
+const PAD: f32 = 18.;
+const LINE: f32 = 19.5;
+const BUTTON_H: f32 = 29.;
+
+/// Enter saves and Esc cancels, wherever the focus is.
+pub fn keys(ctx: &Context, s: &mut AppState) {
+    let (enter, escape) = ctx.input_mut(|i| {
+        let hit = |i: &mut InputState, k| i.consume_key(Modifiers::NONE, k);
+        let keys = (hit(i, Key::Enter), hit(i, Key::Escape));
+        // Nothing typed reaches the editor behind it.
+        i.events
+            .retain(|e| !matches!(e, Event::Text(_) | Event::Paste(_) | Event::Key { .. }));
+        keys
+    });
+    if escape {
+        s.answer(Answer::Cancel)
+    } else if enter {
+        s.answer(Answer::Save)
+    }
+}
+
+pub fn show(ctx: &Context, s: &mut AppState) {
+    let Some(intent) = &s.ask else { return };
+    let why = match intent {
+        Intent::Quit => "Quitting",
+        Intent::Open | Intent::OpenFile(_) => "Opening another file",
+        Intent::Example(_) => "Opening an example",
+        Intent::Paste => "Pasting other code",
+    };
+    let name = s.file_name();
+    let name = if name.chars().count() > 26 {
+        name.chars().take(25).collect::<String>() + "…"
+    } else {
+        name
+    };
+    let title = format!("Save the changes to {name}?");
+    let body = format!("{why} loses them otherwise.");
+    let screen = ctx.content_rect();
+    let h = 2. * PAD + 2. * LINE + 8. + 14. + BUTTON_H;
+    let at = (screen.center() - vec2(W, h) / 2.).floor();
+    let panel = Rect::from_min_size(at, vec2(W, h));
+    let mut answer = None;
+    Area::new(Id::new("ask"))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.interact(screen, Id::new("ask-backdrop"), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(screen, 0., T::BACKDROP);
+            p.rect_filled(panel, 0., T::PANEL);
+            p.rect_stroke(panel, 0., Stroke::new(2., T::INK), StrokeKind::Inside);
+            s.scene.node(
+                || "ask".into(),
+                panel,
+                NodeStyle::new()
+                    .fill(T::PANEL)
+                    .border(Line::solid(2., T::INK))
+                    .z(Z),
+            );
+            let mut y = panel.top() + PAD;
+            for (id, text, weight) in [("ask.title", &title, 700), ("ask.body", &body, 400)] {
+                let font = FontSpec::new(13., weight);
+                let at = pos2(panel.left() + PAD, y);
+                let drawn = css_text(p, at, text, font, 0., LINE, T::INK, None);
+                let style = NodeStyle::new().text(text, font, T::INK).z(Z);
+                s.scene.node(|| id.into(), drawn, style);
+                y += LINE + 8.;
+            }
+            let top = panel.bottom() - PAD - BUTTON_H;
+            let mut right = panel.right() - PAD;
+            for (id, label, tip, look, means) in [
+                (
+                    "ask.save",
+                    "Save",
+                    "Save, then go on  (Enter)",
+                    Look::SOLID,
+                    Answer::Save,
+                ),
+                (
+                    "ask.discard",
+                    "Discard",
+                    "Go on without saving",
+                    Look::PLAIN,
+                    Answer::Discard,
+                ),
+                (
+                    "ask.cancel",
+                    "Cancel",
+                    "Keep editing  (Esc)",
+                    Look::PLAIN,
+                    Answer::Cancel,
+                ),
+            ] {
+                let w = shell::button_width(label, 14.);
+                let r = Rect::from_min_size(pos2(right - w, top), vec2(w, BUTTON_H));
+                right = r.left() - 8.;
+                if button::show(ui, &mut s.scene, id, r, label, tip, look) {
+                    answer = Some(means)
+                }
+            }
+        });
+    if let Some(answer) = answer {
+        s.answer(answer)
+    }
+}

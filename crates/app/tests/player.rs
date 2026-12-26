@@ -1,6 +1,6 @@
 use cpp_tutor_app::player::*;
 #[test]
-fn clamped_navigation_breakpoint_fallback_and_dead_lines() {
+fn clamped_navigation_breakpoints_and_dead_lines() {
     let mut p = Player::new([1, 3, 2, 3, 4]);
     p.prev();
     assert_eq!(p.index, 0);
@@ -14,16 +14,20 @@ fn clamped_navigation_breakpoint_fallback_and_dead_lines() {
     }
     assert_eq!(p.dead_breakpoint_lines(), vec![5, 10]);
     assert_eq!(p.hits(), &[1, 3]);
-    for expected in [1, 3, 4] {
+    // Past the last one it stays: a breakpoint button never does one step.
+    for expected in [1, 3, 3] {
         p.next_breakpoint();
         assert_eq!(p.index, expected);
     }
-    p.prev_breakpoint();
-    assert_eq!(p.index, 3);
-    p.prev_breakpoint();
-    assert_eq!(p.index, 1);
-    p.prev_breakpoint();
-    assert_eq!(p.index, 0);
+    assert_eq!(p.hits_around(), (true, false));
+    for expected in [1, 1] {
+        p.prev_breakpoint();
+        assert_eq!(p.index, expected);
+    }
+    assert_eq!(p.hits_around(), (false, true));
+    // Step is one step, breakpoints or not.
+    p.next();
+    assert_eq!(p.index, 2);
     p.last();
     assert_eq!(p.index, 4);
     p.clear();
@@ -118,36 +122,81 @@ fn last_follows_a_growing_trace_until_the_user_moves() {
     assert_eq!(p.len, 8);
 }
 #[test]
-fn next_waits_for_a_breakpoint_still_to_come() {
+fn the_next_breakpoint_can_be_still_to_come() {
     let mut p = live(&[1, 2, 3]);
     p.next_breakpoint();
-    assert!(p.waiting());
+    assert_eq!(p.waiting(), Some(Until::Breakpoint));
     assert_eq!(p.index, 0, "it waits where it was");
     p.extend([4, 5]);
-    assert!(p.waiting());
+    assert_eq!(p.waiting(), Some(Until::Breakpoint));
     // Several hits in one update: the first one.
     p.extend([9, 6, 9]);
-    assert_eq!((p.index, p.waiting()), (5, false));
+    assert_eq!((p.index, p.waiting()), (5, None));
     p.next_breakpoint();
     assert_eq!(p.index, 7);
     p.next_breakpoint();
-    assert!(p.waiting());
+    assert_eq!(p.waiting(), Some(Until::Breakpoint));
     // Moving, clearing or finishing gives up waiting.
     p.prev();
-    assert!(!p.waiting());
+    assert_eq!(p.waiting(), None);
     p.last();
     p.next_breakpoint();
     p.toggle_breakpoint(4);
-    assert!(!p.waiting());
+    assert_eq!(p.waiting(), None);
     p.last();
     p.next_breakpoint();
     p.finish(8);
-    assert_eq!((p.index, p.waiting()), (7, false));
-    // Without breakpoints Next is one step, live or not.
+    assert_eq!((p.index, p.waiting()), (7, None));
+    // Without breakpoints there is nothing to wait for.
     let mut p = Player::default();
     p.begin_live([1, 2]);
     p.next_breakpoint();
-    assert_eq!((p.index, p.waiting()), (1, false));
+    assert_eq!((p.index, p.waiting()), (0, None));
+}
+#[test]
+fn over_and_out_stop_at_a_breakpoint_on_the_way() {
+    let mut p = Player::new([1, 2, 9, 2, 3]);
+    p.run(Until::Over, Some(4));
+    assert_eq!(p.index, 4);
+    p.first();
+    p.toggle_breakpoint(9);
+    p.run(Until::Over, Some(4));
+    assert_eq!(p.index, 2);
+    p.run(Until::Out, Some(4));
+    assert_eq!(p.index, 4, "not at the one it is on");
+    // A breakpoint after the landing does not matter.
+    p.first();
+    p.run(Until::Out, Some(1));
+    assert_eq!(p.index, 1);
+    // The call never returns: the end of the run.
+    p.goto(3);
+    p.run(Until::Out, None);
+    assert_eq!((p.index, p.waiting()), (4, None));
+}
+#[test]
+fn over_and_out_wait_for_a_call_still_running() {
+    let mut p = live(&[1, 2, 3]);
+    p.run(Until::Over, None);
+    assert_eq!((p.index, p.waiting()), (0, Some(Until::Over)));
+    p.extend_to([4, 5], None);
+    assert_eq!((p.index, p.waiting()), (0, Some(Until::Over)));
+    // It returned, and a breakpoint was hit after that, in one update.
+    p.extend_to([6, 7, 9], Some(6));
+    assert_eq!((p.index, p.waiting()), (6, None));
+    // A breakpoint inside the call comes first.
+    p.goto(7);
+    p.run(Until::Out, None);
+    p.extend_to([1, 9, 1, 1], Some(11));
+    assert_eq!(p.index, 9);
+    // The step asked for last is the one that counts.
+    p.run(Until::Out, None);
+    p.next();
+    p.extend_to([1], Some(12));
+    assert_eq!((p.index, p.waiting()), (10, None));
+    // Ended inside the call.
+    p.run(Until::Out, None);
+    p.finish(13);
+    assert_eq!((p.index, p.waiting()), (12, None));
 }
 #[test]
 fn a_shorter_final_trace_trims_hits_and_clamps() {

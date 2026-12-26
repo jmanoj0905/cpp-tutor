@@ -1,6 +1,7 @@
 mod grid;
 mod shot;
 use cpp_tutor_app::{
+    settings::{Settings, MIN_WINDOW},
     state::AppState,
     views::{editor_pane::Editor, root},
 };
@@ -25,7 +26,12 @@ impl eframe::App for Tutor {
         if let Some(menu) = self.menu.as_mut() {
             menu.poll(&mut self.state)
         }
+        if !self.automation.active() {
+            self.state.closing()
+        }
         root::show(ctx, &mut self.state, &mut self.editor);
+        self.state.window(ctx);
+        self.state.autosave(ctx);
         self.automation.after(ctx, &mut self.state, t)
     }
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
@@ -51,14 +57,21 @@ fn main() -> eframe::Result<()> {
     }
     let automation = shot::Automation::parse(start);
     let test = automation.active();
-    let size = automation.window_size();
+    let size = if test {
+        automation.window_size()
+    } else {
+        // The size it was left at.
+        Settings::path()
+            .and_then(|p| Settings::load(&p).window)
+            .unwrap_or_else(|| automation.window_size())
+    };
     let mut options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: ViewportBuilder::default()
             // Empty: keep the bundle's icon, not eframe's stock one.
             .with_icon(IconData::default())
             .with_inner_size(size)
-            .with_min_inner_size(if test { size } else { [740., 480.] })
+            .with_min_inner_size(if test { size } else { MIN_WINDOW })
             .with_resizable(!test)
             .with_active(!test),
         persist_window: false,

@@ -112,6 +112,15 @@ fn published_prefixes_and_final_rows_match_every_fixture() {
             for i in count..s.rows().min(expected.rows()) {
                 same(&s, &expected, i);
             }
+            // Stepping over and out of calls, as far as it is recorded. A
+            // loop found at the end cuts the rows, and what they lead to.
+            if s.rows() <= expected.rows() {
+                for i in (0..s.rows()).rev().take(300) {
+                    let so_far = |to: Option<usize>| to.filter(|&to| to < s.rows());
+                    assert_eq!(s.step_over(i), so_far(expected.step_over(i)), "{name} {i}");
+                    assert_eq!(s.step_out(i), so_far(expected.step_out(i)), "{name} {i}");
+                }
+            }
             if let Some(prev) = &old {
                 assert!(s.revision() >= prev.revision());
                 for i in 0..prev.rows() {

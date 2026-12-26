@@ -1,0 +1,4 @@
+/usr/bin/ld: /tmp/cc6aqmYo.o: in function `main':
+/w/usercode.cpp:5:(.text+0x2c): undefined reference to `geo::Shape::area(int) const'
+/usr/bin/ld: /w/usercode.cpp:5:(.text+0x38): undefined reference to `helper(int)'
+collect2: error: ld returned 1 exit status

@@ -128,7 +128,7 @@ fn steps_show_while_recording_and_the_rest_joins_them() {
         text.contains(&format!("Recording… {} steps", parts[0].rows())),
         "{text}"
     );
-    assert!(text.contains("STOP"), "{text}");
+    assert!(text.contains("Stop"), "{text}");
     // Analyses need the whole run.
     s.act(Action::ToggleTree);
     paint(&ctx, &mut s, &mut ed);
@@ -146,13 +146,13 @@ fn steps_show_while_recording_and_the_rest_joins_them() {
     assert_eq!(s.player.len, parts.last().unwrap().rows());
     assert!(!paint(&ctx, &mut s, &mut ed).contains("never reached"));
     s.panels.open(View::CallTree);
-    s.panels.stdout_fraction = Some(0.3);
+    s.settings.output_split = Some(0.3);
     s.dispatch(RunEvent::Indexed(Ok(whole.clone())));
     assert!(matches!(s.run, RunState::Ready(_)));
     assert_eq!((s.player.index, s.player.len), (1, whole.rows()));
     // What the user opened or dragged stays, and the analyses start.
     assert_eq!(s.panels.view, View::CallTree);
-    assert_eq!(s.panels.stdout_fraction, Some(0.3));
+    assert_eq!(s.settings.output_split, Some(0.3));
     assert!(s.panels.work.is_some());
     let text = paint(&ctx, &mut s, &mut ed);
     assert!(text.contains("never reached"), "{text}");
@@ -160,7 +160,7 @@ fn steps_show_while_recording_and_the_rest_joins_them() {
 }
 
 #[test]
-fn next_waits_for_a_breakpoint_not_recorded_yet() {
+fn the_next_breakpoint_can_be_one_not_recorded_yet() {
     let (parts, whole) = sessions();
     let (ctx, mut s, mut ed) = app();
     s.dispatch(RunEvent::Snapshot(parts[0].clone()));
@@ -169,12 +169,48 @@ fn next_waits_for_a_breakpoint_not_recorded_yet() {
         .find(|&i| (0..seen).all(|j| whole.row(j).line != whole.row(i).line))
         .unwrap();
     s.player.toggle_breakpoint(whole.row(hit).line);
-    s.act(Action::Next);
+    s.act(Action::NextHit);
     assert_eq!(s.player.index, 0);
     let text = paint(&ctx, &mut s, &mut ed);
     assert!(text.contains("waiting for a breakpoint"), "{text}");
     s.dispatch(RunEvent::Indexed(Ok(whole)));
     assert_eq!(s.player.index, hit);
+}
+
+#[test]
+fn over_and_out_wait_for_a_call_still_being_recorded() {
+    let (parts, whole) = sessions();
+    for (action, says) in [(Action::Over, "over"), (Action::Out, "out")] {
+        let to = |session: &Session, i| match action {
+            Action::Over => session.step_over(i),
+            _ => session.step_out(i),
+        };
+        // A version recorded while a call was running, and a step in it.
+        let (cut, from) = (0..parts.len())
+            .find_map(|cut| {
+                let seen = parts[cut].rows();
+                let left = |i: &usize| to(&whole, *i).is_some_and(|to| to >= seen);
+                Some((cut, (0..seen - 1).rev().find(left)?))
+            })
+            .unwrap();
+        assert_eq!(to(&parts[cut], from), None, "{says}");
+        let (ctx, mut s, mut ed) = app();
+        s.dispatch(RunEvent::Snapshot(parts[cut].clone()));
+        s.player.goto(from);
+        s.act(action);
+        assert_eq!(s.player.index, from);
+        let text = paint(&ctx, &mut s, &mut ed);
+        assert!(text.contains("waiting for the call to return"), "{text}");
+        for p in &parts[cut + 1..] {
+            s.dispatch(RunEvent::Snapshot(p.clone()));
+        }
+        s.dispatch(RunEvent::Indexed(Ok(whole.clone())));
+        assert_eq!(Some(s.player.index), to(&whole, from), "{says}");
+        // And at once when it is all there.
+        s.player.goto(from);
+        s.act(action);
+        assert_eq!(Some(s.player.index), to(&whole, from), "{says}");
+    }
 }
 
 #[test]

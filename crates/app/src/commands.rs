@@ -1,3 +1,4 @@
+use crate::keymap::keys_for;
 use crate::settings::{FontSize, LineNumbers, Settings};
 use runner::Lang;
 #[derive(Debug)]
@@ -57,7 +58,7 @@ pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Comma
             id,
             title: title.into(),
             keywords,
-            hint,
+            hint: if hint == "" { keys_for(id) } else { hint },
             group,
             jump: None,
         })
@@ -68,33 +69,37 @@ pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Comma
     let edit = !trace;
     // Actions
     if edit {
+        add("visualize", "Visualize", "run", "", "Actions");
+    }
+    if trace {
+        add("stop", "Edit code", "stop trace", "", "Actions");
+        add("clear-bp", "Clear all breakpoints", "remove", "", "Actions");
+    }
+    add("open", "Open file…", "file load", "", "Actions");
+    add("save", "Save file", "file write", "", "Actions");
+    add("save-as", "Save file as…", "file write", "", "Actions");
+    if edit {
         add(
-            "visualize",
-            "Visualize execution",
-            "run",
-            "Ctrl+↵",
+            "paste",
+            "Replace with the clipboard",
+            "paste code",
+            "",
             "Actions",
         );
     }
-    if trace {
-        add("stop", "Stop trace", "", "Esc", "Actions");
-        add("clear-bp", "Clear all breakpoints", "remove", "", "Actions");
-    }
-    if edit {
-        add("open", "Open file…", "file load", "⌘O", "Actions");
-        add("save", "Save file…", "file write", "⌘S", "Actions");
-    }
     // Navigation
     if trace {
-        for (id, title, hint) in [
-            ("next", "Next step", "→"),
-            ("prev", "Previous step", "←"),
-            ("first", "First step", "Home"),
-            ("last", "Last step", "End"),
-            ("prev-hit", "Previous breakpoint", "Shift+←"),
-            ("next-hit", "Next breakpoint", "Shift+→"),
+        for (id, title, keywords) in [
+            ("next", "Next step", ""),
+            ("prev", "Previous step", ""),
+            ("over", "Step over", "call next line"),
+            ("out", "Step out", "return finish call"),
+            ("first", "First step", ""),
+            ("last", "Last step", ""),
+            ("prev-hit", "Previous breakpoint", ""),
+            ("next-hit", "Next breakpoint", ""),
         ] {
-            add(id, title, "", hint, "Navigation");
+            add(id, title, keywords, "", "Navigation");
         }
     }
     // View
@@ -103,7 +108,7 @@ pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Comma
             "toggle-tree",
             "Toggle Memory / Call Tree",
             "graph calltree",
-            "T",
+            "",
             "View",
         );
         // The site's three tabs (and the log sub-tab). Shapes, DP tables
@@ -164,7 +169,7 @@ pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Comma
         "Settings",
     );
     // Help
-    add("help", "Toggle keyboard help", "shortcuts", "?", "Help");
+    add("help", "Toggle keyboard help", "shortcuts", "", "Help");
     let q = query.trim();
     if q.is_empty() {
         // Recent first (most recent first), then the rest in declared

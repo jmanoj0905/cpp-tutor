@@ -4,7 +4,7 @@
 //! the priority-queue tree are drawn inside Memory.
 use super::{dp_panel::DpAction, memory_pane, shape_panel::ShapeAction, stdout_pane, ub_pane};
 use crate::{
-    output_rows::StepOutput,
+    output_rows::{OutputText as _, StepOutput},
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     state::{AppState, TreeMode, View},
     theme::{css_galley, half_leading, Theme as T},
@@ -118,10 +118,13 @@ pub fn right_column(
     });
     let output = &StepOutput::new(session, step);
     let fixed = shell::DIVIDER + if label.is_some() { 48. } else { 0. } + ub_h.unwrap_or(0.);
-    let output_h = stdout_pane::height(
-        stdout_pane::content_height(ctx, output, font, right.width(), &mut s.output),
-        right.height(),
-        s.panels.stdout_fraction,
+    let output_h = stdout_pane::region_height(
+        ctx,
+        output,
+        font,
+        &mut s.output,
+        right.size(),
+        s.settings.output_split,
         fixed,
         s.panels.below,
     );
@@ -136,14 +139,20 @@ pub fn right_column(
     // `.divider-h` under it: drags the region between 8 % and 60 % of the
     // column; a double click returns it to auto.
     let grip = Rect::from_min_size(region.left_bottom(), vec2(right.width(), shell::DIVIDER));
+    // Nothing to size until something prints.
+    let (sense, cursor) = if output.is_empty() {
+        (Sense::hover(), CursorIcon::Default)
+    } else {
+        (Sense::click_and_drag(), CursorIcon::ResizeVertical)
+    };
     let drag = ui
-        .interact(grip, Id::new("stdout-divider"), Sense::click_and_drag())
-        .on_hover_cursor(CursorIcon::ResizeVertical);
+        .interact(grip, Id::new("stdout-divider"), sense)
+        .on_hover_cursor(cursor);
     if drag.double_clicked() {
-        s.panels.stdout_fraction = None;
+        s.settings.output_split = None;
     } else if drag.dragged() {
         if let Some(at) = drag.interact_pointer_pos() {
-            s.panels.stdout_fraction = Some(shell::split_from_pointer(
+            s.settings.output_split = Some(shell::split_from_pointer(
                 at.y,
                 right.top(),
                 right.height(),

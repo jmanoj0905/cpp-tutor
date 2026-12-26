@@ -15,15 +15,11 @@ pub fn show(ui: &mut Ui, r: Rect, s: &mut AppState) -> (Rect, Rect) {
         .interact(grip, Id::new("divider"), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::ResizeHorizontal);
     if response.double_clicked() {
-        s.settings.split = 0.5;
-        s.persist()
+        s.settings.split = 0.5
     } else if response.dragged() {
         if let Some(p) = response.interact_pointer_pos() {
             s.settings.split = split_from_pointer(p.x, r.left(), r.width(), 0.2, 0.8)
         }
-    }
-    if response.drag_stopped() {
-        s.persist()
     }
     // `.left-col { border-right: var(--border-dotted) }`: its last pixel.
     dots(

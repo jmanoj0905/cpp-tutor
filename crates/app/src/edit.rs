@@ -1732,6 +1732,10 @@ impl Folds {
         self.ranges.retain(|&(a, _)| a != f);
         true
     }
+    /// Unfolds whatever hides the byte `at`.
+    pub fn unfold_at(&mut self, at: usize) {
+        self.ranges.retain(|&(f, t)| at < f || at > t)
+    }
     /// Maps the folds through a replacement of `from..to` by `len` bytes:
     /// one it touches unfolds.
     pub fn map(&mut self, from: usize, to: usize, len: usize) {

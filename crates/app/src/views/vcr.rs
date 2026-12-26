@@ -1,12 +1,13 @@
-//! The step controls under the code, as the site's `Vcr.tsx` draws them:
-//! the slider (dotted track, step marks, breakpoint ticks, square thumb)
-//! with "Step N of M" beside it, the dead-breakpoint notice, and the
-//! button row. Geometry is `layout::vcr`.
+//! The step controls under the code: the slider (dotted track, step marks,
+//! breakpoint ticks, square thumb) with "Step N of M" beside it, the notice
+//! about breakpoints never reached, the step buttons, and the breakpoint
+//! buttons while there are breakpoints. Geometry is `layout::vcr`.
+use super::button::{self, Look};
 use crate::{
-    keymap::Action,
+    keymap::tip,
     scene::{FontSpec, Line, NodeStyle},
     state::AppState,
-    theme::{css_text, dots, dotted_in, Theme as T},
+    theme::{css_text, dots, Theme as T},
 };
 use eframe::egui::*;
 use layout::vcr;
@@ -28,54 +29,6 @@ pub fn height(s: &AppState, width: f32) -> f32 {
     )
 }
 
-/// `.vcr button`: white with a dotted border and 13px ink text; ink with
-/// white text under the pointer; 35% opacity when disabled. Labels that do
-/// not fit break at their space, one line box (17px) each.
-fn button(
-    ui: &mut Ui,
-    s: &mut AppState,
-    id: &'static str,
-    b: vcr::Button,
-    label: &str,
-    enabled: bool,
-) -> bool {
-    let r = rect(b.rect);
-    let response = ui.interact(r, Id::new(id), Sense::click());
-    let response = if enabled {
-        response.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        response.on_hover_cursor(CursorIcon::NotAllowed)
-    };
-    let hot = enabled && response.hovered();
-    let alpha = if enabled { 1. } else { 0.35 };
-    let (fill, ink) = if hot {
-        (T::INK, T::WHITE)
-    } else {
-        (T::PANEL, T::INK)
-    };
-    let p = ui.painter();
-    p.rect_filled(r, 0., fill.gamma_multiply(alpha));
-    dotted_in(p, r, T::INK.gamma_multiply(alpha));
-    let font = FontSpec::mono(13.);
-    let parts: Vec<&str> = if b.lines > 1 {
-        label.splitn(2, ' ').collect()
-    } else {
-        vec![label]
-    };
-    for (i, part) in parts.iter().enumerate() {
-        let w = part.chars().count() as f32 * 13. * 0.6;
-        let at = pos2(r.center().x - w / 2., r.top() + 6. + 17. * i as f32);
-        css_text(p, at, part, font, 0., 17., ink.gamma_multiply(alpha), None);
-    }
-    let mut style = NodeStyle::new()
-        .fill(fill)
-        .border(Line::dotted(T::INK))
-        .text(label, font, ink);
-    style.opacity = alpha;
-    s.scene.node(|| id.into(), r, style);
-    enabled && response.clicked()
-}
-
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let r = ui.max_rect();
     let p = ui.painter().clone();
@@ -89,14 +42,14 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     );
     let counter = vcr::counter_text(index, n);
     let message = notice(s);
-    let clear = !s.player.breakpoints.is_empty();
+    let breakpoints = !s.player.breakpoints.is_empty();
     let v = vcr::layout(
         r.left(),
         r.top(),
         r.width(),
         &counter,
         message.as_deref(),
-        clear,
+        breakpoints,
     );
 
     // The range input: a dotted track through its middle; pressing or
@@ -138,11 +91,11 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             next + 1
         };
         let t = rect(vcr::tick_on(i, n, v.slider));
-        p.rect_filled(t, 0., T::RED);
+        p.rect_filled(t, 0., T::BLUE);
         s.scene.node(
             || format!("vcr.tick[{i}]"),
             t,
-            NodeStyle::new().fill(T::RED),
+            NodeStyle::new().fill(T::BLUE),
         );
     }
     // The thumb is the input's own pseudo-element on the site, so the web
@@ -184,29 +137,58 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         );
     }
 
-    let last = n.saturating_sub(1);
-    let ids = ["vcr.first", "vcr.prev", "vcr.next", "vcr.last", "vcr.clear"];
-    let actions = [
-        Some(Action::First),
-        Some(Action::Prev),
-        Some(Action::Next),
-        Some(Action::Last),
-        None,
+    // While recording there can be more: Last follows the newest step, and
+    // the others wait for what they look for.
+    let more = index + 1 < n;
+    let ahead = more || s.player.live();
+    let (hit_before, hit_after) = s.player.hits_around();
+    let buttons = [
+        ("first", "vcr.first", "First step", index > 0),
+        ("prev", "vcr.prev", "One step back", index > 0),
+        ("next", "vcr.next", "One step", more),
+        (
+            "over",
+            "vcr.over",
+            "Step over: run the calls this step makes",
+            ahead,
+        ),
+        (
+            "out",
+            "vcr.out",
+            "Step out: run until this call returns",
+            ahead,
+        ),
+        ("last", "vcr.last", "Last step", ahead),
+        (
+            "prev-hit",
+            "vcr.prev-hit",
+            "Back to the breakpoint before",
+            hit_before,
+        ),
+        (
+            "next-hit",
+            "vcr.next-hit",
+            "Run to the next breakpoint",
+            hit_after || s.player.live(),
+        ),
+        ("clear-bp", "vcr.clear", "Remove all breakpoints", true),
     ];
-    for (i, b) in v.buttons.iter().enumerate() {
-        let enabled = match i {
-            0 | 1 => index > 0,
-            // While recording there can be more: Next waits for a breakpoint
-            // and Last follows the newest step.
-            2 => index < last || s.player.live() && clear,
-            3 => index < last || s.player.live(),
-            _ => true,
+    let labels = vcr::STEPS.iter().chain(&vcr::BREAKPOINTS);
+    for (((id, node, what, enabled), label), r) in buttons.into_iter().zip(labels).zip(&v.buttons) {
+        let what = match id {
+            "prev-hit" if !enabled => "No breakpoint is reached before this step",
+            "next-hit" if !enabled => "No breakpoint is reached after this step",
+            _ => what,
         };
-        if button(ui, s, ids[i], *b, vcr::LABELS[i], enabled) {
-            match actions[i] {
-                Some(a) => s.act(a),
-                None => s.player.clear(),
-            }
+        let look = if id == "next" {
+            Look::SOLID
+        } else {
+            Look::PLAIN
+        }
+        .enabled(enabled);
+        let tip = tip(what, id);
+        if button::show(ui, &mut s.scene, node, rect(*r), label, &tip, look) {
+            s.menu(id)
         }
     }
 }
