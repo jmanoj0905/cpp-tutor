@@ -118,3 +118,32 @@ fn compile_errors_unchanged_on_compile_error_fixture() {
     assert!(with.line.is_some(), "{with:?}");
     assert_eq!(with, without);
 }
+
+/// Any header after another, whichever of them is precompiled.
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn headers_that_include_each_other_compile() {
+    docker_gate();
+    let headers = [
+        "iostream",
+        "vector",
+        "string",
+        "queue",
+        "memory",
+        "list",
+        "utility",
+        "cstdio",
+        "functional",
+        "map",
+        "algorithm",
+        "bits/stdc++.h",
+    ];
+    for first in headers {
+        let mut src = format!("#include <{first}>\n");
+        for h in headers {
+            src += &format!("#include <{h}>\n");
+        }
+        src += "int main() { std::priority_queue<int> q; std::function<int()> f = [] { return 0; }; return f(); }\n";
+        assert_eq!(record_compile(&src, &[]), "", "{first} first");
+    }
+}

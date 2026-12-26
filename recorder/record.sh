@@ -11,7 +11,8 @@
 #
 # Precompiled headers: GCC uses /opt/pch/<std>/<h>.gch only for a program's
 # first #include, and only when the flags match, so a program still sees
-# exactly the names it includes. CPP_TUTOR_COMPILE_TRACE=1 adds -H (which
+# exactly the names it includes. Anywhere else /opt/pch/<std>/<h> leads on to
+# the real header. CPP_TUTOR_COMPILE_TRACE=1 adds -H (which
 # lists the headers and PCHs used) to gcc.stderr.
 #
 # Outputs in /work:
@@ -47,6 +48,9 @@ if [ "$MODE" = pch ]; then
     printf '#include <%s>\n' "$h" > "$TMP/pch.h"
     # shellcheck disable=SC2086
     "$CC" "$STD" $FLAGS -x "$X" -o "$DIR/$h.gch" "$TMP/pch.h" || exit 1
+    # What a program that includes it later, or again through another header,
+    # gets. Without the file GCC finds the .gch, cannot use it and gives up.
+    printf '#include_next <%s>\n' "$h" > "$DIR/$h"
   done
   rm -rf "$TMP"
   exit 0
