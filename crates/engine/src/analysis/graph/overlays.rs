@@ -472,6 +472,7 @@ impl History {
                         })
                 });
                 if let Some(d) = distance {
+                    g.dist_name = Some(d.name.clone()).filter(|n| !n.is_empty());
                     g.dist = d
                         .children
                         .iter()

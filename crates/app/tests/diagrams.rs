@@ -450,3 +450,56 @@ fn a_frame_of_the_tree_does_not_depend_on_the_number_of_calls() {
     let took = start.elapsed();
     assert!(took.as_millis() < 300, "200 frames took {took:?}");
 }
+
+// ---- Graph ----------------------------------------------------------------
+
+fn dag() -> Arc<Session> {
+    session(
+        "shortestPathDAG",
+        include_str!("../../../tests/fixtures/graph/shortestPathDAG.cpp"),
+    )
+}
+/// The last step whose graph shows distances.
+fn dag_step(s: &Session) -> usize {
+    let has = |i: &usize| {
+        engine::analysis::graph::graph_at(s, *i)
+            .is_some_and(|g| g.dist.len() == 6 && g.edges.len() == 7)
+    };
+    (0..s.rows()).rev().find(has).unwrap()
+}
+
+#[test]
+fn graph_weights_and_distances_are_named_and_kept_apart() {
+    let s = dag();
+    let step = dag_step(&s);
+    let mut app = App::new(s.clone(), View::Graph);
+    let nodes = app.at(step);
+    assert_eq!(text(&nodes, "graph.node[0].dist"), "dist 0");
+    let circles: Vec<_> = (0..6)
+        .map(|i| rect(node(&nodes, &format!("graph.node[{i}]"))))
+        .collect();
+    let notes: Vec<_> = nodes
+        .iter()
+        .filter(|n| {
+            n.id.starts_with("graph.node[") && (n.id.ends_with(".dist") || n.id.ends_with(".order"))
+        })
+        .map(rect)
+        .collect();
+    assert!(notes.len() >= 6);
+    let weights: Vec<_> = (0..7)
+        .map(|i| rect(node(&nodes, &format!("graph.edge[{i}].weight"))))
+        .collect();
+    let apart = |a: &Rect, b: &Rect| !a.shrink(0.5).intersects(b.shrink(0.5));
+    for (i, w) in weights.iter().enumerate() {
+        assert!(circles.iter().all(|c| apart(w, c)), "weight {i}");
+        assert!(notes.iter().all(|c| apart(w, c)), "weight {i}");
+        assert!(weights[i + 1..].iter().all(|c| apart(w, c)), "weight {i}");
+    }
+    for (i, n) in notes.iter().enumerate() {
+        assert!(circles.iter().all(|c| apart(n, c)), "note {i}");
+        assert!(notes[i + 1..].iter().all(|c| apart(n, c)), "note {i}");
+    }
+    // A click inspects; it never moves the step.
+    app.click("graph.node[2]");
+    assert_eq!(app.s.player.index, step);
+}

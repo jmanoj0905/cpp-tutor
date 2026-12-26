@@ -42,6 +42,9 @@ fn graphs_keep_visited_order_and_distances_when_seeking_back() {
     assert_eq!(g.edges.len(), 3);
     assert!(g.edges.iter().all(|e| e.weight.is_some()));
     assert_eq!(g.dist.len(), 3);
+    // `dist` is built in place where `main` keeps its result, and the
+    // recording knows the list by that name, as the memory view does.
+    assert_eq!(g.dist_name.as_deref(), Some("res"));
     assert!(graph_at(&s, 0).is_none());
     assert_eq!(graph_at(&s, 60).unwrap(), g);
 }
