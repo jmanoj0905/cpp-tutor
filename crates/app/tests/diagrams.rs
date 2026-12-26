@@ -506,7 +506,7 @@ fn graph_weights_and_distances_are_named_and_kept_apart() {
 
 // ---- Legend ---------------------------------------------------------------
 
-use cpp_tutor_app::views::legend;
+use cpp_tutor_app::{theme::Theme, views::legend};
 
 /// What the open legend says, line by line.
 fn legend_lines(nodes: &[Node]) -> Vec<String> {
@@ -635,4 +635,78 @@ fn the_memory_legend_tells_every_state_of_a_pointer() {
     ] {
         assert!(all.iter().any(|t| t.contains(state)), "{state}: {all:?}");
     }
+}
+
+/// The words of the legend are the ones the memory view writes.
+#[test]
+fn the_memory_legend_speaks_as_the_view_does() {
+    use legend::Swatch;
+    let all = legend::table(View::Memory, TreeMode::Tree);
+    let sample = |s: &str| {
+        all.iter().find_map(|e| match e.swatch {
+            Swatch::Text(t, c) if t == s => Some(c),
+            _ => None,
+        })
+    };
+    assert_eq!(sample("0x0 null"), Some(Theme::INK));
+    assert_eq!(sample("freed"), Some(Theme::RED));
+    assert_eq!(sample("unknown"), Some(Theme::RED));
+    assert_eq!(sample("not set yet"), Some(Theme::GUTTER), "faint");
+}
+
+/// Stepping to a line out of sight brings it, and the line that just ran,
+/// into sight. A look around at one step is left alone.
+#[test]
+fn the_code_follows_the_step() {
+    let s = dag();
+    let mut app = App::new(s.clone(), View::Memory);
+    app.size = vec2(740., 260.);
+    let seen = |nodes: &[Node], line: i32| {
+        let pane = rect(node(nodes, "code"));
+        find(nodes, &format!("code.gutter[{line}]")).is_some_and(|n| {
+            let r = rect(n);
+            r.top() >= pane.top() && r.bottom() <= pane.bottom()
+        })
+    };
+    let lines: Vec<i32> = (0..s.rows()).map(|i| s.row(i).line).collect();
+    let far = (1..lines.len())
+        .max_by_key(|&i| lines[i].abs_diff(lines[0]))
+        .unwrap();
+    for step in [far, 0, far] {
+        let nodes = app.at(step);
+        assert!(seen(&nodes, lines[step]), "step {step}");
+        if step > 0 && lines[step].abs_diff(lines[step - 1]) < 4 {
+            assert!(seen(&nodes, lines[step - 1]), "before {step}");
+        }
+    }
+    app.wheel("code", vec2(0., 4000.));
+    let nodes = app.settle();
+    assert!(seen(&nodes, 1) && !seen(&nodes, lines[far]), "stayed put");
+}
+
+/// The stack and heap keep their shares for the next program.
+#[test]
+fn the_heap_divider_is_a_setting() {
+    let s = session(
+        "pointerlike",
+        include_str!("../../engine/tests/data/pointerlike.cpp"),
+    );
+    let last = s.rows() - 1;
+    let mut app = App::new(s, View::Memory);
+    let shown = (0..=last).find(|&i| find(&app.at(i), "divider.memory").is_some());
+    let nodes = app.at(shown.expect("a step with a heap"));
+    let grip = rect(node(&nodes, "divider.memory"));
+    let from = pos2(grip.center().x, grip.top() + 40.);
+    let to = from - vec2(60., 0.);
+    app.frame(vec![Event::PointerMoved(from)]);
+    app.press(from, true);
+    app.frame(vec![Event::PointerMoved(from - vec2(30., 0.))]);
+    app.frame(vec![Event::PointerMoved(to)]);
+    app.press(to, false);
+    let split = app.s.settings.heap_split.expect("kept");
+    assert!(split < 0.5, "{split}");
+    app.s.frames = Default::default();
+    let nodes = app.settle();
+    let kept = rect(node(&nodes, "divider.memory")).center().x;
+    assert!((kept - to.x).abs() <= grip.width(), "{kept}");
 }

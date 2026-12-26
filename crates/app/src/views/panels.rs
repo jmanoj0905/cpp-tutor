@@ -331,6 +331,7 @@ fn memory(
     } else {
         Default::default()
     };
+    s.frames.set_split(s.settings.heap_split);
     s.frames.set_dp(dp);
     let dp_off = if panels.ready {
         let names: Vec<String> = s.chips.demoted(session).into_iter().map(|d| d.1).collect();
@@ -433,7 +434,7 @@ fn memory(
             MemoryAction::Address(id) => s.frames.toggle_address(id),
             MemoryAction::Expand(id) => s.frames.expand(&id),
             MemoryAction::Internals(id) => s.frames.toggle_internals(&id),
-            MemoryAction::Split(f) => s.frames.set_split(f),
+            MemoryAction::Split(f) => s.settings.heap_split = f,
             MemoryAction::Shape(ShapeAction::Raw(t)) => s.frames.toggle_shape(&t),
             MemoryAction::Shape(ShapeAction::Select(id)) => {
                 s.frames.select_shape(Some(id));
