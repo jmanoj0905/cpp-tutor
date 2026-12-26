@@ -15,7 +15,7 @@ use engine::{
     diff::ChangedSet,
     model::{HeapKind, Kind, VisualMemory},
 };
-use layout::heap_tree::layout_heap_tree;
+use layout::{heap_tree::layout_heap_tree, panels::step_number};
 
 /// `z-index: 40`.
 pub const Z: i32 = 40;
@@ -88,7 +88,7 @@ pub fn popup(
         Some(HeapKind::Max) => "max-heap",
         _ => "heap",
     };
-    let step_text = format!("step {step}");
+    let step_text = format!("step {}", step_number(step));
     let w = |s: &str| s.chars().count() as f32 * EM;
     let badge_w = w(badge) + 8. + 2.;
     let head_w = w(&name) + 8. + 6. + badge_w + 8. + w(&step_text) + 8. + CLOSE.x;

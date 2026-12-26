@@ -356,7 +356,7 @@ fn memory(
                 .find(|n| &n.id == sel)
         })
         .map(|n| match session.shape_info().first_seen.get(&n.address) {
-            Some(at) => format!("allocated at step {at}"),
+            Some(at) => format!("allocated at step {}", geo::step_number(*at)),
             None => "allocation step unknown".to_owned(),
         })
         .unwrap_or_default();

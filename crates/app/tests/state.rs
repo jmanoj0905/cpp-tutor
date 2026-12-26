@@ -890,7 +890,7 @@ mod traced {
 
     /// `App.tsx`: on the faulting step the UB panel sits between the stdout
     /// divider and the tabs, full width, and says the step the desktop's own
-    /// trace is at ("step N", N the 0-based index, as the site counts).
+    /// trace is at ("step N", counted from 1 as the player does).
     #[test]
     #[ignore = "requires a recording"]
     fn ub_panel_above_memory() {
@@ -915,7 +915,7 @@ mod traced {
         assert_eq!(ub.rect[2], tabs.rect[2]);
         assert_eq!(
             node(&nodes, "ub.step").text.as_deref(),
-            Some(format!("step {fault}").as_str())
+            Some(format!("step {}", fault + 1).as_str())
         );
         assert_eq!(
             node(&nodes, "ub.title").text.as_deref(),
@@ -925,7 +925,7 @@ mod traced {
     }
 
     /// `NodeDetail`: "called at step E · returned at step X" in the
-    /// desktop's own trace steps (0-based, as the site prints them).
+    /// player's own numbers.
     #[test]
     #[ignore = "requires a recording"]
     fn call_detail_counts_the_desktops_own_steps() {
@@ -948,8 +948,8 @@ mod traced {
             .clone();
         let want = format!(
             "called at step {} · returned at step {}",
-            n.enter_step,
-            n.exit_step.unwrap()
+            n.enter_step + 1,
+            n.exit_step.unwrap() + 1
         );
         assert_eq!(
             node(&nodes, "detail.steps").text.as_deref(),
@@ -981,7 +981,7 @@ mod traced {
         assert!((h.rect[1] + h.rect[3] - 892.).abs() < 0.01);
         assert_eq!(
             node(&nodes, "heaptree.step").text.as_deref(),
-            Some(format!("step {step}").as_str())
+            Some(format!("step {}", step + 1).as_str())
         );
         let pos = |id: &str| nodes.iter().position(|n| n.id == id).unwrap();
         assert!(
@@ -999,7 +999,7 @@ mod traced {
     }
 
     /// `GraphPanel`: the Graph tab appears for a graph program; clicking a
-    /// node says "node N — inspected at step S" (S the desktop's own index).
+    /// node says "node N — inspected at step S" (S the player's number).
     #[test]
     #[ignore = "requires a recording"]
     fn graph_detail_names_node_and_step() {
@@ -1020,7 +1020,7 @@ mod traced {
         assert!(find(&nodes, "graph.view.auto").is_some());
         let nodes = app.click("graph.node[2]");
         let step = app.s.player.index;
-        let want = format!("node 2 — inspected at step {step}");
+        let want = format!("node 2 — inspected at step {}", step + 1);
         assert_eq!(
             node(&nodes, "graph.detail.text").text.as_deref(),
             Some(want.as_str())
@@ -1067,7 +1067,7 @@ mod traced {
             node(&nodes, "shapes[TreeNode].detail.steps")
                 .text
                 .as_deref(),
-            Some(format!("allocated at step {first}").as_str())
+            Some(format!("allocated at step {}", first + 1).as_str())
         );
         assert!(find(&nodes, "shapes[TreeNode].detail/[0]/left").is_some());
         let nodes = app.key(Key::Escape);
@@ -1164,7 +1164,7 @@ mod traced {
             .clone()
             .unwrap();
         assert!(
-            text.starts_with(&format!("dp[3] = 1 written at step {w} ")),
+            text.starts_with(&format!("dp[3] = 1 written at step {} ", w + 1)),
             "{text}"
         );
         assert!(
@@ -1998,6 +1998,11 @@ mod traced {
             ui.detail.insert(c.cell_id.clone(), v.coord.clone());
             let (spec, _) = prepare(&s, &c, 0, late, &ui, &none);
             let reads = spec.detail.unwrap().last().unwrap().0.clone();
+            let first = log[&key(&v.coord)][0] + 1;
+            assert!(
+                reads.starts_with(&format!("read at steps {first}, ")),
+                "{reads}"
+            );
             assert!(
                 reads.starts_with("read at steps ") && reads.ends_with(", …"),
                 "{reads}"

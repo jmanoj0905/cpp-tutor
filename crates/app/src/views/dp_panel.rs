@@ -13,6 +13,7 @@ use eframe::egui::{
 use engine::{analysis::dp::*, Session};
 use layout::{
     dp::{arrow_path, DIGIT_MIN},
+    panels::step_number,
     DpLayout, DpSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -369,7 +370,7 @@ pub fn prepare(
             (format!("{}[{label}] = {}", c.name, v.value), false),
             (
                 v.write_step.map_or("not yet written".to_owned(), |w| {
-                    format!("written at step {w}")
+                    format!("written at step {}", step_number(w))
                 }),
                 false,
             ),
@@ -385,7 +386,11 @@ pub fn prepare(
             }
         }
         if let Some(steps) = read_steps.get(&coord_key(d)).filter(|s| !s.is_empty()) {
-            let shown: Vec<String> = steps.iter().take(8).map(usize::to_string).collect();
+            let shown: Vec<String> = steps
+                .iter()
+                .take(8)
+                .map(|&i| step_number(i).to_string())
+                .collect();
             let more = if steps.len() > 8 { ", …" } else { "" };
             spans.push((format!("read at steps {}{more}", shown.join(", ")), false));
         }

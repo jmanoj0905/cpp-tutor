@@ -14,6 +14,7 @@ use engine::{
     },
     Session,
 };
+use layout::panels::step_number;
 
 const EM: f32 = 7.2;
 /// `line-height: normal` at 12px.
@@ -109,8 +110,12 @@ pub fn show(
         arg: false,
     });
     let steps = match node.exit_step {
-        Some(e) => format!("called at step {} · returned at step {e}", node.enter_step),
-        None => format!("called at step {}", node.enter_step),
+        Some(e) => format!(
+            "called at step {} · returned at step {}",
+            step_number(node.enter_step),
+            step_number(e)
+        ),
+        None => format!("called at step {}", step_number(node.enter_step)),
     };
     // Expanded arguments: their decoded value as text lines.
     let mut expansions: Vec<Option<Vec<String>>> = Vec::new();
@@ -121,7 +126,7 @@ pub fn show(
                 Some(v) => {
                     let mut lines = vec![format!(
                         "at step {}{}",
-                        v.step,
+                        step_number(v.step),
                         if v.deref { " · dereferenced" } else { "" }
                     )];
                     inspected_lines(&v.cell, 0, &mut lines);

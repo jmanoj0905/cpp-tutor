@@ -18,6 +18,12 @@ pub const DOT: f32 = 8.;
 pub const DOT_GAP: f32 = 6.;
 const EM: f32 = 0.6;
 
+/// The number a person knows the step at `index` by, as the player counts:
+/// from 1. Every text that names a step goes through here.
+pub fn step_number(index: usize) -> usize {
+    index + 1
+}
+
 /// One tab's width: its label and, when `dot`, the recursion dot.
 pub fn tab_width(label: &str, dot: bool) -> f32 {
     label.chars().count() as f32 * EM * 12. + 2. * TAB_PAD_X + if dot { DOT_GAP + DOT } else { 0. }

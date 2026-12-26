@@ -12,7 +12,10 @@ use engine::{
     analysis::graph::{graph_as, GraphKind, GraphScene},
     Session,
 };
-use layout::graph::{label_point, positions, trim_endpoint};
+use layout::{
+    graph::{label_point, positions, trim_endpoint},
+    panels::step_number,
+};
 use std::collections::HashMap;
 
 /// A node's state at this step, as the site's `.graph-node.is-*` classes.
@@ -455,7 +458,7 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
             vec2(content.width(), detail_h),
         );
         rec.node(|| "graph.detail".into(), row, NodeStyle::new());
-        let t = format!("node {id} — inspected at step {step}");
+        let t = format!("node {id} — inspected at step {}", step_number(step));
         let f = FontSpec::mono(15.);
         let tr = Rect::from_min_size(
             row.min + vec2(0., 1.),
