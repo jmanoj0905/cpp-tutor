@@ -1,6 +1,7 @@
 use super::{code_pane, divider, editor_pane::Editor, files, help, palette, vcr};
 use crate::{
     keymap::*,
+    player::Until,
     run::{reads_stdin, RunState},
     scene::{self, FontSpec, Line, NodeStyle, SceneRecorder},
     state::{AppState, FileRequest, View},
@@ -53,6 +54,8 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
             let key = match key {
                 Key::ArrowLeft => "ArrowLeft",
                 Key::ArrowRight => "ArrowRight",
+                Key::ArrowUp => "ArrowUp",
+                Key::ArrowDown => "ArrowDown",
                 Key::Escape => "Escape",
                 Key::Enter => "Enter",
                 Key::Home => "Home",
@@ -83,24 +86,7 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
             if key == "Enter" && c.loading {
                 c.loading = false
             }
-            let hit = if c.trace
-                && !c.heap
-                && !c.help
-                && !c.palette
-                && m.shift
-                && !m.alt
-                && !m.ctrl
-                && !m.mac_cmd
-            {
-                match key {
-                    "ArrowLeft" => Some(Action::PrevHit),
-                    "ArrowRight" => Some(Action::NextHit),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            if let Some(a) = hit.or_else(|| resolve_shortcut(&d, &c)) {
+            if let Some(a) = resolve_shortcut(&d, &c) {
                 actions.push(a);
                 false
             } else {
@@ -373,9 +359,13 @@ fn toolbar(ui: &mut Ui, s: &mut AppState, r: Rect) {
     let button = er(shell::run_button(r.width(), &label));
     let hint = match &s.run {
         RunState::Streaming { stopping: true, .. } => Some("Stopping…".to_owned()),
-        RunState::Streaming { .. } if s.player.waiting() => {
-            Some("Recording… waiting for a breakpoint".to_owned())
-        }
+        RunState::Streaming { .. } if s.player.waiting().is_some() => Some(
+            match s.player.waiting() {
+                Some(Until::Breakpoint) => "Recording… waiting for a breakpoint",
+                _ => "Recording… waiting for the call to return",
+            }
+            .to_owned(),
+        ),
         RunState::Streaming { .. } => Some(format!("Recording… {} steps", s.player.len)),
         _ if busy => Some("Tracing can take up to ~45s for heavy or looping code.".to_owned()),
         _ => None,

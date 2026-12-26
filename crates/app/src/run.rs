@@ -508,6 +508,10 @@ impl Worker {
                             continue;
                         }
                         let result = Session::open(&recording).map(Arc::new);
+                        // Read every row here, not at the first press of Over.
+                        if let Ok(s) = &result {
+                            s.index_calls()
+                        }
                         if uncached {
                             let _ = recording.remove_dir();
                         }

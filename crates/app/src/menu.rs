@@ -3,23 +3,21 @@
 //! window matches the site, and live here and in the palette instead. Every
 //! item runs [`AppState::menu`] with a palette command id, so a menu item
 //! and its palette command are one action.
-use crate::state::AppState;
+use crate::{keymap::keys_for, state::AppState};
 
-/// One menu item: the palette command id it runs, its title, and the
-/// shortcut it shows (`Cmd+<key>`). A `check` item shows a tick when its
+/// One menu item: the palette command id it runs and its title. Its
+/// shortcut is the command's ([`accelerator`]). A `check` item shows a tick when its
 /// setting is the current one.
 #[derive(Debug, Clone, Copy)]
 pub struct Item {
     pub id: &'static str,
     pub title: &'static str,
-    pub key: Option<&'static str>,
     pub check: bool,
 }
-const fn item(id: &'static str, title: &'static str, key: Option<&'static str>) -> Item {
+const fn item(id: &'static str, title: &'static str) -> Item {
     Item {
         id,
         title,
-        key,
         check: false,
     }
 }
@@ -27,7 +25,6 @@ const fn check(id: &'static str, title: &'static str) -> Item {
     Item {
         id,
         title,
-        key: None,
         check: true,
     }
 }
@@ -36,10 +33,7 @@ const fn check(id: &'static str, title: &'static str) -> Item {
 pub const MENUS: &[(&str, &[Option<Item>])] = &[
     (
         "File",
-        &[
-            Some(item("open", "Open…", Some("o"))),
-            Some(item("save", "Save…", Some("s"))),
-        ],
+        &[Some(item("open", "Open…")), Some(item("save", "Save…"))],
     ),
     (
         "Language",
@@ -48,14 +42,25 @@ pub const MENUS: &[(&str, &[Option<Item>])] = &[
     (
         "View",
         &[
-            Some(item("palette", "Commands…", Some("k"))),
+            Some(item("palette", "Commands…")),
             None,
-            Some(item("font-bigger", "Bigger Text", Some("+"))),
-            Some(item("font-smaller", "Smaller Text", Some("-"))),
-            Some(item("font-reset", "Actual Size", Some("0"))),
+            Some(item("font-bigger", "Bigger Text")),
+            Some(item("font-smaller", "Smaller Text")),
+            Some(item("font-reset", "Actual Size")),
         ],
     ),
 ];
+
+/// A command's ⌘ shortcut as the menu bar takes it: whether with Shift, and
+/// the key.
+pub fn accelerator(id: &str) -> Option<(bool, String)> {
+    let keys = keys_for(id);
+    let (shift, keys) = match keys.strip_prefix('⇧') {
+        Some(rest) => (true, rest),
+        None => (false, keys),
+    };
+    Some((shift, keys.strip_prefix('⌘')?.to_lowercase()))
+}
 
 /// Whether a menu item applies now: files and the language only while the
 /// source is editable.
@@ -80,7 +85,7 @@ pub use native::MenuBar;
 
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{checked, enabled, MENUS};
+    use super::{accelerator, checked, enabled, MENUS};
     use crate::state::AppState;
     use muda::{
         accelerator::{Key, KeyAccelerator, Modifiers},
@@ -131,9 +136,14 @@ mod native {
                         let _ = sub.append(&PredefinedMenuItem::separator());
                         continue;
                     };
-                    let accel = e
-                        .key
-                        .map(|k| KeyAccelerator::new(Modifiers::META, Key::Character(k.into())));
+                    let accel = accelerator(e.id).map(|(shift, key)| {
+                        let mods = if shift {
+                            Modifiers::META | Modifiers::SHIFT
+                        } else {
+                            Modifiers::META
+                        };
+                        KeyAccelerator::new(mods, Key::Character(key))
+                    });
                     if e.check {
                         let c = CheckMenuItem::with_id(e.id, e.title, true, false, None);
                         let _ = c.set_key_accelerator(accel);

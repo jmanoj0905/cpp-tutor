@@ -19,6 +19,13 @@ fn key(key: Key, command: bool) -> Event {
         },
     }
 }
+fn shift(k: Key) -> Event {
+    let mut e = key(k, false);
+    if let Event::Key { modifiers, .. } = &mut e {
+        *modifiers = Modifiers::SHIFT
+    }
+    e
+}
 fn paint(ctx: &Context, state: &mut AppState, editor: &mut Editor, events: Vec<Event>) {
     // A key tap includes release. Otherwise egui treats the next Esc as
     // auto-repeat and the shortcut correctly ignores it.
@@ -91,7 +98,7 @@ fn visualize_step_close_overlays_stop_and_compile_error() {
 
 #[test]
 #[ignore = "requires CPP_TUTOR_DOCKER=1 and recorder image"]
-fn next_honors_breakpoints_across_reruns_and_clear() {
+fn breakpoints_stop_across_reruns_and_clear() {
     use cpp_tutor_app::run::RunEvent;
     let ctx = Context::default();
     let mut state = AppState::new(&ctx, true);
@@ -109,12 +116,7 @@ fn next_honors_breakpoints_across_reruns_and_clear() {
             state.player.toggle_breakpoint(1);
         }
         paint(&ctx, &mut state, &mut editor, vec![]);
-        paint(
-            &ctx,
-            &mut state,
-            &mut editor,
-            vec![key(Key::ArrowRight, false)],
-        );
+        paint(&ctx, &mut state, &mut editor, vec![shift(Key::ArrowRight)]);
         assert_eq!(state.player.index, target, "run {run}");
         assert_eq!(state.player.dead_breakpoint_lines(), [1]);
         if run == 1 {

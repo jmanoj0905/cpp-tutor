@@ -1,7 +1,7 @@
 use crate::{
     frames::Frames,
     keymap::Action,
-    player::{Elapsed, Player},
+    player::{Elapsed, Player, Until},
     run::*,
     settings::{FontSize, LineNumbers, Settings},
 };
@@ -523,16 +523,14 @@ impl AppState {
                 }
                 Effect::Extend => {
                     let s = self.run.session().unwrap();
-                    let from = self.player.len;
-                    self.player.extend((from..s.rows()).map(|i| s.row(i).line));
+                    extend(&mut self.player, s);
                 }
                 Effect::FinishLive => {
                     self.adopted = None;
                     self.elapsed.stop(Instant::now());
                     self.generation.cancel();
                     let s = self.run.session().unwrap();
-                    let from = self.player.len;
-                    self.player.extend((from..s.rows()).map(|i| s.row(i).line));
+                    extend(&mut self.player, s);
                     self.player.finish(s.rows());
                     self.panels.analyse(s.clone());
                 }
@@ -609,7 +607,15 @@ impl AppState {
                 }
             }
             Prev => self.player.prev(),
-            Next | NextHit => self.player.next_breakpoint(),
+            Next => self.player.next(),
+            Over | Out => {
+                if let Some(session) = self.run.session() {
+                    let until = if a == Over { Until::Over } else { Until::Out };
+                    let to = landing(session, until, self.player.index);
+                    self.player.run(until, to)
+                }
+            }
+            NextHit => self.player.next_breakpoint(),
             First => self.player.first(),
             Last => self.player.last(),
             PrevHit => self.player.prev_breakpoint(),
@@ -677,12 +683,31 @@ impl AppState {
             "last" => self.act(Action::Last),
             "prev" => self.act(Action::Prev),
             "next" => self.act(Action::Next),
+            "over" => self.act(Action::Over),
+            "out" => self.act(Action::Out),
             "prev-hit" => self.act(Action::PrevHit),
             "next-hit" => self.act(Action::NextHit),
             _ => {}
         }
         self.persist()
     }
+}
+/// Where stepping over or out of the call at `step` lands, as far as it is
+/// recorded.
+fn landing(session: &engine::Session, until: Until, step: usize) -> Option<usize> {
+    match until {
+        Until::Over => session.step_over(step),
+        Until::Out => session.step_out(step),
+        Until::Breakpoint => None,
+    }
+}
+/// The live run on screen has more steps.
+fn extend(player: &mut Player, session: &engine::Session) {
+    let landed = player
+        .waiting()
+        .and_then(|until| landing(session, until, player.index));
+    let more = (player.len..session.rows()).map(|i| session.row(i).line);
+    player.extend_to(more, landed)
 }
 impl Drop for AppState {
     fn drop(&mut self) {

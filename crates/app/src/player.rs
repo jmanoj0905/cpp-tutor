@@ -2,6 +2,17 @@ use std::{
     collections::{BTreeSet, HashMap},
     time::{Duration, Instant},
 };
+/// A move that goes on until something happens, which in a live recording
+/// may not have been recorded yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Until {
+    /// The next breakpoint.
+    Breakpoint,
+    /// The next step in the same or an outer invocation.
+    Over,
+    /// The first step after this invocation returned.
+    Out,
+}
 #[derive(Default)]
 pub struct Player {
     pub index: usize,
@@ -13,7 +24,7 @@ pub struct Player {
     live: bool,
     /// Last was chosen: stay on the newest step.
     follow: bool,
-    waiting: bool,
+    waiting: Option<Until>,
 }
 impl Player {
     pub fn new(lines: impl IntoIterator<Item = i32>) -> Self {
@@ -39,6 +50,11 @@ impl Player {
     /// The live recording gained steps. Moves only to follow the end or to
     /// reach the breakpoint being waited for.
     pub fn extend(&mut self, lines: impl IntoIterator<Item = i32>) {
+        self.extend_to(lines, None)
+    }
+    /// [`extend`](Self::extend) when `landed` is where the call being
+    /// stepped over or out of turned out to lead.
+    pub fn extend_to(&mut self, lines: impl IntoIterator<Item = i32>, landed: Option<usize>) {
         if !self.live {
             return;
         }
@@ -49,9 +65,9 @@ impl Player {
             }
             self.len += 1;
         }
-        if self.waiting {
-            if let Some(hit) = self.next_hit() {
-                self.goto(hit)
+        if self.waiting.is_some() {
+            if let Some(to) = landed.into_iter().chain(self.next_hit()).min() {
+                self.goto(to)
             }
         } else if self.follow {
             self.index = self.len.saturating_sub(1)
@@ -68,12 +84,18 @@ impl Player {
             });
             self.hits.truncate(self.hits.partition_point(|&i| i < len));
         }
-        let to = if self.follow { self.len } else { self.index };
+        // A call that was still running at the end has nothing after it.
+        let unreturned = matches!(self.waiting, Some(Until::Over | Until::Out));
+        let to = if self.follow || unreturned {
+            self.len
+        } else {
+            self.index
+        };
         self.goto(to);
         self.live = false;
     }
-    /// Whether Next is waiting for a breakpoint not recorded yet.
-    pub fn waiting(&self) -> bool {
+    /// What the player is waiting for, not recorded yet.
+    pub fn waiting(&self) -> Option<Until> {
         self.waiting
     }
     pub fn live(&self) -> bool {
@@ -85,7 +107,7 @@ impl Player {
     }
     pub fn goto(&mut self, i: usize) {
         self.follow = false;
-        self.waiting = false;
+        self.waiting = None;
         self.index = i.min(self.len.saturating_sub(1))
     }
     pub fn next(&mut self) {
@@ -101,23 +123,41 @@ impl Player {
         self.goto(self.len);
         self.follow = self.live
     }
+    /// Moves to `target`, where stepping over or out of a call lands, or to a
+    /// breakpoint hit before it. Without a target the call does not return:
+    /// that is the last step, once the recording is complete.
+    pub fn run(&mut self, until: Until, target: Option<usize>) {
+        match target.into_iter().chain(self.next_hit()).min() {
+            Some(to) => self.goto(to),
+            None if self.live => {
+                self.follow = false;
+                self.waiting = Some(until)
+            }
+            None => self.goto(self.len),
+        }
+    }
+    /// Stays put when no breakpoint is hit after this step; in a live
+    /// recording, waits for one.
     pub fn next_breakpoint(&mut self) {
         match self.next_hit() {
             Some(hit) => self.goto(hit),
             None if self.live && !self.breakpoints.is_empty() => {
                 self.follow = false;
-                self.waiting = true
+                self.waiting = Some(Until::Breakpoint)
             }
-            None => self.goto(self.index + 1),
+            None => {}
         }
     }
     pub fn prev_breakpoint(&mut self) {
         let j = self.hits.partition_point(|&i| i < self.index);
-        self.goto(if j > 0 {
-            self.hits[j - 1]
-        } else {
-            self.index.saturating_sub(1)
-        })
+        if j > 0 {
+            self.goto(self.hits[j - 1])
+        }
+    }
+    /// Whether a breakpoint is hit before and after this step.
+    pub fn hits_around(&self) -> (bool, bool) {
+        let before = self.hits.first().is_some_and(|&i| i < self.index);
+        (before, self.next_hit().is_some())
     }
     pub fn hits(&self) -> &[usize] {
         &self.hits
@@ -125,7 +165,7 @@ impl Player {
     pub fn clear(&mut self) {
         self.breakpoints.clear();
         self.hits.clear();
-        self.waiting = false
+        self.waiting = None
     }
     pub fn visited(&self, line: i32) -> bool {
         self.by_line.contains_key(&line)
@@ -134,7 +174,7 @@ impl Player {
         if !self.breakpoints.remove(&line) {
             self.breakpoints.insert(line);
         }
-        self.waiting = false;
+        self.waiting = None;
         self.rebuild_hits();
     }
     fn rebuild_hits(&mut self) {

@@ -408,7 +408,7 @@ mod shell {
     }
 
     /// The help overlay: its × and the backdrop close it, a click on the
-    /// panel does not; it lists the site's SHORTCUT_TABLE.
+    /// panel does not; it lists every shortcut.
     #[test]
     fn help_closes_from_its_button_and_backdrop_only() {
         let (ctx, mut s, mut e) = app();
@@ -425,13 +425,17 @@ mod shell {
         assert_eq!(
             rows,
             [
-                "Ctrl/Cmd+Enter",
-                "← / →",
+                "⌘Enter",
+                "→ / ←",
+                "↓ / ↑",
+                "⇧→ / ⇧←",
                 "Home / End",
                 "Esc",
                 "T",
-                "?",
-                "Cmd/Ctrl+Shift+K"
+                "⌘O / ⌘S / ⇧⌘S",
+                "⌘K / ?",
+                "⌘+ / ⌘- / ⌘0",
+                "⌘Q"
             ]
         );
         let panel = centre(node(&nodes, "help"));
