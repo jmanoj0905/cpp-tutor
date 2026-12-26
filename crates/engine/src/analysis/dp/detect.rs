@@ -47,6 +47,15 @@ pub fn score_candidate(t: &TrackedTable) -> Option<DpCandidate> {
     {
         return None;
     }
+    // A guarded map update is also how sliding windows remember positions.
+    // Require recursive writes or an explicit DP/memo name in addition to
+    // the recurrence evidence above. All maps remain manually promotable.
+    if t.keyed && t.write_depths.len() <= 1 {
+        let name = t.name.trim_start_matches('_').to_ascii_lowercase();
+        if !name.starts_with("memo") && name != "dp" && !name.starts_with("dp_") {
+            return None;
+        }
+    }
     let mode = if t.write_depths.len() == 1 {
         DpMode::BottomUp
     } else {

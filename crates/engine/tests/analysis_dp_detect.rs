@@ -257,3 +257,30 @@ fn keyed_projection_retains_first_write_order_for_negative_keys_and_handles_empt
     assert_eq!(p.dims, [0]);
     assert!(p.coord_of_key.is_empty());
 }
+
+#[test]
+fn last_seen_is_manual_even_when_a_lookup_precedes_every_write() {
+    let mut table = TrackedTable {
+        keyed: true,
+        name: "lastSeen".into(),
+        cell_id: "last".into(),
+        write_steps: HashSet::from([3, 4]),
+        writes: vec![DpWrite {
+            step: 3,
+            coord: vec![0],
+        }],
+        key_order: vec!["'a'".into()],
+        write_depths: HashSet::from([1]),
+        self_ref_steps: HashSet::from([3, 4]),
+        self_ref_funcs: HashSet::from(["main".into()]),
+        ..Default::default()
+    };
+    assert!(score_candidate(&table).is_none());
+    let tables = HashMap::from([("last".into(), table.clone())]);
+    assert!(engine::analysis::dp::promote_to_dp(&tables, "last")
+        .unwrap()
+        .keyed
+        .is_some());
+    table.name = "memo".into();
+    assert!(score_candidate(&table).is_some());
+}
