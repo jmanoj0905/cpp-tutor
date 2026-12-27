@@ -5,6 +5,7 @@ use super::{
     is_assignment_lhs, reassemble_statements, statement_at_exec_line, subscript_occurrences, Coord,
     DpCandidate,
 };
+use crate::analysis::Stop;
 use crate::model::{Cell, Kind, VisualMemory};
 use crate::session::Session;
 use crate::stream::ModelStream;
@@ -225,21 +226,34 @@ impl<'a> ReadLines<'a> {
 }
 
 pub fn collect_read_steps(s: &Session, candidate: &DpCandidate) -> ReadSteps {
+    collect_read_steps_until(s, candidate, &Stop::default()).expect("nothing stops it")
+}
+
+/// [`collect_read_steps`], or `None` once stopped.
+pub fn collect_read_steps_until(
+    s: &Session,
+    candidate: &DpCandidate,
+    stop: &Stop,
+) -> Option<ReadSteps> {
     let mut code = ReadLines::new(s, &candidate.name);
     let mut log: ReadSteps = HashMap::new();
     let mut stream = ModelStream::new(s);
     for step in 0..s.rows() {
+        // Most rows never reach the stream, which would check.
+        if stop.is_set() {
+            return None;
+        }
         let (found, lhs) = code.at(s.row(step).line);
         if found.is_empty() {
             continue;
         }
-        stream.advance_to(step);
+        stream.advance_until(step, stop)?;
         let reads = coordinates(found, &Scope(stream.model()));
         for coord in &reads[usize::from(lhs && !reads.is_empty())..] {
             log.entry(coord_key(coord)).or_default().push(step)
         }
     }
-    log
+    Some(log)
 }
 pub fn fill_order(cells: &[DpCellView]) -> HashMap<String, usize> {
     let mut steps = cells

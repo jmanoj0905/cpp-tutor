@@ -1,6 +1,7 @@
 //! Whole-trace call tree and call-time frame inspection.
 
 use crate::{
+    analysis::Stop,
     frames::UNKNOWN,
     model::{Cell, CellArena, CellRange, VisualMemory},
     names,
@@ -118,6 +119,11 @@ impl CallTreeNode {
 
 /// Build the invocation tree from the session's filtered rows.
 pub fn build_call_tree(s: &Session) -> CallTree {
+    build_call_tree_until(s, &Stop::default()).expect("nothing stops it")
+}
+
+/// [`build_call_tree`], or `None` once stopped.
+pub fn build_call_tree_until(s: &Session, stop: &Stop) -> Option<CallTree> {
     let mut drafts: Vec<Draft> = Vec::new();
     let mut live: Vec<usize> = Vec::new();
     let mut recursive = false;
@@ -126,6 +132,9 @@ pub fn build_call_tree(s: &Session) -> CallTree {
     // `live` is exactly the previous row's frames.
     let mut settled = false;
     for step in 0..s.rows() {
+        if stop.is_set() {
+            return None;
+        }
         let row = s.row(step);
         let frames = &row.frames;
         let mut common = match step.checked_sub(1) {
@@ -216,6 +225,9 @@ pub fn build_call_tree(s: &Session) -> CallTree {
     let mut roots = Vec::new();
     let mut nodes = Vec::with_capacity(drafts.len());
     while let Some(mut d) = drafts.pop() {
+        if stop.is_set() {
+            return None;
+        }
         d.children.reverse();
         let last = d.exit_step.unwrap_or(s.rows() - 1);
         let args = passed_args(s, &d, last, &mut arena);
@@ -259,7 +271,7 @@ pub fn build_call_tree(s: &Session) -> CallTree {
     }
     nodes.reverse();
     roots.reverse();
-    CallTree::new(roots, nodes, recursive)
+    Some(CallTree::new(roots, nodes, recursive))
 }
 
 /// One call of a tree that no recording made, for tests.

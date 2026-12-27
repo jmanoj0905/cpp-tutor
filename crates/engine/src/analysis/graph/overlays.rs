@@ -2,7 +2,7 @@
 //! replay an execution prefix and never reveals a future visit.
 use super::{containers, containers::addr, read_matrix, GCell, GraphKind, GraphScene};
 use crate::{
-    analysis::shapes::ShapeModel,
+    analysis::{shapes::ShapeModel, Stop},
     fxhash::FxHashSet,
     model::{Cell, CellArena, CellRange, Kind, VisualMemory},
     stream::{Change, ModelStream, SLOTS},
@@ -150,13 +150,18 @@ fn dist(cs: &[GCell], n: usize) -> Option<&GCell> {
 }
 impl History {
     pub fn build(s: &Session) -> Self {
+        Self::build_until(s, &Stop::default()).expect("nothing stops it")
+    }
+
+    /// [`Self::build`], or `None` once stopped.
+    pub fn build_until(s: &Session, stop: &Stop) -> Option<Self> {
         let mut h = Self::default();
         let matrices = super::has_graph_code(s.source());
         let mut stream = ModelStream::new(s);
         let mut plans: [Plan; SLOTS] = Default::default();
         let mut slot = None;
         for step in 0..s.rows() {
-            let change = match stream.advance_to(step) {
+            let change = match stream.advance_until(step, stop)? {
                 Change::Whole => None,
                 // In index order, which is the order of a flat list.
                 Change::Values(touched) => Some(SmallVec::<[u32; 32]>::from_slice(touched)),
@@ -175,7 +180,7 @@ impl History {
             }
             slot = Some(now);
         }
-        h
+        Some(h)
     }
 
     #[doc(hidden)]

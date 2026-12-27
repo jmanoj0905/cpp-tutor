@@ -1,5 +1,6 @@
 use super::code::{Code, ControlReads};
 use crate::analysis::dp::{count_subscripts, is_assignment_lhs, statement_at_exec_line, Coord};
+use crate::analysis::Stop;
 use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::model::{Addr, Cell, Kind, VisualMemory};
 use crate::session::Session;
@@ -160,6 +161,16 @@ pub fn collect_writes(
     lines: &[String],
     statements: &[String],
 ) -> HashMap<String, TrackedTable> {
+    collect_writes_until(s, lines, statements, &Stop::default()).expect("nothing stops it")
+}
+
+/// [`collect_writes`], or `None` once stopped.
+pub fn collect_writes_until(
+    s: &Session,
+    lines: &[String],
+    statements: &[String],
+    stop: &Stop,
+) -> Option<HashMap<String, TrackedTable>> {
     let code = Code::new(lines, statements);
     let mut control = ControlReads::new(&code, subscript_read);
     // Lines that mention a table twice, by line and name.
@@ -170,7 +181,7 @@ pub fn collect_writes(
     let mut stream = ModelStream::new(s);
     let mut slot = None;
     for step in 0..s.rows() {
-        let touched = match stream.advance_to(step) {
+        let touched = match stream.advance_until(step, stop)? {
             Change::Whole => None,
             Change::Values(v) => Some(SmallVec::<[u32; 32]>::from_slice(v)),
         };
@@ -249,7 +260,7 @@ pub fn collect_writes(
         found.clear();
         writes.found = found;
     }
-    tracked
+    Some(tracked)
 }
 pub(super) fn add(set: &mut HashSet<String>, name: &str) {
     if !set.contains(name) {

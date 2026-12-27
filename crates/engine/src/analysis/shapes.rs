@@ -1,4 +1,5 @@
 //! Linked-list, tree, and trie shape detection ported from `viz/shapes.ts`.
+use crate::analysis::Stop;
 use crate::model::{Addr, Cell, CellArena, Kind, VisualMemory};
 use crate::session::Session;
 use crate::stream::{Change, ModelStream};
@@ -624,6 +625,11 @@ fn confirm(g: &Group) -> bool {
 /// confirmations. Only rows decoded in full can add to them: a followed row
 /// differs in numbers alone.
 pub fn confirm_shape_types(s: &Session) -> ShapeInfo {
+    confirm_shape_types_until(s, &Stop::default()).expect("nothing stops it")
+}
+
+/// [`confirm_shape_types`], or `None` once stopped.
+pub fn confirm_shape_types_until(s: &Session, stop: &Stop) -> Option<ShapeInfo> {
     let mut info = ShapeInfo::default();
     let mut first_seen: HashMap<u64, usize> = HashMap::new();
     let mut all: HashMap<String, Evidence> = HashMap::new();
@@ -631,7 +637,7 @@ pub fn confirm_shape_types(s: &Session) -> ShapeInfo {
     // The rows worth a second look.
     let mut nodes = Vec::new();
     for step in 0..s.rows() {
-        if stream.advance_to(step) != Change::Whole {
+        if stream.advance_until(step, stop)? != Change::Whole {
             continue;
         }
         let m = stream.model();
@@ -670,14 +676,14 @@ pub fn confirm_shape_types(s: &Session) -> ShapeInfo {
     }
     let mut stream = ModelStream::new(s);
     for step in nodes {
-        stream.advance_to(step);
+        stream.advance_until(step, stop)?;
         for g in groups(stream.model(), Some(&info.self_names)) {
             if !info.confirmed.contains_key(g.name) && confirm(&g) {
                 info.confirmed.insert(g.name.to_owned(), g.kind);
             }
         }
     }
-    info
+    Some(info)
 }
 
 /// Build the shape overlay for one visible step using whole-trace confirmation.

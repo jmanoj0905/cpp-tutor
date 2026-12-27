@@ -16,6 +16,7 @@
 //! rewritten cell's raw value is missing
 //! (`every_streamed_model_equals_its_full_decode`).
 
+use crate::analysis::Stop;
 use crate::decode::{stack_floor, StepDecoder};
 use crate::fxhash::FxHashSet;
 use crate::model::{Addr, CellArena, CellRange, Kind, VisualMemory};
@@ -116,16 +117,28 @@ impl<'s> ModelStream<'s> {
     /// Moves to row `i`, at or after the current one. Rows in between are
     /// passed over at no cost beyond replaying their memory.
     pub fn advance_to(&mut self, i: usize) -> Change<'_> {
+        self.advance_until(i, &Stop::default())
+            .expect("nothing stops it")
+    }
+
+    /// The same, or `None` once stopped, which a long replay notices half
+    /// way. The stream is then still at the row it was at, and can go on.
+    pub fn advance_until(&mut self, i: usize, stop: &Stop) -> Option<Change<'_>> {
         debug_assert!(self.row.is_none_or(|r| r <= i));
+        if stop.is_set() {
+            return None;
+        }
         self.touched.clear();
         if self.row == Some(i) {
-            return Change::Values(&self.touched);
+            return Some(Change::Values(&self.touched));
         }
-        self.row = Some(i);
-        self.clock += 1;
         let raw = self.s.row(i).raw as usize;
         let trace = self.s.trace();
         while self.memory.at().is_none_or(|at| at < raw) {
+            // Memory is between rows here, so no slot may be read from it.
+            if stop.is_set() {
+                return None;
+            }
             self.memory.advance(trace);
             let at = self.memory.at().unwrap_or(0);
             let block = |e: &Event| matches!(e, Event::Alloc { .. } | Event::Free { .. });
@@ -133,16 +146,18 @@ impl<'s> ModelStream<'s> {
                 self.blocks_changed = at;
             }
         }
+        self.row = Some(i);
+        self.clock += 1;
         // A row before the current memory gets a seek of its own.
         let forward = self.memory.at() == Some(raw);
         if forward {
             if let Some(k) = (0..self.slots.len()).find(|&k| self.steady(k, i)) {
                 self.current = k;
                 if self.update(i, raw) {
-                    return Change::Values(&self.touched);
+                    return Some(Change::Values(&self.touched));
                 }
                 self.decode(k, i, forward);
-                return Change::Whole;
+                return Some(Change::Whole);
             }
         }
         let k = if self.slots.len() < SLOTS {
@@ -163,7 +178,7 @@ impl<'s> ModelStream<'s> {
         };
         self.current = k;
         self.decode(k, i, forward);
-        Change::Whole
+        Some(Change::Whole)
     }
 
     fn usable(&self, k: usize) -> bool {

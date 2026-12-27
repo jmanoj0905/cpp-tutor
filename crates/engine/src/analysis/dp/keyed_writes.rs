@@ -1,6 +1,7 @@
 use super::code::{Code, ControlReads};
 use super::writes::add;
 use crate::analysis::dp::{count_subscripts, keyed_read, DpWrite, TrackedTable};
+use crate::analysis::Stop;
 use crate::fxhash::FxHashMap;
 use crate::model::{Cell, Kind, VisualMemory};
 use crate::session::Session;
@@ -48,6 +49,16 @@ pub fn collect_keyed_writes(
     lines: &[String],
     statements: &[String],
 ) -> HashMap<String, KeyedTrack> {
+    collect_keyed_writes_until(s, lines, statements, &Stop::default()).expect("nothing stops it")
+}
+
+/// [`collect_keyed_writes`], or `None` once stopped.
+pub fn collect_keyed_writes_until(
+    s: &Session,
+    lines: &[String],
+    statements: &[String],
+    stop: &Stop,
+) -> Option<HashMap<String, KeyedTrack>> {
     let code = Code::new(lines, statements);
     let mut control = ControlReads::new(&code, keyed_read);
     let mut twice: HashMap<(i32, String), bool> = HashMap::new();
@@ -61,7 +72,7 @@ pub fn collect_keyed_writes(
     let mut stream = ModelStream::new(s);
     let mut slot = None;
     for step in 0..s.rows() {
-        let whole = stream.advance_to(step) == Change::Whole;
+        let whole = stream.advance_until(step, stop)? == Change::Whole;
         let now = stream.slot();
         if whole {
             maps[now].clear();
@@ -158,7 +169,7 @@ pub fn collect_keyed_writes(
     for track in tracked.values_mut() {
         track.base.key_order.clone_from(&track.key_order);
     }
-    tracked
+    Some(tracked)
 }
 fn roots(m: &VisualMemory) -> Vec<u32> {
     let mut v = (m.globals.start..m.globals.start + m.globals.len).collect::<Vec<_>>();

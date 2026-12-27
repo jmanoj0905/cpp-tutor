@@ -5,6 +5,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 fn open(name: &str) -> Session {
@@ -15,7 +16,10 @@ fn open(name: &str) -> Session {
             .unwrap();
         out
     };
-    let dir = std::env::temp_dir().join(format!("cpp-models-{name}-{}", std::process::id()));
+    // Tests of one binary open the same recording at the same time.
+    static OPENED: AtomicUsize = AtomicUsize::new(0);
+    let nth = OPENED.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("cpp-models-{name}-{}-{nth}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let r = Recording {
         exe: dir.join("usercode.exe"),

@@ -11,17 +11,19 @@ mod read_set;
 mod statements;
 mod writes;
 
-pub use cone::{build_cone, DpCone, DpConeEdges};
+pub use cone::{build_cone, build_cone_until, DpCone, DpConeEdges};
 pub use detect::{
     collect_tables, promote_to_dp, score_candidate, DpCandidate, DpMode, KeyedInfo,
     MIN_SELF_REF_STEPS, MIN_WRITE_STEPS,
 };
 pub use expr::{eval_expr, eval_index_expr, ArrayEnv, ArrayValue};
 pub use keyed_table::{project_keys, KeyedProjection};
-pub use keyed_writes::{collect_keyed_writes, project_pairs, KeyedTrack};
+pub use keyed_writes::{
+    collect_keyed_writes, collect_keyed_writes_until, project_pairs, KeyedTrack,
+};
 pub use model::{
-    build_dp_view, collect_read_steps, fill_order, read_counts, DpCellView, DpRead, DpTableView,
-    ReadSteps, WriteIndex,
+    build_dp_view, collect_read_steps, collect_read_steps_until, fill_order, read_counts,
+    DpCellView, DpRead, DpTableView, ReadSteps, WriteIndex,
 };
 pub use provenance::{
     explain_write, pick_winner, split_assignment, split_operands, DpOperand, DpProvenance,
@@ -33,8 +35,8 @@ pub use read_set::{
 pub use statements::{reassemble_statements, statement_at_exec_line};
 use writes::returns_own_subscript;
 pub use writes::{
-    collect_writes, is_control_statement, keyed_read, self_ref_before_write, subscript_read,
-    DpWrite, ReadMatcher, TrackedTable,
+    collect_writes, collect_writes_until, is_control_statement, keyed_read, self_ref_before_write,
+    subscript_read, DpWrite, ReadMatcher, TrackedTable,
 };
 
 use crate::session::Session;
