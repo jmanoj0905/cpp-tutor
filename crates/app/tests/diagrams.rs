@@ -416,7 +416,7 @@ fn a_tree_too_big_to_read_opens_on_the_current_call() {
     };
     let nodes = view.settle(&t, step);
     assert!(shown(&nodes, leaf));
-    assert_eq!(view.state.camera.zoom, 1.);
+    assert_eq!(view.state.camera.zoom, layout::tree::READABLE_ZOOM);
     // Its caller is joined to it.
     assert!(find(&nodes, &format!("tree.edge[{leaf}]")).is_some());
     // Zoomed out as far as it goes, what is written can still be read.
@@ -432,7 +432,7 @@ fn a_tree_too_big_to_read_opens_on_the_current_call() {
     // Fit cannot show all of it: back to the current call.
     let nodes = view.click(&t, step, "tree.zoom.fit");
     assert!(shown(&nodes, leaf));
-    assert_eq!(view.state.camera.zoom, 1.);
+    assert_eq!(view.state.camera.zoom, layout::tree::READABLE_ZOOM);
     // Stepping keeps the current call in view.
     let nodes = view.settle(&t, step + 6 * 40);
     assert!(shown(&nodes, leaf + 40 * 3));

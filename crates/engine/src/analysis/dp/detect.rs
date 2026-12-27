@@ -42,6 +42,7 @@ pub fn collect_tables(s: &Session, code: &str) -> HashMap<String, TrackedTable> 
         .expect("nothing stops it");
     merge_tables(s, &lines, &stmts, arrays, keyed)
 }
+
 /// One table per id: the arrays, then the keyed tables, which win.
 pub(crate) fn merge_tables(
     s: &Session,
@@ -77,6 +78,63 @@ fn reads_other_key(text: &str, name: &str) -> bool {
     };
     read.iter().any(|r| r != written)
 }
+/// Names that say it.
+const TABLE_NAMES: [&str; 10] = [
+    "dp", "memo", "cache", "tab", "ways", "dist", "prefix", "suffix", "best", "lcs",
+];
+/// Whether the program uses the table as one: it works entries out from
+/// other entries, or keeps what a recursive call found. Marks in a grid,
+/// counters and an array that is sorted are written and read just as often.
+fn is_table(s: &Session, lines: &[String], stmts: &[String], t: &TrackedTable) -> bool {
+    let name = t.name.to_ascii_lowercase();
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    if TABLE_NAMES.iter().any(|w| name.contains(w)) || !name.chars().all(word) {
+        return true;
+    }
+    let rows = t.write_steps.iter().map(|w| w.saturating_sub(1));
+    let at: std::collections::BTreeSet<i32> = rows.map(|i| s.row(i).line).collect();
+    let texts: Vec<String> = at
+        .into_iter()
+        .map(|line| statement_at_exec_line(lines, stmts, line))
+        .collect();
+    let keeps = t.write_depths.len() > 1
+        && stmts
+            .iter()
+            .any(|x| super::writes::returns_own_subscript(x, &t.name))
+        && texts.iter().any(|x| split_assignment(x, &t.name).is_some());
+    keeps || texts.iter().any(|x| works_out(x, &t.name))
+}
+/// `f[i] = f[i-1] + f[i-2]`, `t[i] += t[i-1]`: more than the copy of a value
+/// from one place to another.
+fn works_out(text: &str, name: &str) -> bool {
+    let Some((sign, rhs)) = split_assignment(text, name) else {
+        return false;
+    };
+    let mut depth = 0;
+    let outside = rhs.chars().any(|c| {
+        depth += match c {
+            '[' => 1,
+            ']' => -1,
+            _ => 0,
+        };
+        depth == 0 && "+-*&|".contains(c)
+    });
+    let combines = sign != "=" || outside || rhs.contains("max") || rhs.contains("min");
+    combines && reads_other_key(text, name)
+}
+/// The ids of the tables worth drawing as one. The site drew them all.
+pub(crate) fn tables_among(
+    s: &Session,
+    lines: &[String],
+    stmts: &[String],
+    tables: &HashMap<String, TrackedTable>,
+) -> std::collections::HashSet<String> {
+    let of = tables.iter();
+    of.filter(|(_, t)| s.as_site() || is_table(s, lines, stmts, t))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 pub fn score_candidate(t: &TrackedTable) -> Option<DpCandidate> {
     if t.write_steps.len() < MIN_WRITE_STEPS
         || t.self_ref_steps.len() < MIN_SELF_REF_STEPS
@@ -214,5 +272,25 @@ mod tests {
         assert_eq!(merged.len(), 3);
         assert!(merged["both"].keyed && merged["map"].keyed);
         assert!(!merged["array"].keyed);
+    }
+
+    #[test]
+    fn a_table_is_worked_out_from_itself() {
+        for (text, name, is) in [
+            ("ways2[i] = ways2[i-1] + ways2[i-2];", "ways2", true),
+            (
+                "grid[i][j] += min(grid[i-1][j], grid[i][j-1]);",
+                "grid",
+                true,
+            ),
+            ("t[i] = max(t[i-1], a[i]);", "t", true),
+            ("nums[j+1] = nums[j];", "nums", false),
+            ("a[j] = a[j+1];", "a", false),
+            ("count[x] = count[x] + 1;", "count", false),
+            ("seen[i] = true;", "seen", false),
+            ("a[i] = b[i-1] + 1;", "a", false),
+        ] {
+            assert_eq!(works_out(text, name), is, "{text}");
+        }
     }
 }

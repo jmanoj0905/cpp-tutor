@@ -47,7 +47,8 @@ impl Session {
         graph?;
         let dp = store(&a.dp, || {
             let tables = dp::merge_tables(self, &lines, &stmts, arrays??, keyed??);
-            Some(dp::DpAnalysis::of(tables))
+            let drawn = dp::tables_among(self, &lines, &stmts, &tables);
+            Some(dp::DpAnalysis::of(tables, drawn))
         })?;
         for c in &dp.candidates {
             dp.read_steps_until(self, c, stop)?;

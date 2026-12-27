@@ -11,7 +11,7 @@ mod read_set;
 mod statements;
 mod writes;
 
-pub(crate) use detect::merge_tables;
+pub(crate) use detect::{merge_tables, tables_among};
 pub(crate) use model::source_lines;
 
 pub use cone::{build_cone, build_cone_until, DpCone, DpConeEdges};
@@ -44,7 +44,7 @@ pub use writes::{
 
 use super::Stop;
 use crate::session::Session;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 /// Per-candidate logs by the table's cell id.
@@ -67,6 +67,8 @@ fn log_of<T>(logs: &Logs<T>, id: &str, compute: impl FnOnce() -> Option<T>) -> O
 #[derive(Default)]
 pub struct DpAnalysis {
     pub tables: HashMap<String, TrackedTable>,
+    /// The ids of the tables that can be drawn as one.
+    pub drawn: HashSet<String>,
     pub candidates: Vec<DpCandidate>,
     read_steps: Logs<ReadSteps>,
     cones: Logs<DpCone>,
@@ -75,12 +77,17 @@ pub struct DpAnalysis {
 }
 impl DpAnalysis {
     pub fn build(s: &Session) -> Self {
-        Self::of(collect_tables(s, s.source()))
+        let lines = source_lines(s);
+        let stmts = reassemble_statements(&lines);
+        let tables = collect_tables(s, s.source());
+        let drawn = tables_among(s, &lines, &stmts, &tables);
+        Self::of(tables, drawn)
     }
     /// Scores the tables of a whole trace.
-    pub(crate) fn of(tables: HashMap<String, TrackedTable>) -> Self {
+    pub(crate) fn of(tables: HashMap<String, TrackedTable>, drawn: HashSet<String>) -> Self {
         let mut candidates = tables
             .values()
+            .filter(|t| drawn.contains(&t.cell_id))
             .filter_map(score_candidate)
             .collect::<Vec<_>>();
         candidates.sort_by(|a, b| {
@@ -92,6 +99,7 @@ impl DpAnalysis {
         });
         Self {
             tables,
+            drawn,
             candidates,
             ..Default::default()
         }

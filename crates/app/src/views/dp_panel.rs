@@ -80,6 +80,7 @@ impl ChipStore {
         }
         let enabled = match self.get(s.source(), id) {
             Some(c) => c == Chip::Promoted,
+            None if !s.dp().drawn.contains(id) => return None,
             None => s.dp().candidates.iter().any(|c| c.cell_id == id),
         };
         Some(if enabled { "raw" } else { "dp" })
