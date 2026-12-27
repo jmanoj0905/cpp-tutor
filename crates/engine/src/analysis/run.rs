@@ -58,9 +58,9 @@ impl Session {
     }
 
     /// The shapes, without the pass when it can find nothing: only heap
-    /// cells are evidence.
+    /// cells are evidence, and only a type of the program's own is a node.
     pub(crate) fn find_shapes_until(&self, stop: &Stop) -> Option<shapes::ShapeInfo> {
-        if self.allocates() {
+        if self.allocates() && self.defines_a_type() {
             return shapes::confirm_shape_types_until(self, stop);
         }
         (!stop.is_set()).then(Default::default)
@@ -96,6 +96,14 @@ impl Session {
             || trace
                 .allocations_between(0, trace.len())
                 .any(|e| matches!(e, Event::Alloc { .. }))
+    }
+
+    /// Whether the program's text may define a type.
+    #[doc(hidden)]
+    pub fn defines_a_type(&self) -> bool {
+        self.source()
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|w| matches!(w, "struct" | "class" | "union"))
     }
 
     /// Whether some type may be shown as a map: the decoder takes a

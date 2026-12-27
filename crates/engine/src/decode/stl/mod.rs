@@ -583,10 +583,16 @@ impl Decoder for StlDecoder {
         decode_struct(cx, at, addr, ty, name);
         // Whether a container is shown at all, and how, can hang on any
         // byte of the object itself. Only an array is just its elements.
-        let mask = kinds_of(cx.model.type_name(ty));
-        if cx.mem.log.is_some() && mask != 0 && mask != bit(StlKind::Array) {
-            let size = cx.elem_size(ty) as usize;
-            cx.mem.note(|l| l.opaque(addr, size));
+        if cx.mem.log.is_some() {
+            let i = ty.0 as usize;
+            if i >= cx.st.kinds.len() {
+                cx.st.kinds.resize(cx.model.types().len().max(i + 1), None);
+            }
+            let mask = *cx.st.kinds[i].get_or_insert_with(|| kinds_of(cx.model.type_name(ty)));
+            if mask != 0 && mask != bit(StlKind::Array) {
+                let size = cx.elem_size(ty) as usize;
+                cx.mem.note(|l| l.opaque(addr, size));
+            }
         }
         if cx.st.raw_stl {
             return;

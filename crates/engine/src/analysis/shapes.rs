@@ -762,6 +762,7 @@ pub fn confirm_shape_types_until(s: &Session, stop: &Stop) -> Option<ShapeInfo> 
     let seen = first_seen.into_iter();
     info.first_seen
         .extend(seen.map(|(a, step)| (Place::Num(a).to_string(), step)));
+    let types: Vec<String> = all.keys().cloned().collect();
     for (t, e) in all {
         let n = e.names();
         let roles = (!s.as_site()).then(|| ListRoles::by_name(&n)).flatten();
@@ -775,6 +776,11 @@ pub fn confirm_shape_types_until(s: &Session, stop: &Stop) -> Option<ShapeInfo> 
     let mut lines: HashMap<String, LineBuilder> = HashMap::new();
     let mut stream = ModelStream::new(s);
     for step in nodes {
+        // Only a list has more to say once it is known to be one.
+        let known = |t: &String| info.confirmed.contains_key(t);
+        if info.roles.is_empty() && types.iter().all(known) {
+            break;
+        }
         stream.advance_until(step, stop)?;
         for g in groups(stream.model(), Some(&info.self_names), Some(&info.roles)) {
             if g.kind == ShapeKind::List && !s.as_site() {

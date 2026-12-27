@@ -142,7 +142,10 @@ impl Direct {
         if shapes {
             let info = s.shape_info();
             assert_eq!(info.confirmed, self.shapes.confirmed, "{at}");
-            assert_eq!(info.first_seen, self.shapes.first_seen, "{at}");
+            // Without a type there are no nodes to ask it of.
+            if s.defines_a_type() {
+                assert_eq!(info.first_seen, self.shapes.first_seen, "{at}");
+            }
             assert_eq!(info.self_names, self.shapes.self_names, "{at}");
         }
         if graph {
@@ -313,6 +316,10 @@ fn check_skips(name: &str, s: &Session) -> [bool; 2] {
         assert!(info.first_seen.is_empty(), "{name}: {:?}", info.first_seen);
         assert!(info.self_names.is_empty(), "{name}: {:?}", info.self_names);
     }
+    if !s.defines_a_type() {
+        let info = confirm_shape_types(s);
+        assert!(info.confirmed.is_empty(), "{name}: {:?}", info.confirmed);
+    }
     if skipped[1] {
         let keyed = keyed_writes(s);
         assert!(keyed.is_empty(), "{name}: {:?}", keyed.keys());
@@ -346,7 +353,7 @@ fn skipping_changes_nothing_in_any_program() {
 
 #[test]
 fn a_growing_run_is_asked_again() {
-    let [first, half] = cut_runs("heap_interior");
+    let [first, half] = cut_runs("lists");
     assert!(!first.allocates(), "nothing was allocated by the first row");
     assert!(first.shape_info().first_seen.is_empty());
     assert!(half.allocates());

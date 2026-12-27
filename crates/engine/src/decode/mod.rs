@@ -146,6 +146,11 @@ pub struct Scratch {
     prefix_id: String,
     /// Saved prefixes while a heap block is decoded inside another value.
     prefix_pool: Vec<(String, String)>,
+    /// The names of functions as parts of an id.
+    function_ids: FxHashMap<String, String>,
+    frame_id: String,
+    /// [`stl::kinds_of`] each type's name.
+    pub(crate) kinds: Vec<Option<u32>>,
     /// Heap block bases claimed this step.
     claimed: FxHashSet<u64>,
     /// Heap roots decoded this step: (base, cell).
@@ -309,6 +314,7 @@ impl<'a, 't> DecodeCx<'a, 't> {
             self.st.type_names.clear();
             self.st.pointer_names.clear();
             self.st.iterators.clear();
+            self.st.kinds.clear();
             self.st.dispatch_key = key;
         }
         let i = ty.0 as usize;
@@ -560,6 +566,25 @@ impl<'a, 't> DecodeCx<'a, 't> {
         let a = std::mem::replace(&mut self.st.prefix, old.0);
         let b = std::mem::replace(&mut self.st.prefix_id, old.1);
         self.st.prefix_pool.push((a, b));
+    }
+
+    /// The same for the id `p` of a frame of `function`, which starts with
+    /// its name. Deep stacks have a few long names many times.
+    fn set_frame_prefix(&mut self, p: &str, function: &str) {
+        let rest = match p.strip_prefix(function) {
+            Some(rest) if rest.starts_with('_') => rest,
+            _ => return self.set_prefix(p),
+        };
+        if !self.st.function_ids.contains_key(function) {
+            let mut id = String::new();
+            push_sanitised_part(&mut id, function);
+            self.st.function_ids.insert(function.to_owned(), id);
+        }
+        self.st.prefix.clear();
+        self.st.prefix.push_str(p);
+        self.st.prefix_id.clear();
+        self.st.prefix_id.push_str(&self.st.function_ids[function]);
+        push_sanitised_part(&mut self.st.prefix_id, rest);
     }
 
     /// Resets the prefix to `p` (a root: `globals`, a frame id).
@@ -1314,21 +1339,16 @@ fn decode_frame<'a, 't>(
             stack_floor,
             collect_heap,
         };
-        let mut idb = StackBuf::<256>::new();
-        let fid = match idb.write_str(cx.arena.get(id)) {
-            Ok(()) => idb.as_str(),
-            Err(_) => "",
-        };
-        if fid.is_empty() {
-            let owned = cx.arena.get(id).to_string();
-            cx.set_prefix(&owned);
-        } else {
-            cx.set_prefix(fid);
-        }
+        let mut idb = std::mem::take(&mut cx.st.frame_id);
+        idb.clear();
+        idb.push_str(cx.arena.get(id));
+        cx.set_frame_prefix(&idb, frame.map_or("", |f| f.name));
+        cx.st.frame_id = idb;
         // GCC's DWARF 2 represents both reference kinds with the same
         // tag. The demangled parameter list retains && on this recorder.
         let mut params = frame
             .into_iter()
+            .filter(|f| f.name.as_bytes().windows(2).any(|w| w == b"&&"))
             .flat_map(|f| crate::names::param_types(f.name));
         for (j, &(s, e, vi, _)) in labels.iter().enumerate() {
             let label = &names_buf[s as usize..e as usize];
