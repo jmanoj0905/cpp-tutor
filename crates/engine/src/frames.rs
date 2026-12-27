@@ -731,20 +731,28 @@ pub fn frames_at<'a>(
     step: usize,
     mem: &MemoryView,
 ) -> SmallVec<[Frame<'a>; 16]> {
-    let mut walk = Collect(|key, regs| resolve(key, regs, model, mem), SmallVec::new());
-    unwind(trace, model, syms, sites, step, mem, MAX_FRAMES, &mut walk);
-    let mut out = walk.1;
-    out.reverse();
-    for (d, f) in out.iter_mut().enumerate() {
-        f.depth = d as u16;
-        f.frame_id.depth = d as u16;
-    }
-    out
+    innermost(trace, model, syms, sites, step, mem, MAX_FRAMES, None)
 }
 
-/// Decode the active frame when a session row already supplies its depth.
-/// This avoids walking and resolving variables for every caller just to
-/// read the callee's arguments.
+/// The innermost `n` of [`frames_at`], the outermost of them first, or all
+/// of them when there are fewer. `depth` is how many frames the step has:
+/// they are numbered from the outermost, which this need not reach. It
+/// costs what `n` frames cost, however deep the stack.
+#[allow(clippy::too_many_arguments)]
+pub fn frames_at_most<'a>(
+    trace: &Trace,
+    model: &'a DwarfModel,
+    syms: &'a Symbols,
+    sites: &CallSites,
+    step: usize,
+    mem: &MemoryView,
+    n: usize,
+    depth: usize,
+) -> SmallVec<[Frame<'a>; 16]> {
+    innermost(trace, model, syms, sites, step, mem, n, Some(depth))
+}
+
+/// The active frame alone, at `depth`: enough to read a callee's arguments.
 pub(crate) fn innermost_at<'a>(
     trace: &Trace,
     model: &'a DwarfModel,
@@ -754,12 +762,36 @@ pub(crate) fn innermost_at<'a>(
     mem: &MemoryView,
     depth: u16,
 ) -> Option<Frame<'a>> {
+    let count = depth as usize + 1;
+    frames_at_most(trace, model, syms, sites, step, mem, 1, count).pop()
+}
+
+/// The innermost `n` frames, numbered as the last of `depth`. `None`: the
+/// walk goes to the outermost frame, so what it finds is the depth.
+#[allow(clippy::too_many_arguments)]
+fn innermost<'a>(
+    trace: &Trace,
+    model: &'a DwarfModel,
+    syms: &'a Symbols,
+    sites: &CallSites,
+    step: usize,
+    mem: &MemoryView,
+    n: usize,
+    depth: Option<usize>,
+) -> SmallVec<[Frame<'a>; 16]> {
     let mut walk = Collect(|key, regs| resolve(key, regs, model, mem), SmallVec::new());
-    unwind(trace, model, syms, sites, step, mem, 1, &mut walk);
-    let mut frame = walk.1.pop()?;
-    frame.depth = depth;
-    frame.frame_id.depth = depth;
-    Some(frame)
+    // The walk checks its limit after a frame, so it cannot find none.
+    if n > 0 {
+        unwind(trace, model, syms, sites, step, mem, n, &mut walk);
+    }
+    let mut out = walk.1;
+    out.reverse();
+    let first = depth.map_or(0, |d| d - out.len());
+    for (d, f) in (first..).zip(out.iter_mut()) {
+        f.depth = d as u16;
+        f.frame_id.depth = d as u16;
+    }
+    out
 }
 
 pub(crate) fn resolve<'a>(

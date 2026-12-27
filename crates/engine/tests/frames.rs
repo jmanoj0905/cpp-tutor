@@ -4,7 +4,7 @@
 //! `crates/cli/tests/live_engine.rs`.
 
 use engine::dwarf::{seed_segments, DwarfModel, SeedImage};
-use engine::frames::{frames_at, CallSites, Frame, Symbols};
+use engine::frames::{frames_at, frames_at_most, CallSites, Frame, FrameVar, Symbols};
 use engine::{MemoryView, Segment, Trace};
 use flate2::read::GzDecoder;
 use std::io::Read;
@@ -303,6 +303,77 @@ fn call_sites_table_matches_linear_walk() {
             "{name}: only {some} steps have an entry"
         );
     }
+}
+
+/// Every field, so that a new one cannot be left out.
+fn assert_same_frame(got: &Frame, want: &Frame, at: &str) {
+    let Frame {
+        func,
+        name,
+        line,
+        pc,
+        fp,
+        sp,
+        cfa,
+        depth,
+        frame_id,
+        vars,
+    } = got;
+    assert_eq!(
+        (func, name, line, pc, fp, sp, cfa, depth, frame_id),
+        (
+            &want.func,
+            &want.name,
+            &want.line,
+            &want.pc,
+            &want.fp,
+            &want.sp,
+            &want.cfa,
+            &want.depth,
+            &want.frame_id
+        ),
+        "{at}"
+    );
+    assert_eq!(vars.len(), want.vars.len(), "{at}");
+    for (FrameVar { name, var, addr }, w) in vars.iter().zip(&want.vars) {
+        assert_eq!((name, addr), (&w.name, &w.addr), "{at}");
+        assert!(std::ptr::eq(*var, w.var), "{at}: {name}");
+    }
+}
+
+#[test]
+fn the_innermost_frames_equal_the_whole_stacks_last() {
+    let (mut recordings, mut deepest) = (0, 0);
+    for entry in std::fs::read_dir("tests/data").unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        let Some(name) = file.strip_suffix(".tlog.gz") else {
+            continue;
+        };
+        recordings += 1;
+        let r = Run::data(name);
+        let t = r.trace();
+        let sites = r.sites(&t);
+        for i in 0..t.len() {
+            let mem = t.seek(i);
+            let all = r.frames(&t, &sites, i, &mem);
+            let depth = all.len();
+            deepest = deepest.max(depth);
+            for n in [0, 1, 2, 3, depth] {
+                if n > depth {
+                    continue;
+                }
+                let at = format!("{name} step {i}: {n} of {depth}");
+                let got = frames_at_most(&t, &r.m, &r.syms, &sites, i, &mem, n, depth);
+                assert_eq!(got.len(), n, "{at}");
+                for (g, w) in got.iter().zip(&all[depth - n..]) {
+                    assert_same_frame(g, w, &at);
+                }
+            }
+        }
+    }
+    assert!(recordings >= 13, "only {recordings} recordings");
+    // Otherwise three frames are always the whole stack.
+    assert!(deepest > 3, "no stack is deeper than {deepest}");
 }
 
 #[test]
