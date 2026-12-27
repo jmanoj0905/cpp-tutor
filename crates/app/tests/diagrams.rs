@@ -91,6 +91,9 @@ impl App {
         let (s, e) = (&mut self.s, &mut self.e);
         let _ = self.ctx.run(input, |ctx| {
             s.poll(ctx);
+            // Without Docker a banner appears whenever its check is done, and
+            // moves what a test is about to click.
+            s.env = Some(runner::EnvStatus::Ready);
             root::show(ctx, s, e)
         });
         self.s.scene.take()
