@@ -19,6 +19,8 @@ struct Function {
     first: u32,
     last: u32,
     uses: Vec<Use>,
+    /// What it declares, parameters included: no global of that name.
+    own: Vec<String>,
     /// It goes from `i` to `2 * i + 1`: the arrays it indexes are trees.
     doubles: bool,
 }
@@ -216,6 +218,7 @@ impl Indices {
                         first: t[k].line,
                         last: t[end].line,
                         uses: uses(&t[i..end], i, &close),
+                        own: declared(&t[k..end]),
                         doubles: doubles(&t[i..end]),
                     };
                     f.uses.sort_by_key(|u| u.line);
@@ -238,6 +241,15 @@ impl Indices {
     fn at(&self, line: u32) -> Option<&Function> {
         self.0.iter().find(|f| (f.first..=f.last).contains(&line))
     }
+}
+
+/// `int n`: a name that follows another.
+fn declared(t: &[Token]) -> Vec<String> {
+    let no_type = ["return", "else", "case", "goto", "new", "delete", "throw"];
+    t.windows(2)
+        .filter(|w| w[0].word() && w[1].word() && !no_type.contains(&w[0].text))
+        .map(|w| w[1].text.to_owned())
+        .collect()
 }
 
 /// `2 * i + 1` or `(i - 1) / 2`.
@@ -372,9 +384,10 @@ pub fn marks_at(s: &Session, step: usize, m: &VisualMemory) -> Vec<Marks> {
 
 /// The same for the call frame `frame` of `m`, which is at `line`.
 pub(super) fn marks(indices: &Indices, line: i32, m: &VisualMemory, frame: usize) -> Vec<Marks> {
-    let Some(f) = u32::try_from(line).ok().and_then(|l| indices.at(l)) else {
+    let Ok(line) = u32::try_from(line) else {
         return Vec::new();
     };
+    let here = indices.at(line);
     let Some(frame) = m.frames.get(frame) else {
         return Vec::new();
     };
@@ -403,8 +416,27 @@ pub(super) fn marks(indices: &Indices, line: i32, m: &VisualMemory, frame: usize
     let mut out: Vec<Marks> = Vec::new();
     // The pair of brackets nearest to the running line: its distance.
     let mut near: Vec<u32> = Vec::new();
-    let line = line as u32;
-    for (n, u) in f.uses.iter().enumerate() {
+    // An array and its index that are both global, such as a stack and its
+    // top, are marked in every function.
+    let all = here.into_iter().chain(&indices.0).enumerate();
+    let uses = all.flat_map(|(k, f)| {
+        let running = k == 0 && here.is_some();
+        f.uses
+            .iter()
+            .enumerate()
+            .map(move |(n, u)| (running, f, n, u))
+    });
+    for (running, f, n, u) in uses {
+        let named = |name: &str| {
+            if running {
+                return named(name);
+            }
+            let own = f.own.iter().any(|o| o == name);
+            find(m, m.globals, name).filter(|_| !own)
+        };
+        if !running && named(&u.var).is_none() {
+            continue;
+        }
         let Some((array, start)) = named(&u.array).and_then(|i| elements(m, i, &parent)) else {
             continue;
         };
@@ -421,8 +453,7 @@ pub(super) fn marks(indices: &Indices, line: i32, m: &VisualMemory, frame: usize
                 near.push(u32::MAX);
                 out.len() - 1
             });
-        // Only locals move along an array.
-        let value = |u: &Use| Some(integer(m, find(m, frame.cells, &u.var)?)? + u.offset);
+        let value = |u: &Use| Some(integer(m, named(&u.var)?)? + u.offset);
         let rows = m.cells.cell(array).children.unwrap_or_default();
         let place = |v: Option<i64>, start: i64, r: CellRange| {
             usize::try_from(v? + start)
@@ -437,7 +468,7 @@ pub(super) fn marks(indices: &Indices, line: i32, m: &VisualMemory, frame: usize
         let Some(at) = place(value(u), if u.dim == 0 { start } else { 0 }, len) else {
             continue;
         };
-        if let Some(r) = (u.dim == 1)
+        if let Some(r) = (running && u.dim == 1)
             .then(|| f.uses.get(n.checked_sub(1)?))
             .flatten()
             .filter(|r| r.dim == 0 && r.array == u.array && r.line == u.line)

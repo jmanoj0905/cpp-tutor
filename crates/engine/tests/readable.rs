@@ -80,3 +80,26 @@ fn a_replaced_string_lights_up_whole_and_a_set_letter_alone() {
     assert_eq!(lit(&s, "// replaced", "word"), whole);
     assert_eq!(lit(&s, "// lettered", "word"), ["word*", "word.[0]"]);
 }
+
+#[test]
+fn a_global_top_marks_a_global_stack_in_every_function() {
+    let s = session();
+    let marks = |marker: &str| {
+        let step = step_on(&s, marker);
+        let m = Shown::step(&s, step).0;
+        let of = engine::analysis::indices::marks_at(&s, step, &m);
+        let show = |x: &engine::analysis::indices::Marks| {
+            (
+                m.cells.get(m.cells.cell(x.array).name).to_owned(),
+                x.first.clone(),
+            )
+        };
+        of.iter().map(show).collect::<Vec<_>>()
+    };
+    // Before the first push it is at -1.
+    assert_eq!(marks("// push"), [("pile".into(), vec![])]);
+    assert_eq!(
+        marks("// pushed"),
+        [("pile".into(), vec![("top".into(), 1)])]
+    );
+}
