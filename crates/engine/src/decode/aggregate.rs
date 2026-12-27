@@ -35,7 +35,29 @@ impl Decoder for StructDecoder {
 
     fn decode(&self, cx: &mut DecodeCx, at: u32, addr: u64, ty: TypeId, name: &str) {
         decode_struct(cx, at, addr, ty, name);
+        if cx.st.shown {
+            name_captures(cx, at);
+        }
     }
+}
+
+/// A lambda, for the memory view: its captures under the names the program
+/// gave them (GCC calls them `__k`).
+fn name_captures(cx: &mut DecodeCx, at: u32) {
+    let c = *cx.arena.cell(at);
+    let r = c.children.unwrap_or_default();
+    let captures = |a: &crate::model::CellArena| {
+        let mut fields = a.cells(r).iter().map(|f| a.get(f.name));
+        r.len > 0 && fields.all(|n| n.len() > 2 && n.starts_with("__"))
+    };
+    if cx.arena.get(c.display_value) != "<anonymous>" || !captures(cx.arena) {
+        return;
+    }
+    for i in r.start..r.start + r.len {
+        let name = cx.arena.cell(i).name;
+        cx.arena.cell_mut(i).name = name.sub(2, name.len() - 2);
+    }
+    cx.arena.cell_mut(at).display_value = cx.arena.intern("lambda");
 }
 
 /// One member as the old JSON had it: field index, `#k` suffix (0: none).

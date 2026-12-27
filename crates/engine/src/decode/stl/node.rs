@@ -467,7 +467,7 @@ pub fn collect_payloads(
     }
     let r = cx.arena.alloc(nodes.len() as u32);
     let pid = cx.arena.cell(at).id;
-    let heap = cx.source == Source::Heap;
+    let heap = !cx.st.shown && cx.source == Source::Heap;
     let mut ib = [0u8; 24];
     for (j, &(a, _)) in nodes.iter().enumerate() {
         let p = found[j];

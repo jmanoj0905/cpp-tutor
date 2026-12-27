@@ -33,7 +33,8 @@ fn adopt_range(cx: &mut DecodeCx, at: CellId, r: CellRange, copy: bool, rename: 
 /// Copies the cells `ids` into a new range and adopts them as `[i]`.
 fn adopt_cells(cx: &mut DecodeCx, at: CellId, ids: &[CellId], copy: &[bool]) -> CellRange {
     // Inside a heap value, the raw chunk elements (see `elements_for`).
-    let raw = cx.source == crate::model::Source::Heap
+    let raw = !cx.st.shown
+        && cx.source == crate::model::Source::Heap
         && ids
             .iter()
             .any(|&k| has_container(cx.arena, CellRange { start: k, len: 1 }));

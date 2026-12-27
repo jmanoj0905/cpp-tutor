@@ -51,6 +51,7 @@ pub mod node;
 pub mod pointerlike;
 pub mod structlike;
 pub mod tree;
+pub mod value;
 
 use super::aggregate::decode_struct;
 use super::{CellId, DecodeCx, Decoder, Registry};
@@ -106,6 +107,59 @@ pub const ORDER: [StlKind; 19] = [
 
 fn bit(k: StlKind) -> u32 {
     1 << (k as u32)
+}
+
+/// The kind of the type spelled `t`, by its outermost template alone: a
+/// `vector<set<int>>` is a vector. What the memory view goes by.
+pub fn kind_of(t: &str) -> Option<StlKind> {
+    let head = own_name(t)?;
+    if head == "vector" {
+        return Some(if is_vector_bool(t) {
+            StlKind::VectorBool
+        } else {
+            StlKind::Vector
+        });
+    }
+    Some(match head {
+        "priority_queue" => StlKind::PriorityQueue,
+        "stack" => StlKind::Stack,
+        "queue" => StlKind::Queue,
+        "unordered_multimap" | "unordered_multiset" | "unordered_map" | "unordered_set" => {
+            StlKind::Hash
+        }
+        "multimap" | "multiset" | "map" | "set" => StlKind::Tree,
+        "forward_list" => StlKind::ForwardList,
+        "list" => StlKind::List,
+        "deque" => StlKind::Deque,
+        "array" => StlKind::Array,
+        "basic_string" => StlKind::String,
+        "__normal_iterator" | "_Deque_iterator" => StlKind::Iterator,
+        "shared_ptr" => StlKind::SharedPtr,
+        "unique_ptr" => StlKind::UniquePtr,
+        "weak_ptr" => StlKind::WeakPtr,
+        "pair" => StlKind::Pair,
+        "tuple" => StlKind::Tuple,
+        "bitset" => StlKind::Bitset,
+        _ => return None,
+    })
+}
+
+/// The name of the outermost template of `t`, without its scope. `None`
+/// for anything that is not one template, such as `A<B>::C`.
+fn own_name(t: &str) -> Option<&str> {
+    let t = t.trim();
+    let open = t.find('<').filter(|_| t.ends_with('>'))?;
+    let mut depth = 0;
+    let whole = t.char_indices().skip_while(|c| c.0 < open).all(|(i, c)| {
+        depth += match c {
+            '<' => 1,
+            '>' => -1,
+            _ => 0,
+        };
+        depth > 0 || i + 1 == t.len()
+    });
+    let name = t[..open].trim_end();
+    whole.then(|| name.rsplit("::").next().unwrap_or(name))
 }
 
 /// Registers the STL decoders (ahead of the generic struct decoder).
@@ -228,6 +282,13 @@ fn pair_kind(k: &str) -> bool {
 /// [`Scratch::stl`](super::Scratch)).
 pub struct TypeInfo {
     pub mask: u32,
+    /// [`kind_of`] as a mask, for the memory view.
+    own: u32,
+    /// One of the small types of [`value`].
+    value: Option<value::ValueKind>,
+    /// `elem` and `node_elem` as the memory view spells them.
+    short_elem: Box<str>,
+    short_node: Box<str>,
     /// `prettyType(templateArg(type))`.
     elem: Box<str>,
     /// `templateArg(type)` (the adaptors show it unprettified).
@@ -246,9 +307,9 @@ pub struct TypeInfo {
     /// Where the library's own pointers are, from the start of the object
     /// (see [`own_pointers`]).
     pointers: Box<[u64]>,
-    /// `elem`, `raw_elem` and `node_elem` interned in the arena of that
+    /// `elem`, `raw_elem`, `node_elem` and the short ones interned in the arena of that
     /// generation.
-    interned: Option<(u64, Str, Str, Str)>,
+    interned: Option<(u64, [Str; 5])>,
 }
 
 /// [`TypeInfo`] with its strings interned for the current arena.
@@ -277,8 +338,23 @@ fn type_info(t: &str) -> TypeInfo {
     } else {
         raw.into()
     };
+    let short = |n: usize| {
+        let mut s = String::new();
+        write_short_type(&mut s, &pretty_type(template_arg(t, n)));
+        s
+    };
+    let short_elem = short(0);
+    let short_node = if pair_kind(own_name(t).unwrap_or("")) {
+        format!("{short_elem}, {}", short(1))
+    } else {
+        short_elem.clone()
+    };
     TypeInfo {
         mask,
+        own: kind_of(t).map_or(0, bit),
+        value: value::kind_of(t),
+        short_elem: short_elem.into(),
+        short_node: short_node.into(),
         elem: pretty_type(raw).into(),
         raw_elem: raw.into(),
         heap_kind: classify_heap(t),
@@ -302,7 +378,23 @@ pub fn info(cx: &mut DecodeCx, ty: TypeId) -> Info {
     }
     if cx.st.stl[i].is_none() {
         let mut t = type_info(cx.model.type_name(ty));
-        if t.mask & BUILT != 0 {
+        // A library alias (`element_type`) still names the type under it.
+        let core = cx.model.type_name(cx.model.strip_typedefs(ty));
+        if core != cx.model.type_name(ty) {
+            let c = type_info(core);
+            t = if t.mask == 0 {
+                TypeInfo { mask: 0, ..c }
+            } else {
+                TypeInfo {
+                    own: c.own,
+                    value: c.value,
+                    short_elem: c.short_elem,
+                    short_node: c.short_node,
+                    ..t
+                }
+            };
+        }
+        if (t.mask | t.own) & BUILT != 0 {
             let mut at = Vec::new();
             own_pointers(cx.model, ty, 0, &mut at);
             t.pointers = at.into();
@@ -310,18 +402,25 @@ pub fn info(cx: &mut DecodeCx, ty: TypeId) -> Info {
         cx.st.stl[i] = Some(t);
     }
     let g = cx.arena.generation();
+    let shown = cx.st.shown;
     let ti = cx.st.stl[i].as_mut().unwrap();
-    let (elem, raw_elem, node_elem) = match ti.interned {
-        Some((gen, e, r, n)) if gen == g => (e, r, n),
+    let names = match ti.interned {
+        Some((gen, names)) if gen == g => names,
         _ => {
-            let e = cx.arena.intern(&ti.elem);
-            let r = cx.arena.intern(&ti.raw_elem);
-            let n = cx.arena.intern(&ti.node_elem);
-            ti.interned = Some((g, e, r, n));
-            (e, r, n)
+            let names = [
+                &ti.elem,
+                &ti.raw_elem,
+                &ti.node_elem,
+                &ti.short_elem,
+                &ti.short_node,
+            ]
+            .map(|s| cx.arena.intern(s));
+            ti.interned = Some((g, names));
+            names
         }
     };
-    Info {
+    let [elem, raw_elem, node_elem, short_elem, short_node] = names;
+    let mut inf = Info {
         mask: ti.mask,
         elem,
         raw_elem,
@@ -332,7 +431,14 @@ pub fn info(cx: &mut DecodeCx, ty: TypeId) -> Info {
         node_pair: ti.node_pair,
         node_elem,
         ty,
+    };
+    if shown {
+        inf.mask = ti.own;
+        inf.elem = short_elem;
+        inf.raw_elem = short_elem;
+        inf.node_elem = short_node;
     }
+    inf
 }
 
 /// The pointee type of the first member named `name` in `ty`'s layout
@@ -389,6 +495,7 @@ const BUILT: u32 = {
         StlKind::SharedPtr,
         StlKind::UniquePtr,
         StlKind::WeakPtr,
+        StlKind::Iterator,
     ];
     let mut i = 0;
     while i < kinds.len() {
@@ -418,14 +525,19 @@ fn own_pointers(m: &DwarfModel, ty: TypeId, from: u64, out: &mut Vec<u64>) {
 
 /// What stands in for the container at `addr` outside its lifetime: a
 /// pointer its constructor sets holds nothing yet, or what it owned was
-/// freed. A smart pointer's object can be freed behind its back, so one is
-/// only ever "not set yet".
+/// freed. A smart pointer's or an iterator's object can be freed behind its
+/// back, so one is only ever "not set yet".
 fn outside_lifetime(cx: &mut DecodeCx, addr: u64, ty: TypeId) -> Option<&'static str> {
     use crate::memory::Access;
-    const SMART: u32 = 1 << StlKind::SharedPtr as u32
+    const SMART: u32 = 1 << StlKind::Iterator as u32
+        | 1 << StlKind::SharedPtr as u32
         | 1 << StlKind::UniquePtr as u32
         | 1 << StlKind::WeakPtr as u32;
-    let owns = info(cx, ty).mask & SMART == 0;
+    let mask = info(cx, ty).mask;
+    if mask & BUILT == 0 {
+        return None;
+    }
+    let owns = mask & SMART == 0;
     let t = cx.st.stl[ty.0 as usize].as_ref()?;
     let mut freed = false;
     for &p in &t.pointers {
@@ -444,7 +556,10 @@ fn outside_lifetime(cx: &mut DecodeCx, addr: u64, ty: TypeId) -> Option<&'static
 
 impl Decoder for StlDecoder {
     fn matches(&self, m: &DwarfModel, ty: TypeId) -> bool {
-        matches!(m.ty(m.strip_typedefs(ty)), Type::Struct { .. }) && kinds_of(m.type_name(ty)) != 0
+        let core = m.strip_typedefs(ty);
+        let known = |t: &str| kinds_of(t) != 0 || value::kind_of(t).is_some();
+        matches!(m.ty(core), Type::Struct { .. })
+            && (known(m.type_name(ty)) || known(m.type_name(core)))
     }
 
     fn decode(&self, cx: &mut DecodeCx, at: CellId, addr: u64, ty: TypeId, name: &str) {
@@ -468,14 +583,24 @@ impl Decoder for StlDecoder {
         decode_struct(cx, at, addr, ty, name);
         // Whether a container is shown at all, and how, can hang on any
         // byte of the object itself. Only an array is just its elements.
-        if cx.mem.log.is_some() && kinds_of(cx.model.type_name(ty)) != bit(StlKind::Array) {
+        let mask = kinds_of(cx.model.type_name(ty));
+        if cx.mem.log.is_some() && mask != 0 && mask != bit(StlKind::Array) {
             let size = cx.elem_size(ty) as usize;
             cx.mem.note(|l| l.opaque(addr, size));
         }
         if cx.st.raw_stl {
             return;
         }
-        let inf = info(cx, ty);
+        let mut inf = info(cx, ty);
+        if cx.st.shown {
+            // A deque is read from the parts of its own two iterators.
+            if name.starts_with("_M_") {
+                inf.mask &= !bit(StlKind::Iterator);
+            }
+            if let Some(v) = cx.st.stl[ty.0 as usize].as_ref().and_then(|t| t.value) {
+                return value::decode(cx, at, addr, ty, v);
+            }
+        }
         for k in ORDER {
             if inf.mask & bit(k) == 0 {
                 continue;
@@ -522,6 +647,17 @@ pub fn find_member(a: &CellArena, i: CellId, name: &str) -> Option<CellId> {
     }
     let ch = kids(a, i);
     (ch.start..ch.start + ch.len).find_map(|k| find_member(a, k, name))
+}
+
+/// [`find_member`] of the library's own part `name` of container `i`. In
+/// the memory view a variable that has the same name is not taken for it.
+pub fn part(cx: &DecodeCx, i: CellId, name: &str) -> Option<CellId> {
+    if !cx.st.shown {
+        return find_member(cx.arena, i, name);
+    }
+    kids(cx.arena, i)
+        .indices()
+        .find_map(|k| find_member(cx.arena, k as CellId, name))
 }
 
 /// `findPointer`: the target address of that member when it is a
@@ -656,7 +792,7 @@ pub fn decode_raw(cx: &mut DecodeCx, dst: CellId, addr: u64, ty: TypeId, name: &
 /// (base `base`): `r` itself, or, inside a heap value where the raw
 /// elements differ, a raw decode of them (see [`decode_raw`]).
 pub fn elements_for(cx: &mut DecodeCx, base: u64, r: CellRange) -> (CellRange, bool) {
-    if cx.source != crate::model::Source::Heap || !has_container(cx.arena, r) {
+    if cx.st.shown || cx.source != crate::model::Source::Heap || !has_container(cx.arena, r) {
         return (r, false);
     }
     let Some(&(root, t)) = cx.st.heap_ix.get(&base) else {

@@ -54,7 +54,16 @@ fn tuple_label(cx: &mut DecodeCx, items: &[crate::model::Str]) -> crate::model::
 
 pub fn pair(cx: &mut DecodeCx, at: CellId) -> bool {
     let a = &*cx.arena;
-    let (Some(f), Some(s)) = (find_member(a, at, "first"), find_member(a, at, "second")) else {
+    let own = |name: &str| {
+        if cx.st.shown {
+            // Its values can have a `first` and a `second` of their own.
+            let ch = kids(a, at);
+            (ch.start..ch.start + ch.len).find(|&k| a.get(a.cell(k).name) == name)
+        } else {
+            find_member(a, at, name)
+        }
+    };
+    let (Some(f), Some(s)) = (own("first"), own("second")) else {
         return false;
     };
     let dvs = [a.cell(f).display_value, a.cell(s).display_value];

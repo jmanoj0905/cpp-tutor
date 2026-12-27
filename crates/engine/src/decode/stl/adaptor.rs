@@ -2,7 +2,7 @@
 //! container in their member `c` (already decoded, bottom-up), its
 //! children re-adopted as their own `[i]`.
 
-use super::{adopt_index, find_member, kids, set_container, Info, StlKind};
+use super::{adopt_index, kids, part, set_container, Info, StlKind};
 use crate::decode::{push_u64, CellId, DecodeCx};
 use crate::model::Kind;
 
@@ -10,7 +10,7 @@ pub fn decode(cx: &mut DecodeCx, at: CellId, k: StlKind, inf: &Info) -> bool {
     // `unwrap`: `c` must be a decoded container. (The TS's defensive
     // re-decode of an undecoded `c` repeats the decode that already
     // failed, so it is `null` too.)
-    let Some(inner) = find_member(cx.arena, at, "c").filter(|&i| i != at) else {
+    let Some(inner) = part(cx, at, "c").filter(|&i| i != at) else {
         return false;
     };
     let ic = *cx.arena.cell(inner);

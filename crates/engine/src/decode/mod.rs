@@ -982,7 +982,8 @@ impl StepDecoder {
         };
         for g in model.globals() {
             let name = model.name(g.name);
-            if gl.iter().any(|x| x.0 == name) {
+            // The library's own statics are no part of the program.
+            if shown && is_internal(name) || gl.iter().any(|x| x.0 == name) {
                 continue;
             }
             if let Some(addr) = eval_location(&g.loc, &regs, &LocExpr::None, mem) {
