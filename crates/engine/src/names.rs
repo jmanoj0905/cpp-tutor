@@ -134,7 +134,10 @@ fn split(s: &str) -> (String, Option<String>) {
             Some(n) => p[n..].find('<').map(|k| n + k),
             None => p.find('<'),
         };
-        out.push_str(args.filter(|&k| k > 0).map_or(p, |k| &p[..k]).trim_end());
+        let p = args.filter(|&k| k > 0).map_or(p, |k| &p[..k]);
+        // What the compiler adds to the name of a function that returns a
+        // string.
+        out.push_str(p.split("[abi:").next().unwrap_or(p).trim_end());
     }
     if out.is_empty() {
         out.push_str(s);
@@ -207,6 +210,8 @@ mod tests {
             ("Node::operator->()", "Node::operator->()"),
             ("Box<int>::get() const", "Box::get()"),
             ("run(void (*)(int))", "run()"),
+            ("Solution::solve[abi:cxx11](int)", "Solution::solve()"),
+            ("Box::operator[](int)", "Box::operator[]()"),
             (
                 "main::{lambda(int, int)#1}::operator()(int, int) const",
                 "lambda() in main()",

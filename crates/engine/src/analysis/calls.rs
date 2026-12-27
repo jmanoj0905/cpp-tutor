@@ -109,7 +109,7 @@ struct Draft {
 
 /// Whether the source writes the function of this key some other way.
 fn is_mangled(key: &str) -> bool {
-    key.contains(['<', ' ', '{'])
+    key.contains(['<', ' ', '{', '['])
 }
 
 impl CallTreeNode {
