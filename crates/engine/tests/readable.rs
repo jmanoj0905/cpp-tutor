@@ -103,3 +103,56 @@ fn a_global_top_marks_a_global_stack_in_every_function() {
         [("pile".into(), vec![("top".into(), 1)])]
     );
 }
+
+#[test]
+fn a_map_can_be_read_while_a_loop_goes_through_it() {
+    let s = session();
+    let m = Shown::at(&s, "// looped");
+    assert_eq!(m.text("ages.[0].key"), "\"ann\"");
+    let to = |name: &str| match m.0.cells.cell(m.find(name).unwrap()).pointer {
+        engine::model::PointerState::Target(to) => Some(to),
+        _ => None,
+    };
+    assert_eq!(to("who"), m.find("ages.[0].key"));
+    assert_eq!(to("age"), m.find("ages.[0].value"));
+}
+
+/// `name value` of the running function's own rows.
+fn rows(s: &Session, marker: &str) -> Vec<String> {
+    let m = Shown::at(s, marker).0;
+    let f = m.frames.last().unwrap();
+    let of = m.cells.cells(f.cells).iter();
+    of.filter(|c| c.internal != Some(true))
+        .map(|c| format!("{} {}", m.cells.get(c.name), m.cells.get(c.display_value)))
+        .collect()
+}
+
+#[test]
+fn structured_bindings_are_variables_of_their_own() {
+    let s = session();
+    let has = |rows: &[String], row: &str| rows.iter().any(|r| r == row);
+    let bound = rows(&s, "// bound");
+    assert!(
+        has(&bound, "mask 4") && has(&bound, "name \"x\""),
+        "{bound:#?}"
+    );
+    for marker in [
+        "// inserted",
+        "// bound",
+        "// tied",
+        "// looped",
+        "// empty",
+    ] {
+        let rows = rows(&s, marker);
+        let odd = |r: &&String| r.starts_with("<anon") || r.starts_with('[');
+        assert_eq!(rows.iter().find(odd), None, "{marker}");
+    }
+    // One by reference still says what it stands for.
+    let m = Shown::at(&s, "// tied");
+    let i = m.find("key").unwrap();
+    let c = m.0.cells.cell(i);
+    let engine::model::PointerState::Target(to) = c.pointer else {
+        panic!("{:?}", c.pointer)
+    };
+    assert_eq!(Some(to), m.find("node.first"));
+}

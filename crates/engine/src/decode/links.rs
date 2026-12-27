@@ -335,6 +335,62 @@ fn name_structured_bindings(a: &mut CellArena, cells: CellRange, walk: &mut Vec<
     }
 }
 
+/// `auto [a, b] = …` declares `a` and `b`; the object they are parts of has
+/// no name in the program. Each becomes the part itself, and that object an
+/// internal. After `auto &[a, b]` they refer to parts of something else, and
+/// only the nameless reference goes.
+pub(super) fn inline_bindings(vm: &mut VisualMemory, walk: &mut Vec<(u32, u32)>) {
+    let a = &mut vm.cells;
+    for f in &vm.frames {
+        for h in f.cells.indices().map(|h| h as u32) {
+            let whole = *a.cell(h);
+            let name = a.get(whole.name);
+            if !name.starts_with("<anon_var>") && !name.starts_with('[') {
+                continue;
+            }
+            a.cell_mut(h).internal = Some(true);
+            if whole.is_reference {
+                continue;
+            }
+            let mut inside: SmallVec<[u32; 32]> = SmallVec::new();
+            preorder(a, whole.children.unwrap_or_default(), walk, |_, i| {
+                inside.push(i)
+            });
+            let mut moved: SmallVec<[(u32, u32); 8]> = SmallVec::new();
+            for b in f.cells.indices().map(|b| b as u32) {
+                let c = *a.cell(b);
+                let crate::model::PointerState::Target(part) = c.pointer else {
+                    continue;
+                };
+                if !c.is_reference || !inside.contains(&part) || moved.iter().any(|m| m.0 == part) {
+                    continue;
+                }
+                *a.cell_mut(b) = crate::model::Cell {
+                    id: c.id,
+                    name: c.name,
+                    ..*a.cell(part)
+                };
+                vm.links.retain(|l| l.from_id != c.id);
+                moved.push((part, b));
+            }
+            if moved.is_empty() {
+                continue;
+            }
+            a.cell_mut(h).children = None;
+            for i in 0..a.len() as u32 {
+                if let crate::model::PointerState::Target(t) = a.cell(i).pointer {
+                    if let Some(m) = moved.iter().find(|m| m.0 == t) {
+                        let id = a.cell(m.1).id;
+                        let c = a.cell_mut(i);
+                        c.pointer = crate::model::PointerState::Target(m.1);
+                        c.target_id = Some(id);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What [`resolve_typed`] finds at the addresses the visible pointers
 /// hold. Reused from step to step.
 #[derive(Default)]

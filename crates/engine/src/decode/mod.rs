@@ -200,9 +200,9 @@ pub struct Scratch {
     pub(crate) shown: bool,
     /// The variable being decoded, itself and not a part of it.
     pub(crate) variable: CellId,
-    /// Blocks reached by a variable that points at a plain number. An
-    /// `int&` into a map knows less about the node than the map does, so
-    /// these are read last.
+    /// Blocks reached by something that does not say what they are: an
+    /// `int&` or an iterator into a map knows less about the node than the
+    /// map does. These are read last.
     pub(crate) plain_claims: Vec<(crate::memory::Allocation, TypeId)>,
     /// Per type: how a node iterator of it reads (see [`stl::iterator`]).
     pub(crate) iterators: FxHashMap<u32, Option<stl::iterator::NodeIterator>>,
@@ -1109,6 +1109,7 @@ impl StepDecoder {
                 cx.temporary(i, t, ty);
             }
             st.refs = refs;
+            links::inline_bindings(&mut vm, &mut st.walk);
         }
         vm
     }

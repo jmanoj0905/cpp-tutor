@@ -154,7 +154,22 @@ impl Decoder for PointerDecoder {
                     cx.model.ty(cx.model.strip_typedefs(target)),
                     Type::Base { .. } | Type::Enum { .. } | Type::Void
                 );
-                if plain && cx.st.variable == at && cx.collects_heap() {
+                // One into the middle of a block, such as a map's entry in its
+                // node, does not say what the whole block is.
+                let vague = (plain || v != a.base) && cx.st.variable == at;
+                // An iterator reaches the node of a container, which reads it
+                // as what it is.
+                let node = cx.st.shown && ov.is_none() && {
+                    let name = cx.model.type_name(cx.model.strip_typedefs(target));
+                    let of = [
+                        "_Rb_tree_node",
+                        "_List_node",
+                        "_Fwd_list_node",
+                        "_Hash_node",
+                    ];
+                    of.iter().any(|n| name.starts_with(n))
+                };
+                if (vague || node) && cx.collects_heap() {
                     cx.st.plain_claims.push((a, target));
                 } else {
                     cx.claim_heap(a, target, ov);
