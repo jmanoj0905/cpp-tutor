@@ -811,7 +811,8 @@ pub fn paint_with(
                     Theme::INK
                 };
                 if !b.hide_head {
-                    let shown = if reference {
+                    let wraps = reference || vr.height() > 1.5 * line_h;
+                    let shown = if wraps {
                         std::borrow::Cow::Borrowed(full)
                     } else {
                         fit(full, vr.width(), data.size)
@@ -822,7 +823,7 @@ pub fn paint_with(
                         vr.left()
                     };
                     let clipped = painter.with_clip_rect(painter.clip_rect().intersect(r));
-                    if b.clamped && reference {
+                    if b.clamped && wraps {
                         let per = ((vr.width() / (DATA_PX * k * 0.6)).floor() as usize).max(1);
                         let mut remaining = full;
                         let mut y = vr.top();

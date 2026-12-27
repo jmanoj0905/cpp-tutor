@@ -374,3 +374,49 @@ fn variables_stand_over_the_elements_they_point_at() {
     assert!(l.targets.contains_key(&(range.start + 60)));
     assert!(!l.targets.contains_key(&(range.start + 99)));
 }
+
+/// `heap`, a queue of pairs that hold a pointer, 300 wide or so.
+fn pairs() -> VisualMemory {
+    let mut m = VisualMemory::default();
+    let top = m.cells.alloc(1);
+    let mut b = B(&mut m);
+    let dv = "priority_queue<pair<int, Node*>> · 1";
+    let v = b.scalars("q", 1, None, |_| "(2, -> 0x4E53570)".into());
+    let parts = b.scalars("q/0", 2, Some("int"), |i| i.to_string());
+    b.kids(v.start, parts, "pair");
+    let (id, dv) = (b.0.cells.str("minHeap"), b.0.cells.str(dv));
+    let c = b.0.cells.cell_mut(top.start);
+    (c.id, c.name, c.display_value, c.kind) = (id, id, dv, Kind::Container);
+    b.kids(top.start, v, "priority_queue");
+    b.0.cells.cell_mut(v.start).kind = Kind::Container;
+    // Something points at it, so it keeps its own rows.
+    frame(&mut m, top);
+    m
+}
+
+#[test]
+fn a_long_type_wraps_and_a_pair_is_written_once() {
+    let m = pairs();
+    let l = layout_memory(&m, 12., 230., &MemoryOptions::default());
+    let q = l.boxes.iter().find(|b| b.cell == 0).unwrap();
+    let text = l.value(q);
+    assert!(text.starts_with("priority_queue<pair<int, Node*>>, 1 item"));
+    let per = (q.value_rect.width() / (DATA_PX * 0.6)).floor() as usize;
+    let lines = (q.value_rect.height() / 18.).round() as usize;
+    assert!(
+        per * lines >= text.len(),
+        "{per} × {lines} for {}",
+        text.len()
+    );
+    let pair = l.boxes.iter().find(|b| b.cell == 1).unwrap();
+    if !pair.hide_head {
+        assert_eq!(l.value(pair), "");
+    }
+}
+
+#[test]
+fn addresses_inside_a_pair_read_like_any_other() {
+    let m = pairs();
+    let (text, _) = layout::value_text(&m, m.cells.cell(1));
+    assert_eq!(text, "(2, 0x4e53570)");
+}

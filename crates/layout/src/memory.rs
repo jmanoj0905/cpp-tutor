@@ -761,6 +761,12 @@ fn value(out: &mut String, m: &VisualMemory, c: &Cell, step: &dyn Fn(u32) -> Opt
     {
         engine::decode::stl::write_short_type(out, head);
         let _ = write!(out, ", {n} item{}", if n == "1" { "" } else { "s" });
+    } else if matches!(container(m, c), "pair" | "tuple") {
+        let mut text = engine::analysis::calls::readable(dv);
+        if dv.contains("-> 0x") {
+            text = text.replace("-> 0x", "0x").replace("-> null", "null");
+        }
+        out.push_str(&text)
     } else {
         out.push_str(plain(dv))
     }
@@ -920,7 +926,11 @@ impl Engine<'_, '_> {
                 let _ = write!(self.out.text, ", {}", plain(self.m.cells.get(c.detail)));
             }
         } else {
-            value(&mut self.out.text, self.m, c, self.opts.event_step);
+            // The rows under a pair say what is in it.
+            let pair = matches!(container(self.m, c), "pair" | "tuple");
+            if !pair || kids(c).is_none() {
+                value(&mut self.out.text, self.m, c, self.opts.event_step);
+            }
             if let Some(owner) = c.end_of {
                 let owner = self.out.target_name(self.m, owner);
                 self.out.text.push_str(match c.pointer {
@@ -1064,7 +1074,14 @@ impl Engine<'_, '_> {
             vx = left;
             vy += line;
         }
-        let lines = if c.kind == Kind::Reference {
+        // Under the chips there is room for the whole line.
+        let (right, avail) = if vy > top && inner.is_some() {
+            (chips_right, (chips_right - left).max(1.))
+        } else {
+            (right, avail)
+        };
+        let wraps = (inner.is_some() || c.kind == Kind::Container) && vy > top && kind != "string";
+        let lines = if c.kind == Kind::Reference || wraps {
             let per = (avail / (DATA_PX * k * 0.6)).floor().max(1.) as usize;
             shown.chars().count().div_ceil(per).max(1)
         } else {
