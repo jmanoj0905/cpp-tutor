@@ -86,8 +86,8 @@ stamp compile_end
 # log between the steps that produced it.  --source-filename takes a
 # basename.  Leak checking stays off.  --read-inline-info=no skips the
 # inlined-call tables; the user's -O0 code inlines nothing.  In an error
-# stack only the program's own frames have a file:line: the image has no line
-# tables for the system's libraries (see the Dockerfile).
+# stack the system libraries' frames have no file:line (see the Dockerfile);
+# the program's and Valgrind's own malloc and string replacements do.
 stamp valgrind_start
 stdbuf -o0 "$VG" --tool=memcheck --leak-check=no --read-inline-info=no \
   --source-filename="$SRC" --tracelog=/work/run.tlog \
