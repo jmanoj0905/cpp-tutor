@@ -307,6 +307,44 @@ fn sans_frame_addresses(error: &str) -> String {
         .join("\n")
 }
 
+/// Whether two Valgrind texts say the same, line by line. Addresses are left
+/// out, see `sans_frame_addresses`. The image has no debug information for the
+/// system's libraries, so a library frame that had a file and line may name
+/// the library instead. The program's own frames must keep theirs.
+fn errors_agree(old: &str, new: &str) -> bool {
+    let (old, new) = (sans_frame_addresses(old), sans_frame_addresses(new));
+    let (old, new): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
+    old.len() == new.len()
+        && old
+            .iter()
+            .zip(&new)
+            .all(|(o, n)| o == n || lost_library_location(o, n))
+}
+
+/// `at raise (raise.c:26)` became `at raise (in /usr/lib/x/libc.so.6)`.
+fn lost_library_location(old: &str, new: &str) -> bool {
+    // A frame without its address: what comes before the last parenthesis,
+    // and what is in it.
+    fn frame(l: &str) -> Option<(&str, &str)> {
+        let (what, place) = l.strip_suffix(')')?.rsplit_once(" (")?;
+        matches!(what.trim_start().split_once(' '), Some(("at" | "by", _))).then_some((what, place))
+    }
+    let (Some((old_what, old_place)), Some((new_what, new_place))) = (frame(old), frame(new))
+    else {
+        return false;
+    };
+    let library_source = old_place.rsplit_once(':').is_some_and(|(file, line)| {
+        !matches!(file, "usercode.c" | "usercode.cpp")
+            && !line.is_empty()
+            && line.bytes().all(|b| b.is_ascii_digit())
+    });
+    let library = ["in /usr/lib/", "in /lib/"]
+        .iter()
+        .any(|dir| new_place.starts_with(dir))
+        && new_place.contains(".so");
+    old_what == new_what && library_source && library
+}
+
 /// The non-key fields an aligned pair must share.
 fn field_diffs(o: &StepRec, n: &StepRec, user: &HashSet<&str>) -> (Vec<String>, bool) {
     let mut d = Vec::new();
@@ -321,8 +359,11 @@ fn field_diffs(o: &StepRec, n: &StepRec, user: &HashSet<&str>) -> (Vec<String>, 
     if o.returns != n.returns {
         d.push(format!("returns {:?} -> {:?}", o.returns, n.returns));
     }
-    if o.error.as_deref().map(sans_frame_addresses) != n.error.as_deref().map(sans_frame_addresses)
-    {
+    let errors_agree = match (&o.error, &n.error) {
+        (Some(old), Some(new)) => errors_agree(old, new),
+        (old, new) => old == new,
+    };
+    if !errors_agree {
         d.push(format!("error {:?} -> {:?}", o.error, n.error));
     }
     if o.label != n.label {
@@ -3128,7 +3169,7 @@ fn report(outcomes: &[Outcome], opts: &Options) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::sans_frame_addresses as sans;
+    use super::{errors_agree as agree, sans_frame_addresses as sans};
 
     #[test]
     fn only_backtrace_addresses_are_ignored() {
@@ -3148,5 +3189,46 @@ mod tests {
         ] {
             assert_eq!(sans(kept), kept);
         }
+    }
+
+    /// Only the libraries' own frames may lose their file and line, and only
+    /// in the new recording.
+    #[test]
+    fn only_library_frames_may_lose_their_file_and_line() {
+        const LIBC: &str = "(in /usr/lib/aarch64-linux-gnu/libc.so.6)";
+        let raise = "by 0x1: raise (raise.c:26)";
+        let main = "by 0x1: main (usercode.cpp:22)";
+
+        assert!(agree(raise, &format!("by 0x2: raise {LIBC}")));
+        assert!(agree(
+            raise,
+            "by 0x2: raise (in /lib/ld-linux-aarch64.so.1)"
+        ));
+        assert!(agree(
+            "by 0x1: (below main) (libc_start_call_main.h:58)",
+            &format!("by 0x2: (below main) {LIBC}")
+        ));
+
+        // Another function, or the program's own frames.
+        assert!(!agree(raise, &format!("by 0x2: abort {LIBC}")));
+        assert!(!agree(main, "by 0x2: main (in /work/usercode.exe)"));
+        assert!(!agree(main, "by 0x2: main (in /usr/lib/x/libc.so.6)"));
+        assert!(!agree(
+            "by 0x1: main (usercode.c:22)",
+            "by 0x2: main (in /usr/lib/x/libc.so.6)"
+        ));
+        assert!(!agree(main, "by 0x2: main (usercode.cpp:23)"));
+        assert!(!agree(raise, "by 0x2: raise (in /work/usercode.exe)"));
+        // Never the other way round, and never another line of the library.
+        assert!(!agree("by 0x1: raise (in /usr/lib/x/libc.so.6)", raise));
+        assert!(!agree(raise, "by 0x2: raise (raise.c:27)"));
+        // Not a backtrace line.
+        assert!(!agree("raise (raise.c:26)", &format!("raise {LIBC}")));
+
+        let two = format!("{raise}\n{main}");
+        assert!(agree(&two, &two));
+        assert!(agree(&two, &format!("by 0x2: raise {LIBC}\n{main}")));
+        assert!(!agree(&two, raise));
+        assert!(!agree(raise, &two));
     }
 }

@@ -51,6 +51,7 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - Step always moves one step. Breakpoints have their own buttons, and Over and Out cross a call.
 - Every compile error is listed, with its line and a hint, and the list stays while the program is corrected.
 - The call tree shows before the other analyses are done, and `Analysing…` stands after the tabs once the analyses have run for 300 ms, until the rest is in.
+- In a crash or memory error, the C library's own frames name the library instead of a source file and line: `raise (in /usr/lib/…/libc.so.6)`, not `raise (raise.c:26)`. The program's own frames keep their file and line. In return every run is about 60 ms faster.
 
 Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap.
 

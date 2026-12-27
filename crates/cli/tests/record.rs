@@ -215,6 +215,24 @@ fn ub_invalid_write_records_error_with_address() {
     assert_ne!(err.1, 0, "error address");
 }
 
+/// The image leaves out the libraries' debug information, never the program's.
+#[test]
+#[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn an_abort_keeps_the_programs_own_lines() {
+    require_docker();
+    let src = read("tests/equivalence/abort_throw.cpp");
+    let rec = record(&src, Lang::Cpp, "").expect("record");
+    let message = rec.end_error.expect("the end of the crash");
+    for own in [
+        "check(int) (usercode.cpp:8)",
+        "run(int) (usercode.cpp:16)",
+        "main (usercode.cpp:22)",
+    ] {
+        assert!(message.contains(own), "no {own:?} in {message}");
+    }
+    assert!(!message.contains("pthread_kill.c"), "{message}");
+}
+
 #[test]
 #[ignore = "needs CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn crash_keeps_log_readable() {

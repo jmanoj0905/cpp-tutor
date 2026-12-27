@@ -79,8 +79,12 @@ RUN ./autogen.sh && ./configure --prefix=/opt/valgrind/inst \
 FROM ubuntu:24.04
 # g++/gcc 13 for the user's program; libc6-dbg because Valgrind needs it at
 # startup; coreutils provides stdbuf. No Python.
+# Valgrind only needs the symbol tables, so those stay. Reading the rest cost
+# every run about 60 ms. Without it, libc's own frames in an error name the
+# library instead of a file and line.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     g++ gcc libc6-dev libc6-dbg \
+ && find /usr/lib/debug -name '*.debug' -exec strip --strip-debug {} + \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /opt/valgrind/inst /opt/valgrind/inst
 COPY record.sh agent.sh /recorder/
