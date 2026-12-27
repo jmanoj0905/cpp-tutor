@@ -14,11 +14,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Never reaches its base case.
-const RUNAWAY: &str = "int down(int n) {\n    int next = n + 1;\n    return down(next);\n}\nint main() {\n    return down(0);\n}\n";
-/// 57,313 calls.
-const FIB: &str = "int fib(int n) {\n    if (n < 2) return n;\n    return fib(n - 1) + fib(n - 2);\n}\nint main() {\n    int r = fib(22);\n    return r > 0 ? 0 : 1;\n}\n";
-
 fn programs() -> Vec<(&'static str, String)> {
     let scale = |name| {
         let file = format!(
@@ -27,11 +22,12 @@ fn programs() -> Vec<(&'static str, String)> {
         );
         (name, std::fs::read_to_string(file).unwrap())
     };
-    let mut all: Vec<_> = ["sort1000", "bfs50", "edit100", "rows200k"]
-        .into_iter()
-        .map(scale)
-        .collect();
-    all.extend([("runaway", RUNAWAY.into()), ("fib22", FIB.into())]);
+    let mut all: Vec<_> = [
+        "sort1000", "bfs50", "edit100", "rows200k", "runaway", "fib22",
+    ]
+    .into_iter()
+    .map(scale)
+    .collect();
     // Never a cached run.
     for (_, src) in &mut all {
         let now = std::time::SystemTime::now()

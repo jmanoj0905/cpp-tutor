@@ -63,10 +63,15 @@ pub fn recordings(mut f: impl FnMut(&str, &Session)) {
 
 /// Every fixture program that runs (needs Docker or its cached recordings).
 pub fn programs(mut f: impl FnMut(&str, &Session)) {
+    programs_recorded(|name, s, _| f(name, s));
+}
+
+/// [`programs`], also handing over each program's recording (legacy limits).
+pub fn programs_recorded(mut f: impl FnMut(&str, &Session, &Recording)) {
     if std::env::var_os("CPP_TUTOR_DOCKER").is_none() {
         return;
     }
-    fn walk(dir: &Path, n: &mut usize, f: &mut dyn FnMut(&str, &Session)) {
+    fn walk(dir: &Path, n: &mut usize, f: &mut dyn FnMut(&str, &Session, &Recording)) {
         for e in fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
             if p.is_dir() {
@@ -88,7 +93,7 @@ pub fn programs(mut f: impl FnMut(&str, &Session)) {
             };
             let rec = record_compat(&source, Lang::Cpp, "").unwrap();
             if rec.compile_error.is_none() {
-                f(p.to_str().unwrap(), &Session::open(&rec).unwrap());
+                f(p.to_str().unwrap(), &Session::open(&rec).unwrap(), &rec);
                 *n += 1;
             }
         }
@@ -101,7 +106,7 @@ pub fn programs(mut f: impl FnMut(&str, &Session)) {
     let last = session.row(session.rows() - 1);
     let lines = own.lines().count() as i32;
     assert!(last.line >= lines - 1, "stopped at line {}", last.line);
-    f("scopes.cpp", &session);
+    f("scopes.cpp", &session, &rec);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
     let mut n = 0;
     walk(&root.join("fixtures"), &mut n, &mut f);

@@ -42,7 +42,7 @@ dir's `timings` file.
 the engine keeps up with a growing log, opening, jumping between far apart
 steps, each whole-trace analysis, and memory. `app/tests/long_runs.rs` times
 the window on the same programs: the first step while recording, and frames
-in every view.
+in every view. `tests/scale/runaway.cpp` (never reaches its base case) and `tests/scale/fib22.cpp` (57,313 calls) are the two extra programs it reads.
 
 The release CLI's `bench` command also measures calls, shapes and graph
 history, DP detection, reads and cones, per-step views, and total background
