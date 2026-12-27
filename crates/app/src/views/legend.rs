@@ -302,18 +302,22 @@ pub fn set_open(ctx: &Context, open: bool) {
     ctx.data_mut(|d| d.insert_temp(flag(), open))
 }
 
+/// How wide the button is with this label.
+pub fn button_width(label: &str) -> f32 {
+    label.len() as f32 * CHAR_W + 16.
+}
+
 /// The button at the right end of `strip`, whose tabs end at `tabs_end`.
 pub fn button(ui: &mut Ui, rec: &mut SceneRecorder, strip: Rect, tabs_end: f32) {
-    let wide = |t: &str| t.len() as f32 * CHAR_W + 16.;
     let room = strip.right() - 8. - tabs_end;
-    let label = if room >= wide("Legend") + 8. {
+    let label = if room >= button_width("Legend") + 8. {
         "Legend"
     } else {
         "?"
     };
     let r = Rect::from_min_size(
-        pos2(strip.right() - 8. - wide(label), strip.top() + 3.),
-        vec2(wide(label), 20.),
+        pos2(strip.right() - 8. - button_width(label), strip.top() + 3.),
+        vec2(button_width(label), 20.),
     );
     let open = is_open(ui.ctx());
     let tip = if open {

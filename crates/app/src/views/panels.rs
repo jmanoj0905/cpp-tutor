@@ -6,14 +6,14 @@ use super::{dp_panel::DpAction, memory_pane, shape_panel::ShapeAction, stdout_pa
 use crate::{
     output_rows::{OutputText as _, StepOutput},
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
-    state::{AppState, TreeMode, View},
+    state::{AppState, Notice, TreeMode, View},
     theme::{css_galley, half_leading, Theme as T},
 };
 use eframe::egui::*;
 use engine::Session;
 use layout::{panels as geo, shell, Chip, DpChip};
 use memory_pane::MemoryAction;
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 pub(super) fn pane(ui: &mut Ui, r: Rect, id: &str) -> Ui {
     let mut child = ui.new_child(
@@ -96,6 +96,44 @@ pub fn strip(
         }
     }
     clicked
+}
+
+/// Says after the tabs that analyses are still out, or failed. Returns where
+/// the strip's used part now ends. Left out where it would leave no room for
+/// the legend's button.
+fn notice(ui: &mut Ui, rec: &mut SceneRecorder, strip: Rect, tabs_end: f32, what: Notice) -> f32 {
+    let (text, color, tip) = match what {
+        Notice::Analysing => (
+            "Analysing…",
+            T::INK_SOFT,
+            "Looking for linked shapes, graphs and tables. You can step through the program meanwhile.",
+        ),
+        Notice::Failed => (
+            "Analysis failed",
+            T::RED,
+            "Shapes, graphs and tables are not available for this run.",
+        ),
+    };
+    let font = FontSpec::mono(12.);
+    let g = css_galley(ui.ctx(), text, font, 0., 16., color, None);
+    // The line box of the tabs' labels.
+    let r = Rect::from_min_size(
+        pos2(tabs_end + 12., strip.top() + 4.),
+        vec2(g.size().x, 16.),
+    );
+    if r.right() > strip.right() - 8. - super::legend::button_width("?") - 8. {
+        return tabs_end;
+    }
+    ui.interact(r, Id::new("tabs.analysis"), Sense::hover())
+        .on_hover_text(tip);
+    let lead = half_leading(ui.ctx(), font, 16.);
+    ui.painter().galley(r.min + vec2(0., lead), g, color);
+    rec.node(
+        || "tabs.analysis".into(),
+        r,
+        NodeStyle::new().text(text, font, color),
+    );
+    r.right()
 }
 
 /// Stdout, the UB panel, the tabs and the panel below them.
@@ -207,10 +245,13 @@ pub fn right_column(
         s.panels.open(tabs[i]);
     }
     let labels: Vec<_> = items.iter().map(|(_, l, _, d)| (*l, *d)).collect();
-    let tabs_end = geo::tabs(right.left(), top, &labels)
+    let mut tabs_end = geo::tabs(right.left(), top, &labels)
         .last()
         .map_or(right.left(), |r| r.right);
     let tab_strip = Rect::from_min_size(pos2(right.left(), top), vec2(right.width(), geo::STRIP_H));
+    if let Some(what) = s.panels.notice(Instant::now()) {
+        tabs_end = notice(ui, &mut s.scene, tab_strip, tabs_end, what);
+    }
     super::legend::button(ui, &mut s.scene, tab_strip, tabs_end);
     top += geo::STRIP_H;
     let strip_top = top - geo::STRIP_H;

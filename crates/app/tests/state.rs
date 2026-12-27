@@ -763,6 +763,241 @@ mod panels {
     }
 }
 
+/// What the tabs say while a run's analyses are out, over a recording kept
+/// with the engine's tests.
+mod notice {
+    use cpp_tutor_app::{
+        run::{RunEvent, RunState},
+        scene::SceneRecorder,
+        state::{AppState, Background, Found, Notice, Panels},
+        views::{editor_pane::Editor, root},
+    };
+    use eframe::egui::{
+        epaint::ClippedShape, pos2, vec2, Context, Event, RawInput, Rect, Shape, Vec2,
+    };
+    use layout::scene::Node;
+    use runner::{EnvStatus, Limits, Recording};
+    use std::{
+        fs,
+        io::Read,
+        path::Path,
+        sync::{mpsc, Arc},
+        time::{Duration, Instant},
+    };
+
+    const ANALYSING: &str = "Analysing…";
+    const FAILED: &str = "Analysis failed";
+
+    /// Work that ends when the sender goes.
+    fn unfinished() -> (Background<Found>, mpsc::Sender<()>) {
+        let (go, wait) = mpsc::channel::<()>();
+        let work = Background::start(move || {
+            let _ = wait.recv();
+            Found::default()
+        });
+        (work, go)
+    }
+    fn failed() -> Background<Found> {
+        let mut work = Background::stoppable(|_| None);
+        let t = Instant::now();
+        while !work.failed {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+            work.poll();
+        }
+        work
+    }
+
+    #[test]
+    fn the_notice_waits_300_ms() {
+        let began = Instant::now();
+        let after = |ms| began + Duration::from_millis(ms);
+        let (work, _go) = unfinished();
+        let mut p = Panels {
+            work: Some(work),
+            began: Some(began),
+            ..Default::default()
+        };
+        assert_eq!(p.notice(after(0)), None);
+        assert_eq!(p.notice(after(299)), None);
+        assert_eq!(p.notice(after(300)), Some(Notice::Analysing));
+        p.ready = true;
+        assert_eq!(p.notice(after(300)), None);
+        p.ready = false;
+        p.work = Some(failed());
+        assert_eq!(p.notice(after(0)), Some(Notice::Failed));
+        assert_eq!(p.notice(after(300)), Some(Notice::Failed));
+        p.work = None;
+        assert_eq!(p.notice(after(300)), None);
+    }
+
+    struct App {
+        ctx: Context,
+        s: AppState,
+        e: Editor,
+        size: Vec2,
+    }
+    impl App {
+        /// A finished run in Memory with no analysis in, and none running.
+        fn open(size: Vec2) -> App {
+            let data = |name: &str| {
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../engine/tests/data")
+                    .join(name);
+                let mut out = Vec::new();
+                flate2::read::GzDecoder::new(fs::File::open(path).unwrap())
+                    .read_to_end(&mut out)
+                    .unwrap();
+                out
+            };
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("app-notice-{}-{n}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let source = include_str!("../../../tests/equivalence/loops_returns.cpp");
+            let (exe, log) = (dir.join("usercode.exe"), dir.join("run.tlog"));
+            fs::write(dir.join("usercode.cpp"), source).unwrap();
+            fs::write(&exe, data("loops_returns.exe.gz")).unwrap();
+            fs::write(&log, data("loops_returns.tlog.gz")).unwrap();
+            let session = engine::Session::open(&Recording {
+                dir: dir.clone(),
+                exe,
+                log,
+                compile_error: None,
+                end_error: None,
+                stages: None,
+                limits: Limits::legacy(),
+                stopped: None,
+            });
+            fs::remove_dir_all(&dir).unwrap();
+            let ctx = Context::default();
+            ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+            let mut s = AppState::new(&ctx, true);
+            s.source = source.into();
+            s.run = RunState::Indexing;
+            s.dispatch(RunEvent::Indexed(Ok(Arc::new(session.unwrap()))));
+            s.env = Some(EnvStatus::Ready);
+            s.panels = Panels::default();
+            let e = Editor::default();
+            App { ctx, s, e, size }
+        }
+        fn frame(&mut self, events: Vec<Event>) -> (Vec<Node>, Vec<ClippedShape>) {
+            self.s.scene = SceneRecorder::on();
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), self.size)),
+                events,
+                ..Default::default()
+            };
+            let (s, e) = (&mut self.s, &mut self.e);
+            let drawn = self.ctx.run(input, |ctx| root::show(ctx, s, e));
+            (self.s.scene.take(), drawn.shapes)
+        }
+        /// Frames until background decodes are in.
+        fn settle(&mut self) -> (Vec<Node>, Vec<ClippedShape>) {
+            for _ in 0..12 {
+                self.frame(vec![]);
+            }
+            self.frame(vec![])
+        }
+        fn work(&mut self, work: Background<Found>) {
+            self.s.panels.work = Some(work);
+            self.s.panels.began = Instant::now().checked_sub(Duration::from_secs(1));
+        }
+    }
+    fn find<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
+        nodes.iter().find(|n| n.id == id)
+    }
+    fn right(n: &Node) -> f32 {
+        n.rect[0] + n.rect[2]
+    }
+    /// Where the glyphs of `text` start.
+    fn text_at(shapes: &[ClippedShape], text: &str) -> eframe::egui::Pos2 {
+        let mut at = shapes.iter().filter_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == text => Some(t.pos),
+            _ => None,
+        });
+        at.next().unwrap_or_else(|| panic!("{text:?} not drawn"))
+    }
+    fn others(nodes: &[Node]) -> Vec<&Node> {
+        nodes
+            .iter()
+            .filter(|n| n.id != "tabs.analysis" && n.id != "tabs.legend")
+            .collect()
+    }
+
+    #[test]
+    fn the_notice_moves_nothing() {
+        for size in [vec2(1440., 900.), vec2(1280., 800.)] {
+            let mut app = App::open(size);
+            let (without, _) = app.settle();
+            assert!(find(&without, "tabs.analysis").is_none());
+            let (work, _go) = unfinished();
+            for (work, text, color, tip) in [
+                (
+                    work,
+                    ANALYSING,
+                    "#555555",
+                    "Looking for linked shapes, graphs and tables. You can step through the program meanwhile.",
+                ),
+                (
+                    failed(),
+                    FAILED,
+                    "#d6322a",
+                    "Shapes, graphs and tables are not available for this run.",
+                ),
+            ] {
+                app.work(work);
+                let (with, shapes) = app.settle();
+                assert_eq!(others(&with), others(&without), "{text} at {size}");
+                let n = find(&with, "tabs.analysis").expect("no notice");
+                assert_eq!(n.text.as_deref(), Some(text));
+                assert!(n.color.as_ref().unwrap().starts_with(color), "{n:?}");
+                assert!(n.fill.is_none() && n.border.is_none(), "{n:?}");
+                let tab = find(&with, "tabs.calltree").unwrap();
+                assert!((n.rect[0] - right(tab) - 12.).abs() < 0.01, "{n:?}");
+                let legend = find(&with, "tabs.legend").unwrap();
+                assert!(right(n) + 8. <= legend.rect[0], "{n:?} {legend:?}");
+                // On the labels' baseline.
+                let y = |t| text_at(&shapes, t).y;
+                assert_eq!(y(text), y("Call Tree"));
+                let on = pos2(n.rect[0] + 5., n.rect[1] + 5.);
+                app.frame(vec![Event::PointerMoved(on)]);
+                let (_, shapes) = app.settle();
+                text_at(&shapes, tip);
+                app.frame(vec![Event::PointerGone]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_strip_leaves_the_notice_out() {
+        let mut app = App::open(vec2(1280., 800.));
+        // With a third tab, and without.
+        for graph in [false, true] {
+            app.s.panels.found.graph = graph;
+            let (work, _go) = unfinished();
+            for (work, text) in [(work, ANALYSING), (failed(), FAILED)] {
+                app.work(work);
+                let mut shown = vec![];
+                // The divider goes no further than 0.8.
+                for percent in 50..=80 {
+                    app.s.settings.split = percent as f32 / 100.;
+                    let (nodes, _) = app.frame(vec![]);
+                    let n = find(&nodes, "tabs.analysis");
+                    shown.push(n.is_some());
+                    let Some(n) = n else { continue };
+                    let last = if graph { "tabs.graph" } else { "tabs.calltree" };
+                    assert!(right(find(&nodes, last).unwrap()) < n.rect[0]);
+                    let legend = find(&nodes, "tabs.legend").unwrap();
+                    assert!(right(n) + 8. <= legend.rect[0] + 0.01, "{n:?} {legend:?}");
+                }
+                assert!(shown[0], "{text} fits half the window");
+                assert!(!shown[30], "{text} does not fit the narrowest column");
+            }
+        }
+    }
+}
+
 /// Panels drawn over a real recording (Docker): one frame's scene at
 /// 1440 × 900 with the trace at a chosen step.
 mod traced {

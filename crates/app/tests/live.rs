@@ -240,12 +240,14 @@ fn call_tree_survives_a_failed_analysis() {
     s.panels.open(View::CallTree);
     let text = paint(&ctx, &mut s, &mut ed);
     assert!(shows_tree(&text), "{text}");
-    assert!(!text.contains("Analysis failed"), "{text}");
+    // Only the tabs say so: once in the scene, once as drawn.
+    let said = |text: &str| text.split('|').filter(|t| *t == "Analysis failed").count();
+    assert_eq!(said(&text), 2, "{text}");
     assert_eq!(session.analysed(), [true, false, false, false]);
-    // One that failed before the tree was there says so.
+    // One that failed before the tree was there says so in its place too.
     s.panels.calls_ready = false;
     let text = paint(&ctx, &mut s, &mut ed);
-    assert!(text.contains("Analysis failed"), "{text}");
+    assert_eq!(said(&text), 3, "{text}");
 }
 
 #[test]

@@ -138,6 +138,15 @@ pub fn graph_available(session: &engine::Session) -> bool {
     }
     session.graph_history().content()
 }
+/// What the tabs say about analyses that are not in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Notice {
+    Analysing,
+    Failed,
+}
+/// How long analyses run before the tabs mention it: most are done sooner,
+/// and a word that only flashes up tells nobody anything.
+const NOTICE_AFTER: Duration = Duration::from_millis(300);
 #[derive(Default)]
 pub struct Panels {
     /// The content height of the region under stdout (tabs and memory) as
@@ -202,6 +211,15 @@ impl Panels {
         } else if self.work.as_ref().is_some_and(|w| !w.failed) {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
+    }
+    /// What to say about the analyses at `now`, if anything.
+    pub fn notice(&self, now: Instant) -> Option<Notice> {
+        let work = self.work.as_ref().filter(|_| !self.ready)?;
+        if work.failed {
+            return Some(Notice::Failed);
+        }
+        let waited = now.duration_since(self.began?);
+        (waited >= NOTICE_AFTER).then_some(Notice::Analysing)
     }
     /// `openTab`: switches the panel; opening Call Tree clears its dot.
     pub fn open(&mut self, view: View) {
