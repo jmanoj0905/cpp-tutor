@@ -85,8 +85,9 @@ stamp compile_end
 # stdbuf -o0: the guest's stdout is unbuffered, so each write lands in the
 # log between the steps that produced it.  --source-filename takes a
 # basename.  Leak checking stays off.  --read-inline-info=no skips the
-# inlined-call tables of libc's debuginfo (~80 ms of startup); the user's
-# -O0 code inlines nothing, and error stacks keep their file:line.
+# inlined-call tables; the user's -O0 code inlines nothing.  In an error
+# stack only the program's own frames have a file:line: the image has no line
+# tables for the system's libraries (see the Dockerfile).
 stamp valgrind_start
 stdbuf -o0 "$VG" --tool=memcheck --leak-check=no --read-inline-info=no \
   --source-filename="$SRC" --tracelog=/work/run.tlog \
