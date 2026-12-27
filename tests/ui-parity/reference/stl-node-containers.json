@@ -214,7 +214,5 @@
 {"id":"frame[0:main]/l/[0]/label","rect":[761.0,212.0,21.6,18.0],"text":"[0]","font":{"size":12.0,"weight":700},"color":"#111111"},
 {"id":"frame[0:main]/l/[0]","rect":[753.0,208.0,624.0,26.0]},
 {"id":"frame[0:main]/l/[0]/type","rect":[1351.0,212.0,18.0,18.0],"text":"int","font":{"size":10.0,"weight":400},"color":"#555555"},
-{"id":"frame[0:main]/l/[0]/value","rect":[849.0,212.0,7.2,18.0],"text":"1","font":{"size":12.0,"weight":700},"color":"#111111"},
-{"id":"frame[0:main]/m/chip","rect":[1336.57,446.0,40.43,17.4],"fill":"#ffffff","border":{"style":"dotted","width":1.0,"color":"#111111"},"text":"⇄ dp","font":{"size":11.0,"weight":400},"color":"#2452cc"},
-{"id":"frame[0:main]/um/chip","rect":[1336.57,871.0,40.43,17.4],"fill":"#ffffff","border":{"style":"dotted","width":1.0,"color":"#111111"},"text":"⇄ dp","font":{"size":11.0,"weight":400},"color":"#2452cc"}
+{"id":"frame[0:main]/l/[0]/value","rect":[849.0,212.0,7.2,18.0],"text":"1","font":{"size":12.0,"weight":700},"color":"#111111"}
 ]}

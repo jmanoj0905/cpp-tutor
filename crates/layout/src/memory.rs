@@ -930,6 +930,10 @@ impl Engine<'_, '_> {
             let pair = matches!(container(self.m, c), "pair" | "tuple");
             if !pair || kids(c).is_none() {
                 value(&mut self.out.text, self.m, c, self.opts.event_step);
+            } else if let Some(ty) = c.ty.filter(|_| !self.out.parents.contains_key(&i)) {
+                // A variable names its type, as an object does.
+                let ty = engine::decode::stl::pretty_type(self.m.cells.get(ty));
+                engine::decode::stl::write_short_type(&mut self.out.text, &ty);
             }
             if let Some(owner) = c.end_of {
                 let owner = self.out.target_name(self.m, owner);
