@@ -12,6 +12,7 @@ use super::{
 use crate::analysis::{
     indices::{marks, Marks},
     shapes::{ShapeKind, ShapeModel, ShapeNode},
+    Stop,
 };
 use crate::model::{Cell, CellArena, Kind, PointerState, VisualMemory};
 use crate::Session;
@@ -215,9 +216,14 @@ impl Subject {
     }
 
     pub(crate) fn of(s: &Session) -> Subject {
+        Self::of_until(s, &Stop::default()).expect("nothing stops it")
+    }
+
+    /// `None`: stopped.
+    pub(crate) fn of_until(s: &Session, stop: &Stop) -> Option<Subject> {
         let linked = s.shape_info().confirmed.values();
         if linked.count() > 0 {
-            return Subject::Linked;
+            return Some(Subject::Linked);
         }
         let words = code_words(s.source());
         let code = Code {
@@ -230,9 +236,12 @@ impl Subject {
         let mut seen: HashMap<String, Seen> = HashMap::new();
         let mut arena = CellArena::default();
         for (k, step) in samples(s).enumerate() {
+            if stop.is_set() {
+                return None;
+            }
             let m = page(s, step, &mut arena);
             if let Some(t) = objects(&m).into_iter().map(|o| o.ty).min() {
-                return Subject::Objects(t);
+                return Some(Subject::Objects(t));
             }
             for c in containers(&m) {
                 if c.name.is_empty() || c.name.starts_with('[') || c.placeholders {
@@ -261,16 +270,16 @@ impl Subject {
             .collect();
         found.sort();
         let Some(best) = found.first().map(|f| f.0) else {
-            return Subject::None;
+            return Some(Subject::None);
         };
         let same = |&(rank, read): &(usize, Read)| {
             (rank, read) == best || read.graph() && best.1.graph() && rank < 10
         };
         let of = found.into_iter().filter(|f| same(&f.0));
-        Subject::Variables(
+        Some(Subject::Variables(
             of.map(|((_, read), _, name)| Variable { name, read })
                 .collect(),
-        )
+        ))
     }
 }
 

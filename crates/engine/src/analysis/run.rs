@@ -26,7 +26,8 @@ impl Session {
     }
 
     /// Shapes, graph history, DP tables, then each candidate's reads and
-    /// cone, for a background thread. `None`: stopped with some of it missing.
+    /// cone, and what the Graph tab is about, for a background thread.
+    /// `None`: stopped with some of it missing.
     ///
     /// The accessors ([`shape_info`](Self::shape_info) and the like) build on
     /// demand and cannot be stopped, and this waits for one that is already
@@ -53,6 +54,9 @@ impl Session {
         for c in &dp.candidates {
             dp.read_steps_until(self, c, stop)?;
             dp.cone_until(self, c, stop)?;
+        }
+        if !self.as_site() {
+            store(&a.subject, || graph::Subject::of_until(self, stop))?;
         }
         Some(())
     }
@@ -210,6 +214,16 @@ mod tests {
             linked += usize::from(pool);
         });
         assert!(linked > 0, "no recording links the library");
+    }
+
+    /// It looks at some of the steps, and each look may be long.
+    #[test]
+    fn the_search_for_a_graph_can_be_stopped_and_its_result_is_kept() {
+        let s = corpus::open("fib");
+        s.shape_info();
+        assert!(graph::Subject::of_until(&s, &Stop::after(1)).is_none());
+        assert!(s.analyse_rest(&Stop::default()).is_some());
+        assert_eq!(s.analyses().subject.get().is_some(), !s.as_site());
     }
 
     /// A pass of `fib` asks at each of its rows whether to stop. A skipped
