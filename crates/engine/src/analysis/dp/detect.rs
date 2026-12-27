@@ -1,7 +1,8 @@
 use super::{
-    collect_keyed_writes, collect_writes, project_keys, reassemble_statements, split_assignment,
-    statement_at_exec_line, subscript_occurrences, DpWrite, KeyedTrack, TrackedTable,
+    collect_writes, project_keys, reassemble_statements, split_assignment, statement_at_exec_line,
+    subscript_occurrences, DpWrite, KeyedTrack, TrackedTable,
 };
+use crate::analysis::Stop;
 use crate::session::Session;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -36,7 +37,9 @@ pub fn collect_tables(s: &Session, code: &str) -> HashMap<String, TrackedTable> 
     let lines = code.lines().map(str::to_owned).collect::<Vec<_>>();
     let stmts = reassemble_statements(&lines);
     let arrays = collect_writes(s, &lines, &stmts);
-    let keyed = collect_keyed_writes(s, &lines, &stmts);
+    let keyed = s
+        .find_keyed_writes_until(&lines, &stmts, &Stop::default())
+        .expect("nothing stops it");
     merge_tables(s, &lines, &stmts, arrays, keyed)
 }
 /// One table per id: the arrays, then the keyed tables, which win.

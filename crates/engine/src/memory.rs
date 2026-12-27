@@ -68,11 +68,16 @@ pub struct Allocation {
     pub freed_raw: Option<u32>,
 }
 
+/// Whether a block looks like the pool libstdc++ keeps for throwing when
+/// memory runs out (arm64 and amd64 sizes): made before `main`, not the
+/// program's. A program's own `malloc` can look the same.
+pub(crate) fn like_runtime_pool(kind: u8, size: u64) -> bool {
+    kind == 0 && matches!(size, 73728 | 72704)
+}
+
 impl Allocation {
-    /// The pool libstdc++ keeps for throwing when memory runs out (arm64
-    /// and amd64 sizes): made before `main`, not the program's.
     fn runtime_pool(&self) -> bool {
-        self.kind == 0 && matches!(self.size, 73728 | 72704)
+        like_runtime_pool(self.kind, self.size)
     }
 
     /// Exclusive end; a zero-size block still owns its base address.

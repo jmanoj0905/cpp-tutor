@@ -2,7 +2,12 @@
 //! results are stored: a stopped pass leaves nothing behind.
 
 use super::{calls, dp, graph, shapes, Stop};
+use crate::decode::stl::has_word;
+use crate::dwarf::TypeId;
+use crate::memory::like_runtime_pool;
+use crate::store::Event;
 use crate::Session;
+use std::collections::HashMap;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
 use std::thread;
@@ -23,10 +28,10 @@ impl Session {
         let stmts = dp::reassemble_statements(&lines);
         let no_tables = a.dp.get().is_none();
         let (shapes, graph, arrays, keyed) = together(
-            || store(&a.shapes, || shapes::confirm_shape_types_until(self, stop)).map(drop),
+            || store(&a.shapes, || self.find_shapes_until(stop)).map(drop),
             || store(&a.graph, || graph::History::build_until(self, stop)).map(drop),
             || no_tables.then(|| dp::collect_writes_until(self, &lines, &stmts, stop)),
-            || no_tables.then(|| dp::collect_keyed_writes_until(self, &lines, &stmts, stop)),
+            || no_tables.then(|| self.find_keyed_writes_until(&lines, &stmts, stop)),
         );
         shapes?;
         graph?;
@@ -39,6 +44,56 @@ impl Session {
             dp.cone_until(self, c, stop)?;
         }
         Some(())
+    }
+
+    /// The shapes, without the pass when it can find nothing: only heap
+    /// cells are evidence.
+    pub(crate) fn find_shapes_until(&self, stop: &Stop) -> Option<shapes::ShapeInfo> {
+        if self.allocates() {
+            return shapes::confirm_shape_types_until(self, stop);
+        }
+        (!stop.is_set()).then(Default::default)
+    }
+
+    /// The keyed tables, without the pass when it can find nothing.
+    pub(crate) fn find_keyed_writes_until(
+        &self,
+        lines: &[String],
+        stmts: &[String],
+        stop: &Stop,
+    ) -> Option<HashMap<String, dp::KeyedTrack>> {
+        if self.names_a_map() {
+            return dp::collect_keyed_writes_until(self, lines, stmts, stop);
+        }
+        (!stop.is_set()).then(HashMap::new)
+    }
+
+    /// Whether the program may have made a heap block. Only one block that
+    /// looks like the library's pool, from before the first step, is not
+    /// held against it.
+    #[doc(hidden)]
+    pub fn allocates(&self) -> bool {
+        let trace = self.trace();
+        let mut before = trace.events(0).iter().filter_map(|e| match *e {
+            Event::Alloc { size, kind, .. } => Some(like_runtime_pool(kind, size)),
+            _ => None,
+        });
+        let only_the_pool = before.next().unwrap_or(true) && before.next().is_none();
+        !only_the_pool
+            || trace
+                .allocations_between(0, trace.len())
+                .any(|e| matches!(e, Event::Alloc { .. }))
+    }
+
+    /// Whether some type may be shown as a map: the decoder takes a
+    /// container's kind from a whole word in its type's name.
+    #[doc(hidden)]
+    pub fn names_a_map(&self) -> bool {
+        let model = self.dwarf();
+        (0..model.types().len()).any(|i| {
+            let name = model.type_name(TypeId(i as u32));
+            has_word(name, "map") || has_word(name, "unordered_map")
+        })
     }
 
     /// Which of calls, shapes, graph and dp are stored.
@@ -123,5 +178,24 @@ mod tests {
             assert!(s.analyse_calls(&Stop::after(s.rows() / 2)).is_none());
             assert_eq!(s.analysed(), [false; 4], "{name}");
         });
+    }
+
+    /// A pass of `fib` asks at each of its rows whether to stop. A skipped
+    /// one asks once.
+    #[test]
+    fn a_skipped_pass_reads_no_row_and_still_stops() {
+        let s = corpus::open("fib");
+        assert!(s.rows() > 1);
+        let once = || Stop::after(1);
+        assert!(shapes::confirm_shape_types_until(&s, &once()).is_none());
+        assert!(s.find_shapes_until(&once()).is_some());
+        assert!(s.find_shapes_until(&Stop::after(0)).is_none());
+
+        let lines = dp::source_lines(&s);
+        let stmts = dp::reassemble_statements(&lines);
+        assert!(dp::collect_keyed_writes_until(&s, &lines, &stmts, &once()).is_none());
+        let keyed = |stop| s.find_keyed_writes_until(&lines, &stmts, &stop);
+        assert!(keyed(once()).is_some_and(|k| k.is_empty()));
+        assert!(keyed(Stop::after(0)).is_none());
     }
 }

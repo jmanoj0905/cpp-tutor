@@ -21,9 +21,10 @@ impl Session {
             .get_or_init(|| graph::History::build(self))
     }
     pub fn shape_info(&self) -> &shapes::ShapeInfo {
-        self.analyses()
-            .shapes
-            .get_or_init(|| shapes::confirm_shape_types(self))
+        self.analyses().shapes.get_or_init(|| {
+            self.find_shapes_until(&Stop::default())
+                .expect("nothing stops it")
+        })
     }
     pub fn call_tree(&self) -> &calls::CallTree {
         self.analyses()

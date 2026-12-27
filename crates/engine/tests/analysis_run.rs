@@ -15,10 +15,11 @@ use engine::{
     stream::ModelStream,
     LiveSession, Session,
 };
-use runner::{Limits, LiveFiles};
+use runner::{record_compat, Lang, Limits, LiveFiles, Recording};
 use std::{
     collections::HashMap,
     fs,
+    path::PathBuf,
     sync::{Arc, Barrier},
     thread,
     time::{Duration, Instant},
@@ -256,20 +257,20 @@ fn stopping_midway_ends_soon() {
     }
 }
 
-/// `fib` while it records: at its first row, and half way.
-fn cut_runs() -> [Arc<Session>; 2] {
-    let dir = std::env::temp_dir().join(format!("cpp-analysis-run-{}", std::process::id()));
+/// A recording while it is made: at its first row, and half way.
+fn cut_runs(name: &str) -> [Arc<Session>; 2] {
+    let dir = std::env::temp_dir().join(format!("cpp-analysis-{name}-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("run.tlog");
-    let bytes = corpus::data("fib.tlog");
+    let bytes = corpus::data(&format!("{name}.tlog"));
     fs::write(&path, &bytes).unwrap();
     let files = LiveFiles {
-        exe: corpus::data("fib.exe"),
+        exe: corpus::data(&format!("{name}.exe")),
         log: fs::File::open(&path).unwrap(),
     };
     fs::remove_dir_all(&dir).unwrap();
-    let source = fs::read_to_string(corpus::source_of("fib")).unwrap();
-    let half = corpus::open("fib").rows() / 2;
+    let source = fs::read_to_string(corpus::source_of(name)).unwrap();
+    let half = corpus::open(name).rows() / 2;
     let mut live = LiveSession::new(source.into(), Arc::new(files), Limits::legacy());
     let mut at = 0;
     [1, half].map(|rows| {
@@ -283,7 +284,7 @@ fn cut_runs() -> [Arc<Session>; 2] {
 
 #[test]
 fn a_one_row_run_and_a_cut_run_are_analysed() {
-    let [first, half] = cut_runs();
+    let [first, half] = cut_runs("fib");
     assert_eq!(first.rows(), 1);
     assert!(half.rows() > 1 && !half.is_final());
     for s in [first, half] {
@@ -293,5 +294,220 @@ fn a_one_row_run_and_a_cut_run_are_analysed() {
         s.analyse_rest(&go).unwrap();
         assert_eq!(s.analysed(), [true; 4], "{at}");
         Direct::of(&s).check(&s, &at);
+    }
+}
+
+/// The keyed pass in full, whatever the types are named.
+fn keyed_writes(s: &Session) -> HashMap<String, KeyedTrack> {
+    let lines: Vec<String> = s.source().lines().map(str::to_owned).collect();
+    collect_keyed_writes(s, &lines, &reassemble_statements(&lines))
+}
+
+/// Checks that a pass that would be skipped finds nothing. Returns which
+/// are skipped: shapes, keyed tables.
+fn check_skips(name: &str, s: &Session) -> [bool; 2] {
+    let skipped = [!s.allocates(), !s.names_a_map()];
+    if skipped[0] {
+        let info = confirm_shape_types(s);
+        assert!(info.confirmed.is_empty(), "{name}: {:?}", info.confirmed);
+        assert!(info.first_seen.is_empty(), "{name}: {:?}", info.first_seen);
+        assert!(info.self_names.is_empty(), "{name}: {:?}", info.self_names);
+    }
+    if skipped[1] {
+        let keyed = keyed_writes(s);
+        assert!(keyed.is_empty(), "{name}: {:?}", keyed.keys());
+    }
+    skipped
+}
+
+#[test]
+fn skipping_changes_nothing() {
+    let mut taken = HashMap::new();
+    corpus::recordings(|name, s| {
+        taken.insert(name.to_owned(), check_skips(name, s));
+    });
+    assert_eq!(taken["fib"], [true, true]);
+    // Neither is always taken.
+    assert!(taken.values().any(|t| !t[0]), "every shape pass is skipped");
+    assert!(taken.values().any(|t| !t[1]), "every keyed pass is skipped");
+}
+
+#[test]
+#[ignore = "Docker recording and the analysis snapshot"]
+fn skipping_changes_nothing_in_any_program() {
+    corpus::programs(|name, s| {
+        check_skips(name, s);
+    });
+    let home = PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));
+    for name in ["runaway", "fib22"] {
+        let dir = home.join(format!(".cache/cpp-tutor/analysis-snapshot/scale--{name}"));
+        let s = Session::open(&Recording {
+            exe: dir.join("usercode.exe"),
+            log: dir.join("run.tlog"),
+            dir,
+            compile_error: None,
+            end_error: None,
+            stages: None,
+            limits: Limits::raised(),
+            stopped: None,
+        })
+        .unwrap();
+        assert_eq!(check_skips(name, &s), [true, true], "{name}");
+    }
+}
+
+#[test]
+fn a_growing_run_is_asked_again() {
+    let [first, half] = cut_runs("heap_interior");
+    assert!(!first.allocates(), "nothing was allocated by the first row");
+    assert!(first.shape_info().first_seen.is_empty());
+    assert!(half.allocates());
+    assert!(!half.shape_info().first_seen.is_empty());
+}
+
+fn record(source: &str) -> Session {
+    let rec = record_compat(source, Lang::Cpp, "").unwrap();
+    assert!(rec.compile_error.is_none(), "{:?}", rec.compile_error);
+    Session::open(&rec).unwrap()
+}
+
+#[test]
+#[ignore = "Docker recording"]
+fn programs_that_must_not_be_skipped() {
+    let shaped = [
+        (
+            "linked by void*",
+            "struct N { int v; void* next; };
+int main() {
+    N* a = new N{1, nullptr};
+    N* b = new N{2, a};
+    N* c = new N{3, b};
+    return c->v;
+}
+",
+        ),
+        (
+            "a block of the pool's size",
+            "#include <cstdlib>
+struct N { int v; N* next; };
+int main() {
+    N* a = (N*)malloc(72704);
+    a[0] = {1, &a[1]};
+    a[1] = {2, &a[2]};
+    a[2] = {3, nullptr};
+    int v = a->next->v;
+    return v;
+}
+",
+        ),
+        (
+            "allocated before main",
+            "struct N { int v; N* next; };
+struct Holder {
+    N* head;
+    Holder() { head = new N{7, nullptr}; }
+};
+Holder h;
+int main() {
+    int v = h.head->v;
+    return v;
+}
+",
+        ),
+        (
+            "all freed",
+            "struct N { int v; N* next; };
+int main() {
+    N* a = new N{1, nullptr};
+    N* b = new N{2, a};
+    int v = b->next->v;
+    delete b;
+    delete a;
+    return v;
+}
+",
+        ),
+    ];
+    for (name, source) in shaped {
+        let s = record(source);
+        assert!(s.allocates(), "{name}");
+        let direct = confirm_shape_types(&s);
+        assert!(!direct.first_seen.is_empty(), "{name}: nothing to lose");
+        // One node alone is never confirmed as a list.
+        let list = name != "allocated before main";
+        assert_eq!(!direct.confirmed.is_empty(), list, "{name}");
+        s.analyse_rest(&Stop::default()).unwrap();
+        assert_eq!(s.shape_info().confirmed, direct.confirmed, "{name}");
+        assert_eq!(s.shape_info().first_seen, direct.first_seen, "{name}");
+    }
+
+    let s = record(
+        "#include <map>
+int read(std::map<int, int>::iterator it) { return it == std::map<int, int>::iterator(); }
+int main() { return read({}); }
+",
+    );
+    assert!(s.names_a_map(), "iterator");
+
+    let keyed = [
+        (
+            "auto",
+            "#include <unordered_map>
+int main() {
+    auto dp = std::unordered_map<int, int>{};
+    dp[0] = 1;
+    dp[1] = 1;
+    dp[2] = dp[1] + dp[0];
+    return dp[2];
+}
+",
+        ),
+        (
+            "member",
+            "#include <map>
+struct Memo { std::map<int, int> dp; };
+int main() {
+    Memo m;
+    m.dp[0] = 1;
+    m.dp[1] = 1;
+    m.dp[2] = m.dp[1] + m.dp[0];
+    return m.dp[2];
+}
+",
+        ),
+        (
+            "typedef",
+            "#include <map>
+typedef std::map<int, int> M;
+int main() {
+    M dp;
+    dp[0] = 1;
+    dp[1] = 1;
+    dp[2] = dp[1] + dp[0];
+    return dp[2];
+}
+",
+        ),
+    ];
+    for (name, source) in keyed {
+        let s = record(source);
+        assert!(s.names_a_map(), "{name}");
+        let direct = keyed_writes(&s);
+        // The decoder does not yet see through a typedef'd map.
+        if name != "typedef" {
+            assert_eq!(direct.len(), 1, "{name}");
+        }
+        s.analyse_rest(&Stop::default()).unwrap();
+        let tables = s.dp().tables.iter();
+        let stored: HashMap<_, _> = tables.filter(|(_, t)| t.keyed).collect();
+        assert_eq!(stored.len(), direct.len(), "{name}");
+        for (id, track) in &direct {
+            // Merging works this one out afterwards.
+            let want = TrackedTable {
+                from_other_key: stored[id].from_other_key,
+                ..track.base.clone()
+            };
+            assert_eq!(stored[id], &want, "{name}");
+        }
     }
 }

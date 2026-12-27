@@ -798,7 +798,7 @@ fn word_angle(t: &str, w: &str, boundary: bool) -> bool {
 }
 
 /// `/\bw\b/`.
-fn has_word(t: &str, w: &str) -> bool {
+pub(crate) fn has_word(t: &str, w: &str) -> bool {
     let b = t.as_bytes();
     t.match_indices(w).any(|(i, _)| {
         let e = i + w.len();
