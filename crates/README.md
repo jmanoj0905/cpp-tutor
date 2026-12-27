@@ -110,12 +110,31 @@ a cached run or adopts one still recording. Nothing changes on screen until
 Visualize. A background run stops after 15 s unless Visualize adopts it.
 
 **Steps while recording**: a run that takes longer than a moment shows its
-steps as they arrive. The controls work at once. When the recording ends the
-call tree comes first, then the other analyses (shapes, graphs, DP tables).
-Once they have run for 300 ms, `Analysing…` stands after the tabs until they
-are done. A run stops at 200,000
+steps as they arrive. The controls work at once. A run stops at 200,000
 steps, or at 2,500 calls open at once. `maxSteps` and `displayCap` in the
 settings file lower the limits.
+
+**How a run is analysed**: when the recording ends, a background thread reads
+the whole run.
+
+1. The call tree comes first, and can be used while the rest goes on.
+2. Four passes then run side by side: linked shapes, graphs, DP arrays and DP
+   maps. A pass is skipped when it cannot find anything: shapes when the
+   program never allocates, DP maps when no type is a map.
+3. Last, each DP table's reads and dependencies are worked out, one table
+   after another.
+
+Once this has run for 300 ms, `Analysing…` stands after the tabs until it is
+done. Editing, rerunning or closing the run stops it, and nothing half done
+is kept.
+
+Most of the time goes into decoding the program's variables at every step.
+While the same calls are open, a pass rewrites only the numbers that changed,
+and decodes everything again when a pointer, a size or a heap block did. At a
+call or a return it keeps the callers' frames and decodes only the others, so
+the cost hardly grows with the depth of a recursion. That works for plain
+data only: with a pointer or a container in the globals or in an open frame,
+every call and return decodes all frames again.
 
 Settings and recent commands live in
 `~/Library/Application Support/cpp-tutor/settings.json`. The app records
