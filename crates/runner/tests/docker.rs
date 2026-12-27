@@ -498,3 +498,28 @@ fn speculative_runs_respect_cache_cap() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn threads_are_recorded_to_the_end() {
+    let _guard = DOCKER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let src = "#include <thread>\n#include <cstdio>\nvoid work(int n) {\n  int twice = n * 2;\n  \
+               printf(\"%d\\n\", twice);\n}\nint main() {\n  std::thread a(work, 1), b(work, 2);\n  \
+               a.join();\n  b.join();\n}\n";
+    let begun = std::time::Instant::now();
+    let limits = runner::Limits {
+        wall: std::time::Duration::from_secs(30),
+        ..runner::Limits::raised()
+    };
+    let rec = runner::record_with(src, Lang::Cpp, "", &limits).unwrap();
+    assert!(begun.elapsed() < std::time::Duration::from_secs(25));
+    let log = observable_log(&rec.log);
+    assert_eq!(log.last(), Some(&Observable::End(0)));
+    let on = |line| {
+        log.iter()
+            .filter(|r| matches!(r, Observable::Step(l, _) if *l == line))
+            .count()
+    };
+    assert!(on(5) >= 2, "both threads' steps");
+}

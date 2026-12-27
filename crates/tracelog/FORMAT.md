@@ -157,8 +157,9 @@ order, everything up to and including STEP `i`:
 - **Stack re-marking.** Memcheck re-marks newly allocated stack as undefined
   without any guest store. So at each written STEP the recorder also dirties
   `[sp - redzone, previous step's sp - redzone)` when the stack grew (red
-  zone: 128 bytes on amd64, 0 on arm64), and at the first STEP everything
-  from `sp - redzone` to the top of the stack (capped at 256 KiB, for the
+  zone: 128 bytes on amd64, 0 on arm64). At the first STEP, and at one of
+  another thread than the last STEP's, it is everything from `sp - redzone`
+  to the top of the stack (capped at 256 KiB, for the
   argv/env the core set up).
 
 ## STEP writing and `MAX_STEPS`

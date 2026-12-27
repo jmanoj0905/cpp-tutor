@@ -71,6 +71,9 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 # 0004-saved-register: the log is version 3. A STEP also carries x19 / rbx
 #        when it changed: GCC keeps the address of a local that is returned
 #        by value there, and nothing else says where such a local is.
+#
+# 0005-threads: each thread has its own stack. Measuring from one thread's SP
+#        to another's marked the gigabytes between them, and never ended.
 COPY patches/ /tmp/patches/
 RUN set -e; for p in /tmp/patches/*.patch; do \
       echo "applying $p"; patch -p1 --fuzz=0 -d /src/valgrind < "$p"; \
