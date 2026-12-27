@@ -61,7 +61,7 @@ fn rss() -> u64 {
 
 /// Longest from Visualize until everything is analysed.
 const ANALYSED: [(&str, Duration); 2] = [
-    ("runaway", Duration::from_millis(6500)),
+    ("runaway", Duration::from_secs(2)),
     ("fib22", Duration::from_secs(3)),
 ];
 /// Longest until nothing of a run is left once it is dropped.
