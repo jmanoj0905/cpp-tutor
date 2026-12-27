@@ -341,7 +341,10 @@ fn lost_library_location(old: &str, new: &str) -> bool {
     let library = ["in /usr/lib/", "in /lib/"]
         .iter()
         .any(|dir| new_place.starts_with(dir))
-        && new_place.contains(".so");
+        && new_place
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.ends_with(".so") || name.contains(".so."));
     old_what == new_what && library_source && library
 }
 
@@ -3222,6 +3225,22 @@ mod tests {
         // Never the other way round, and never another line of the library.
         assert!(!agree("by 0x1: raise (in /usr/lib/x/libc.so.6)", raise));
         assert!(!agree(raise, "by 0x2: raise (raise.c:27)"));
+        // Only a shared library: the name ends in `.so` or has a version after it.
+        assert!(agree(raise, "by 0x2: raise (in /usr/lib/x/libsolver.so)"));
+        for other in ["libsolver.a", "foo.sock", "x.so.d/tool", "libc.sound"] {
+            let new = format!("by 0x2: raise (in /usr/lib/x/{other})");
+            assert!(!agree(raise, &new), "{other}");
+        }
+        // A function's name may have parentheses of its own.
+        let call = "by 0x1: std::function<void (int)>::operator()(int) const";
+        assert!(agree(
+            &format!("{call} (std_function.h:591)"),
+            &format!("{call} {LIBC}")
+        ));
+        assert!(!agree(
+            &format!("{call} (std_function.h:591)"),
+            &format!("by 0x1: std::function<void (long)>::operator()(int) const {LIBC}")
+        ));
         // Not a backtrace line.
         assert!(!agree("raise (raise.c:26)", &format!("raise {LIBC}")));
 
@@ -3230,5 +3249,10 @@ mod tests {
         assert!(agree(&two, &format!("by 0x2: raise {LIBC}\n{main}")));
         assert!(!agree(&two, raise));
         assert!(!agree(raise, &two));
+        // One line's excuse does not cover another line's change.
+        assert!(!agree(
+            &two,
+            &format!("by 0x2: raise {LIBC}\nby 0x1: main (usercode.cpp:23)")
+        ));
     }
 }
