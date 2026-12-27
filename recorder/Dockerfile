@@ -60,6 +60,12 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #        default). The log is flushed while the program runs, so the host
 #        can show its first steps early, and a failed write ends the run
 #        instead of leaving a hole.
+#
+# 0003-user-text-only: an IMark's file is looked up only for code that may be
+#        the program's own. Code mapped from any other file than the
+#        executable is a library's and gets no lookup, which saves every run
+#        about 20 ms. If the executable is not known, or the code is not
+#        mapped from a file, the lookup is done as before.
 COPY patches/ /tmp/patches/
 RUN set -e; for p in /tmp/patches/*.patch; do \
       echo "applying $p"; patch -p1 --fuzz=0 -d /src/valgrind < "$p"; \

@@ -1,0 +1,70 @@
+diff --git a/memcheck/mc_include.h b/memcheck/mc_include.h
+--- a/memcheck/mc_include.h
++++ b/memcheck/mc_include.h
+@@ -151,6 +151,9 @@
+ extern HChar MC_(rec_source_filename)[256];
+ extern const HChar* MC_(rec_log_path);
+ extern Int   MC_(rec_max_steps);
++/* The file the program's executable is mapped from, once it is known. */
++extern Bool  MC_(rec_exe_known);
++extern ULong MC_(rec_exe_dev), MC_(rec_exe_ino);
+ void MC_(rec_init) ( void );
+ void MC_(rec_fini) ( void );
+ void MC_(rec_mark_range) ( Addr a, SizeT len );
+diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
+--- a/memcheck/mc_recorder.c
++++ b/memcheck/mc_recorder.c
+@@ -40,6 +40,8 @@
+ /* Raw-instruction cap: every instrumented user-code IMark counts, exactly
+    as the old tracer's MAX_STEPS in mc_translate.c. */
+ Int MC_(rec_max_steps) = 30000;
++Bool  MC_(rec_exe_known) = False;
++ULong MC_(rec_exe_dev) = 0, MC_(rec_exe_ino) = 0;
+ 
+ #define REC_TAG_STEP      1
+ #define REC_TAG_ALLOC     2
+@@ -565,6 +567,7 @@
+    return b;
+ }
+ 
++/* Also remembers which file the executable is, for rec_instrument_imark. */
+ static ULong rec_load_base ( const HChar* exe )
+ {
+    static Addr starts[1024];
+@@ -576,6 +579,9 @@
+       if (seg == NULL || seg->kind != SkFileC || seg->offset != 0) continue;
+       fn = VG_(am_get_filename)(seg);
+       if (fn == NULL || VG_(strcmp)(rec_basename(fn), want) != 0) continue;
++      MC_(rec_exe_dev)   = seg->dev;
++      MC_(rec_exe_ino)   = seg->ino;
++      MC_(rec_exe_known) = True;
+       /* e_type (u16 at offset 16): ET_EXEC is 2. */
+       if (!VG_(am_is_valid_for_client)(seg->start, 18, VKI_PROT_READ))
+          return 0;
+diff --git a/memcheck/mc_translate.c b/memcheck/mc_translate.c
+--- a/memcheck/mc_translate.c
++++ b/memcheck/mc_translate.c
+@@ -38,6 +38,7 @@
+ #include "pub_tool_mallocfree.h"
+ #include "pub_tool_libcbase.h"
+ 
++#include "pub_tool_aspacemgr.h"   // cpp-tutor recorder: whose code it is
+ #include "pub_tool_debuginfo.h"   // cpp-tutor recorder: file/line lookup
+ #include "pub_tool_guest.h"       // cpp-tutor recorder: register offsets
+ #include "mc_include.h"
+@@ -8931,7 +8932,15 @@
+    DiEpoch      ep = VG_(current_DiEpoch)();
+    IRAtom      *ret, *sp, *fp;
+    IRDirty*     di;
++   NSegment const* seg;
+ 
++   /* A library's code is never the program's source, and asking for its file
++      is slow. When in doubt, ask. */
++   seg = VG_(am_find_nsegment)(ip);
++   if (MC_(rec_exe_known) && seg != NULL && seg->kind == SkFileC
++       && (seg->dev != MC_(rec_exe_dev) || seg->ino != MC_(rec_exe_ino)))
++      return;
++
+    if (!VG_(get_filename)(ep, ip, &file)
+        || !VG_STREQ(file, MC_(rec_source_filename)))
+       return;
