@@ -50,6 +50,7 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - Steps are counted from 1 everywhere, line numbers are normal by default, and settings are kept.
 - Step always moves one step. Breakpoints have their own buttons, and Over and Out cross a call.
 - Every compile error is listed, with its line and a hint, and the list stays while the program is corrected.
+- The call tree shows before the other analyses are done, and the tabs say `Analysing…` until the rest is in.
 
 Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap.
 

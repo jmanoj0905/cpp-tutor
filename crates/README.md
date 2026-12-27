@@ -41,8 +41,9 @@ dir's `timings` file.
 `tests/scale` at the raised limits and prints the log size per step, how fast
 the engine keeps up with a growing log, opening, jumping between far apart
 steps, each whole-trace analysis, and memory. `app/tests/long_runs.rs` times
-the window on the same programs: the first step while recording, and frames
-in every view. `tests/scale/runaway.cpp` (never reaches its base case) and `tests/scale/fib22.cpp` (57,313 calls) are the two extra programs it reads.
+the window on the same programs: the first step while recording, frames in
+every view, when the call tree and the other analyses are in, and how soon
+they end once the run is left. `tests/scale/runaway.cpp` (never reaches its base case) and `tests/scale/fib22.cpp` (57,313 calls) are the two extra programs it reads.
 
 The release CLI's `bench` command also measures calls, shapes and graph
 history, DP detection, reads and cones, per-step views, and total background
@@ -109,8 +110,9 @@ a cached run or adopts one still recording. Nothing changes on screen until
 Visualize. A background run stops after 15 s unless Visualize adopts it.
 
 **Steps while recording**: a run that takes longer than a moment shows its
-steps as they arrive. The controls work at once; analyses (shapes, graphs, DP
-tables, the call tree) appear when the recording ends. A run stops at 200,000
+steps as they arrive. The controls work at once. When the recording ends the
+call tree comes first, then the other analyses (shapes, graphs, DP tables);
+the tabs say `Analysing…` while they take longer than a moment. A run stops at 200,000
 steps, or at 2,500 calls open at once. `maxSteps` and `displayCap` in the
 settings file lower the limits.
 
