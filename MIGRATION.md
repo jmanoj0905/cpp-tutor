@@ -53,6 +53,18 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - The call tree shows before the other analyses are done, and `Analysing…` stands after the tabs once the analyses have run for 300 ms, until the rest is in.
 - In a crash or memory error, the C library's own frames name the library instead of a source file and line: `raise (in /usr/lib/…/libc.so.6)`, not `raise (raise.c:26)`. The program's own frames keep their file and line. In return every run is about 60 ms faster.
 
+### Since 0.2.1
+
+- A program that reads input gets an input field, and says when it read past the end of what was typed there. Programs that start threads finish recording.
+- The variable a function returns shows while the function runs, and a local whose line has not run yet is "not set yet". Containers inside containers and pairs inside pairs show all they hold, also while a loop goes through them.
+- Arrays, and the rows and columns of tables, carry the names of the variables that point into them, such as `l`, `r` and `mid`, or the `top` of a stack. *Mark indices on arrays* in the command palette turns this off.
+- In a set, a map or a heap only the new item lights up, not the ones that moved. A string that is replaced lights up whole.
+- Doubly linked and multilevel lists are drawn as lists, in rows that fit the pane, and nodes keep their places when links are turned around. Trie nodes show their letters.
+- The Graph tab keeps to one subject for a run, and marks the node, cell or edge the program is at. Hand-written heaps and graphs of objects have a tab too.
+- Calls are labelled with what they were given: values, `{10}` for a node, and the name of a table that is only passed along. Folded callers show first the arguments that differ.
+- The table view (`⇄ dp`) is offered only where the program works entries out from other entries or keeps what a call found.
+- `auto [a, b]` shows `a` and `b` as variables.
+
 Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap.
 
 ## Reproduce the checks
