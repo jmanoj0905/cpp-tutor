@@ -848,12 +848,18 @@ impl Session {
         )
     }
 
-    /// Whether rows `i` and `j` show the same variables of the same frames,
-    /// each read from its own row's step. A new frame, a snapped prologue or
+    /// Whether rows `i` and `j` show the same variables of the same frames, in
+    /// the same places, each read from its own row's step. A new frame, a snapped prologue or
     /// a lexical scope transition can expose new tables even when the
     /// backing bytes did not change. A caller's scope goes by where it made
     /// its call, which memory does not always tell: a leaf function keeps
     /// its return address in a register.
+    ///
+    /// The places can depend on the instruction too. Callers are safe: their
+    /// keys hold the pc, so equal ones are at the same instruction. The top
+    /// frame moves on. If its variables have location lists, only the same
+    /// instruction will do. Its frame base nearly always has one, as DWARF 2
+    /// follows the stack pointer that way, so there the entries are compared.
     pub(crate) fn same_scope_between(&self, i: usize, j: usize) -> bool {
         let (a, b) = (self.row(i), self.row(j));
         let (x, y) = (&a.frames, &b.frames);
@@ -866,15 +872,15 @@ impl Session {
         let Some(func) = x.top.func else { return false };
         let first = self.trace.step(a.raw as usize);
         let next = self.trace.step(b.raw as usize);
-        let vars = |pc| {
-            self.program
-                .model
-                .vars_in_scope(func, pc)
-                .map(std::ptr::from_ref)
-        };
+        let model = &self.program.model;
+        let of = model.func(func);
+        let vars = |pc| model.vars_in_scope(func, pc).map(std::ptr::from_ref);
         first.sp == next.sp
             && first.fp == next.fp
-            && (first.ip == next.ip || vars(first.ip).eq(vars(next.ip)))
+            && (first.ip == next.ip
+                || !of.vars_move
+                    && of.frame_base.at(first.ip) == of.frame_base.at(next.ip)
+                    && vars(first.ip).eq(vars(next.ip)))
     }
 
     pub fn source(&self) -> &str {

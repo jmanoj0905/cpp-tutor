@@ -839,9 +839,12 @@ impl<'d, 'a> Builder<'d, 'a> {
         let lo = ranges.iter().map(|r| r.0).min().unwrap();
         let hi = ranges.iter().map(|r| r.1).max().unwrap();
         let first = self.m.scopes.len() as u32;
+        let first_var = self.m.vars.len();
         let mut nested = Vec::new();
         self.block(unit, node, &ranges, &mut nested)?;
         let scopes = first..self.m.scopes.len() as u32;
+        let mut own = self.m.vars[first_var..].iter();
+        let vars_move = own.any(|v| matches!(v.loc, LocExpr::List(_)));
         self.m.funcs.push(Func {
             name,
             linkage_name,
@@ -850,6 +853,7 @@ impl<'d, 'a> Builder<'d, 'a> {
             frame_base,
             ret,
             scopes,
+            vars_move,
         });
         // Functions nested in this one get their own contiguous scope range.
         for off in nested {

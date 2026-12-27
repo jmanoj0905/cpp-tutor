@@ -37,6 +37,9 @@ pub struct Func {
     /// Indexes the model's scope table: the function body first, then its
     /// lexical blocks in DIE pre-order.
     pub scopes: Range<u32>,
+    /// Whether some variable of it has a location list: a place that depends
+    /// on the instruction, or none at some. Unoptimized code has none.
+    pub vars_move: bool,
 }
 
 /// One address range of a function body or lexical block, and the variables
