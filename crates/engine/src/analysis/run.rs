@@ -14,6 +14,11 @@ use std::thread;
 
 impl Session {
     /// The call tree, for a background thread. `None`: stopped.
+    ///
+    /// The accessors ([`call_tree`](Self::call_tree) and the like) build on
+    /// demand and cannot be stopped, and this waits for one that is already
+    /// building the same value, stopped or not. So whoever runs this must not
+    /// ask an accessor for the tree before it is stored.
     pub fn analyse_calls(&self, stop: &Stop) -> Option<&calls::CallTree> {
         store(&self.analyses().calls, || {
             calls::build_call_tree_until(self, stop)
@@ -22,6 +27,11 @@ impl Session {
 
     /// Shapes, graph history, DP tables, then each candidate's reads and
     /// cone, for a background thread. `None`: stopped with some of it missing.
+    ///
+    /// The accessors ([`shape_info`](Self::shape_info) and the like) build on
+    /// demand and cannot be stopped, and this waits for one that is already
+    /// building the same value, stopped or not. So whoever runs this must not
+    /// ask an accessor for any of these before it is stored.
     pub fn analyse_rest(&self, stop: &Stop) -> Option<()> {
         let a = self.analyses();
         let lines = dp::source_lines(self);

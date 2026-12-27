@@ -7,6 +7,7 @@ use crate::{
     settings::{FontSize, LineNumbers, Settings},
 };
 use eframe::egui::Context;
+use engine::analysis::Stop;
 use runner::{CancelToken, EnvStatus, Lang, RecordRequest, WallLimit};
 use std::{
     path::PathBuf,
@@ -50,20 +51,32 @@ pub struct Palette {
     pub pointer: Option<Option<eframe::egui::Pos2>>,
 }
 /// A detached build can finish after the user stops. Dropping the receiver
-/// discards its result and never joins a worker on the UI thread.
+/// discards its result and never joins a worker on the UI thread. It also
+/// tells the build that nobody waits for it any more.
 pub struct Background<T> {
     rx: std::sync::mpsc::Receiver<T>,
+    stop: Stop,
     value: Option<T>,
     pub failed: bool,
 }
 impl<T: Send + 'static> Background<T> {
     pub fn start(build: impl FnOnce() -> T + Send + 'static) -> Self {
+        Self::stoppable(move |_| Some(build()))
+    }
+    /// A build that looks at the flag now and then, and gives up with `None`
+    /// once it is set.
+    pub fn stoppable(build: impl FnOnce(&Stop) -> Option<T> + Send + 'static) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
+        let stop = Stop::default();
+        let flag = stop.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(build());
+            if let Some(value) = build(&flag) {
+                let _ = tx.send(value);
+            }
         });
         Self {
             rx,
+            stop,
             value: None,
             failed: false,
         }
@@ -77,6 +90,11 @@ impl<T: Send + 'static> Background<T> {
             }
         }
         self.value.as_ref()
+    }
+}
+impl<T> Drop for Background<T> {
+    fn drop(&mut self) {
+        self.stop.set()
     }
 }
 
@@ -137,26 +155,53 @@ pub struct Panels {
     pub shape_step: Option<usize>,
     pub graph: crate::views::graph_panel::State,
     pub work: Option<Background<Found>>,
+    /// Brings `has_recursion` once the call tree is built, long before the
+    /// rest of `work`.
+    pub early: Option<std::sync::mpsc::Receiver<bool>>,
+    /// The call tree is built. Before this nothing here may ask the session
+    /// for it: that would build it on the UI thread.
+    pub calls_ready: bool,
+    /// The same for the shapes, the graph history and the DP tables.
     pub ready: bool,
+    /// When `analyse` started.
+    pub began: Option<Instant>,
 }
 impl Panels {
-    /// Starts the whole-trace analyses, which need the finished run. What
-    /// the user has opened or dragged stays.
+    /// Starts the whole-trace analyses, which need the finished run: the
+    /// call tree first, as it takes the least. What the user has opened or
+    /// dragged stays.
     fn analyse(&mut self, session: std::sync::Arc<engine::Session>) {
-        self.work = Some(Background::start(move || {
-            let recursion = session.call_tree().has_recursion;
-            session.shape_info();
-            session.graph_history();
-            let dp = session.dp();
-            for c in dp.dp_candidates() {
-                dp.read_steps(&session, c);
-                dp.cone(&session, c);
-            }
-            Found {
+        let (early, arrived) = std::sync::mpsc::channel();
+        self.early = Some(arrived);
+        self.began = Some(Instant::now());
+        self.work = Some(Background::stoppable(move |stop| {
+            let recursion = session.analyse_calls(stop)?.has_recursion;
+            let _ = early.send(recursion);
+            session.analyse_rest(stop)?;
+            Some(Found {
                 graph: graph_available(&session),
                 recursion,
-            }
+            })
         }));
+    }
+    /// Takes what the analyses have found by now.
+    fn poll(&mut self, ctx: &Context) {
+        // Asked before `early`: once the work has ended, however it did, a
+        // tree it announced is there to take. No later frame may come.
+        let found = self.work.as_mut().and_then(|w| w.poll().copied());
+        if let Some(recursion) = self.early.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.found.recursion = recursion;
+            self.calls_ready = true;
+            self.early = None;
+        }
+        if let Some(found) = found {
+            self.found = found;
+            self.calls_ready = true;
+            self.ready = true;
+            self.work = None;
+        } else if self.work.as_ref().is_some_and(|w| !w.failed) {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
     }
     /// `openTab`: switches the panel; opening Call Tree clears its dot.
     pub fn open(&mut self, view: View) {
@@ -484,15 +529,7 @@ impl AppState {
                 _ => {}
             }
         }
-        if let Some(work) = self.panels.work.as_mut() {
-            if let Some(found) = work.poll() {
-                self.panels.found = *found;
-                self.panels.ready = true;
-                self.panels.work = None;
-            } else if !work.failed {
-                ctx.request_repaint_after(Duration::from_millis(16));
-            }
-        }
+        self.panels.poll(ctx);
         if self.run.busy() {
             ctx.request_repaint_after(Duration::from_millis(60))
         }
@@ -586,6 +623,8 @@ impl AppState {
         self.recorded = None;
         self.indexed = None;
         self.focus = false;
+        // Ends the last run's analyses: they would slow this one down.
+        self.panels = Panels::default();
         self.frames = Frames::default();
         self.output = Default::default();
         let t = Instant::now();

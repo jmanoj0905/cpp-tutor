@@ -3,12 +3,12 @@
 use cpp_tutor_app::{
     keymap::Action,
     live::{follow, Feed},
-    run::{reduce, Effect, RunEvent, RunState},
-    state::{AppState, View},
+    run::{reduce, Effect, RunEvent, RunState, Speculation},
+    state::{AppState, Background, Found, View},
     views::{editor_pane::Editor, root},
 };
-use eframe::egui::{pos2, vec2, Context, RawInput, Rect};
-use engine::{LiveSession, Session};
+use eframe::egui::{pos2, vec2, Context, RawInput, Rect, Shape};
+use engine::{analysis::Stop, LiveSession, Session};
 use runner::{
     CancelToken, EnvStatus, Growth, Lang, Limits, LiveFiles, RecordError, RecordRequest, Recording,
     StopReason,
@@ -17,7 +17,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -105,13 +105,18 @@ fn paint(ctx: &Context, s: &mut AppState, e: &mut Editor) -> String {
     };
     // Whatever Docker says on this machine is not on screen.
     s.env = Some(EnvStatus::Ready);
-    let _ = ctx.run(input, |ctx| root::show(ctx, s, e));
-    let text = s
+    let drawn = ctx.run(input, |ctx| root::show(ctx, s, e));
+    let mut text = s
         .scene
         .take()
         .into_iter()
         .filter_map(|n| n.text)
         .collect::<Vec<_>>();
+    // Plain labels are not in the scene.
+    text.extend(drawn.shapes.iter().filter_map(|s| match &s.shape {
+        Shape::Text(t) => Some(t.galley.text().to_owned()),
+        _ => None,
+    }));
     text.join("|")
 }
 
@@ -131,8 +136,10 @@ fn steps_show_while_recording_and_the_rest_joins_them() {
     assert!(text.contains("Stop"), "{text}");
     // Analyses need the whole run.
     s.act(Action::ToggleTree);
-    paint(&ctx, &mut s, &mut ed);
-    assert!(!s.panels.ready && s.panels.work.is_none());
+    let text = paint(&ctx, &mut s, &mut ed);
+    assert!(text.contains("Updating…"), "{text}");
+    assert!(!s.panels.calls_ready && !s.panels.ready && s.panels.work.is_none());
+    assert_eq!(parts[0].analysed(), [false; 4], "built on the UI thread");
     s.act(Action::ToggleTree);
     // Growing never moves the player.
     s.player.next();
@@ -157,6 +164,132 @@ fn steps_show_while_recording_and_the_rest_joins_them() {
     let text = paint(&ctx, &mut s, &mut ed);
     assert!(text.contains("never reached"), "{text}");
     assert!(!text.contains("Recording…"), "{text}");
+    // The tree is stored by the time it is announced.
+    assert!(s.panels.began.is_some());
+    let early = s.panels.early.take().unwrap();
+    let recursion = early.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(whole.analysed()[0]);
+    assert_eq!(recursion, whole.call_tree().has_recursion);
+    // The end of the work brings the tree too, announced or not.
+    let t = Instant::now();
+    while !s.panels.ready {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+        s.poll(&ctx);
+    }
+    assert!(s.panels.calls_ready && s.panels.work.is_none());
+    assert_eq!(whole.analysed(), [true; 4]);
+}
+
+/// An app showing a finished run of which only the call tree is there, and
+/// what lets `work`, the rest of its analyses, go on.
+fn tree_only(
+    work: impl FnOnce() -> Found + Send + 'static,
+) -> (Context, AppState, Editor, Arc<Session>, mpsc::Sender<()>) {
+    let (ctx, mut s, ed) = app();
+    s.run = RunState::Indexing;
+    s.dispatch(RunEvent::Indexed(Ok(sessions().1)));
+    // Entering the trace analyses that session. This one is left alone.
+    let session = sessions().1;
+    session.analyse_calls(&Stop::default()).unwrap();
+    s.run = RunState::Ready(session.clone());
+    let (go, wait) = mpsc::channel::<()>();
+    s.panels.work = Some(Background::start(move || {
+        let _ = wait.recv();
+        work()
+    }));
+    let (early, arrived) = mpsc::channel();
+    early.send(true).unwrap();
+    s.panels.early = Some(arrived);
+    (ctx, s, ed, session, go)
+}
+
+/// The box of `main`, whose name alone is in the source as well.
+fn shows_tree(text: &str) -> bool {
+    text.split('|').any(|t| t == "main()")
+}
+
+#[test]
+fn call_tree_opens_before_the_other_analyses() {
+    let (ctx, mut s, mut ed, session, _go) = tree_only(Found::default);
+    s.poll(&ctx);
+    assert!(s.panels.calls_ready && !s.panels.ready);
+    assert!(s.panels.tree_dot());
+    s.panels.open(View::CallTree);
+    let text = paint(&ctx, &mut s, &mut ed);
+    assert!(shows_tree(&text) && !text.contains("Updating…"), "{text}");
+    s.panels.open(View::Memory);
+    s.rendered = false;
+    paint(&ctx, &mut s, &mut ed);
+    assert!(s.rendered);
+    let built = [true, false, false, false];
+    assert_eq!(session.analysed(), built, "built on the UI thread");
+}
+
+#[test]
+fn call_tree_survives_a_failed_analysis() {
+    let (ctx, mut s, mut ed, session, go) = tree_only(|| panic!("a pass failed"));
+    go.send(()).unwrap();
+    let t = Instant::now();
+    while !s.panels.work.as_ref().unwrap().failed {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+        s.poll(&ctx);
+    }
+    assert!(s.panels.calls_ready && !s.panels.ready);
+    s.panels.open(View::CallTree);
+    let text = paint(&ctx, &mut s, &mut ed);
+    assert!(shows_tree(&text), "{text}");
+    assert!(!text.contains("Analysis failed"), "{text}");
+    assert_eq!(session.analysed(), [true, false, false, false]);
+    // One that failed before the tree was there says so.
+    s.panels.calls_ready = false;
+    let text = paint(&ctx, &mut s, &mut ed);
+    assert!(text.contains("Analysis failed"), "{text}");
+}
+
+#[test]
+fn leaving_a_run_stops_its_analysis() {
+    let whole = sessions().1;
+    let leave: [(&str, fn(&mut AppState, Arc<Session>)); 3] = [
+        ("back to the code", |s, _| s.act(Action::Stop)),
+        ("another run", |s, next| {
+            s.run = RunState::Indexing;
+            s.dispatch(RunEvent::Indexed(Ok(next)))
+        }),
+        // Before the new run has a step to show. It adopts one recorded
+        // ahead, so that nothing is recorded here.
+        ("the same again", |s, _| {
+            let req = RecordRequest {
+                limits: s.settings.limits(),
+                ..request()
+            };
+            s.spec = Some(Speculation {
+                key: runner::run_key_for(&req, ""),
+                id: 1,
+                done: false,
+            });
+            s.act(Action::Visualize);
+            assert!(matches!(s.run, RunState::Recording));
+        }),
+    ];
+    for (how, leave) in leave {
+        let (_ctx, mut s, _ed) = app();
+        s.run = RunState::Indexing;
+        s.dispatch(RunEvent::Indexed(Ok(whole.clone())));
+        assert!(s.trace());
+        let (tx, stopped) = mpsc::channel();
+        s.panels.work = Some(Background::stoppable(move |stop| {
+            while !stop.is_set() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            tx.send(()).unwrap();
+            None
+        }));
+        leave(&mut s, whole.clone());
+        let signal = stopped.recv_timeout(Duration::from_millis(100));
+        assert!(signal.is_ok(), "{how}");
+    }
 }
 
 #[test]

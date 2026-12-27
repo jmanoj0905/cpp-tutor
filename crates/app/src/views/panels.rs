@@ -224,9 +224,14 @@ pub fn right_column(
     let floor = top.floor();
     let nudge = top - floor;
     let rect = Rect::from_min_max(pos2(right.left(), floor), right.max);
+    let waiting = match view {
+        // Memory shows without its shapes and tables until they are in.
+        View::Memory => false,
+        View::CallTree => !s.panels.calls_ready,
+        View::Graph => !s.panels.ready,
+    };
     match view {
-        View::Memory => memory(ui, ctx, s, session, step, font, rect, nudge, strip_top),
-        _ if !s.panels.ready => {
+        _ if waiting => {
             let mut body = pane(ui, rect.shrink(9.), "analysis");
             body.monospace(if s.panels.work.as_ref().is_some_and(|w| w.failed) {
                 "Analysis failed"
@@ -234,6 +239,7 @@ pub fn right_column(
                 "Updating…"
             });
         }
+        View::Memory => memory(ui, ctx, s, session, step, font, rect, nudge, strip_top),
         View::CallTree => {
             s.rendered = true;
             let mode = s.panels.tree_mode;

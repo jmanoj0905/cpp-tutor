@@ -31,6 +31,23 @@ fn first_step_never_waits_for_analyses() {
 }
 
 #[test]
+fn dropping_background_work_stops_it() {
+    use cpp_tutor_app::state::Background;
+    use std::time::Duration;
+    let (tx, stopped) = std::sync::mpsc::channel();
+    let task = Background::<()>::stoppable(move |stop| {
+        while !stop.is_set() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        tx.send(()).unwrap();
+        None
+    });
+    assert!(stopped.recv_timeout(Duration::from_millis(20)).is_err());
+    drop(task);
+    assert!(stopped.recv_timeout(Duration::from_millis(100)).is_ok());
+}
+
+#[test]
 #[ignore = "requires a recording"]
 fn enter_trace_paints_memory_while_analysis_is_blocked() {
     if std::env::var_os("CPP_TUTOR_DOCKER").is_none() {
