@@ -782,8 +782,8 @@ impl Session {
     pub fn trace(&self) -> &Trace<'_> {
         &self.trace
     }
-    pub(crate) fn dwarf(&self) -> &crate::dwarf::DwarfModel {
-        &self.program.model
+    pub(crate) fn program(&self) -> &Program {
+        &self.program
     }
 
     /// [`Self::decode_with`] from memory that already stands at the row's

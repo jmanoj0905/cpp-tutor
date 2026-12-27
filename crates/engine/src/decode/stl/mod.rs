@@ -206,19 +206,14 @@ const NODE_KINDS: [&str; 10] = [
 ];
 
 pub fn node_kind(t: &str) -> &'static str {
-    let b = t.as_bytes();
-    for i in 0..b.len() {
-        if i > 0 && is_word(b[i - 1]) {
-            continue;
-        }
-        for w in NODE_KINDS {
-            let e = i + w.len();
-            if b[i..].starts_with(w.as_bytes()) && (e == b.len() || !is_word(b[e])) {
-                return w;
-            }
-        }
-    }
-    "container"
+    (0..t.len())
+        .find_map(|i| NODE_KINDS.into_iter().find(|w| word_at(t, i, w)))
+        .unwrap_or("container")
+}
+
+/// Whether [`node_kind`] can call `t` a `map` or an `unordered_map`.
+pub(crate) fn names_map(t: &str) -> bool {
+    has_word(t, "map") || has_word(t, "unordered_map")
 }
 
 /// `PAIR_KINDS`.
@@ -797,13 +792,18 @@ fn word_angle(t: &str, w: &str, boundary: bool) -> bool {
     })
 }
 
-/// `/\bw\b/`.
-pub(crate) fn has_word(t: &str, w: &str) -> bool {
+/// `/\bw\b/` at byte `i`.
+fn word_at(t: &str, i: usize, w: &str) -> bool {
     let b = t.as_bytes();
-    t.match_indices(w).any(|(i, _)| {
-        let e = i + w.len();
-        (i == 0 || !is_word(b[i - 1])) && (e == b.len() || !is_word(b[e]))
-    })
+    let e = i + w.len();
+    (i == 0 || !is_word(b[i - 1]))
+        && b[i..].starts_with(w.as_bytes())
+        && (e == b.len() || !is_word(b[e]))
+}
+
+/// `/\bw\b/`.
+fn has_word(t: &str, w: &str) -> bool {
+    t.match_indices(w).any(|(i, _)| word_at(t, i, w))
 }
 
 /// `/^(?:std::)?w\s*</`: the index just past `<`.

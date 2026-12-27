@@ -6,8 +6,11 @@
 
 use super::DwarfError;
 use crate::store::Segment;
-use object::elf::{R_AARCH64_RELATIVE, R_X86_64_RELATIVE, SHF_ALLOC, SHF_EXECINSTR, SHF_TLS};
-use object::{Object, ObjectSection, RelocationFlags, SectionFlags, SectionKind};
+use object::elf::{
+    DT_NEEDED, DT_NULL, R_AARCH64_RELATIVE, R_X86_64_RELATIVE, SHF_ALLOC, SHF_EXECINSTR, SHF_TLS,
+};
+use object::read::elf::{Dyn, ElfFile64};
+use object::{Endianness, Object, ObjectSection, RelocationFlags, SectionFlags, SectionKind};
 
 /// Owned seed bytes at runtime addresses; borrow them with [`Self::segments`].
 #[derive(Debug, Clone, Default)]
@@ -89,6 +92,26 @@ pub fn seed_segments(elf: &[u8], bias: u64) -> Result<SeedImage, DwarfError> {
         }
     }
     Ok(img)
+}
+
+/// Whether the executable asks the loader for libstdc++. `false` when it
+/// cannot be told.
+pub fn needs_libstdcxx(elf: &[u8]) -> bool {
+    let find = || -> object::Result<bool> {
+        let file = ElfFile64::<Endianness>::parse(elf)?;
+        let (sections, endian) = (file.elf_section_table(), file.endian());
+        let Some((entries, names)) = sections.dynamic(endian, elf)? else {
+            return Ok(false);
+        };
+        let names = sections.strings(endian, elf, names)?;
+        Ok(entries
+            .iter()
+            .take_while(|e| e.tag32(endian) != Some(DT_NULL))
+            .filter(|e| e.tag32(endian) == Some(DT_NEEDED))
+            .filter_map(|e| e.string(endian, names).ok())
+            .any(|name| name.starts_with(b"libstdc++.so")))
+    };
+    find().unwrap_or(false)
 }
 
 /// Sections a valid pointer can target: `.rodata*`, `.data*` (including

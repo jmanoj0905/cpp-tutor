@@ -17,7 +17,7 @@ mod expr;
 mod scopes;
 mod types;
 
-pub use elf::{seed_segments, SeedImage};
+pub use elf::{needs_libstdcxx, seed_segments, SeedImage};
 pub use expr::{eval_location, LocExpr, LocRange, Op, Ops, Regs};
 pub use scopes::{Func, FuncId, Scope, Var};
 pub use types::{Field, NameId, Type, TypeId};

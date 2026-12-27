@@ -6,7 +6,7 @@
 //! let trace = p.trace(&log)?;
 //! ```
 
-use crate::dwarf::{seed_segments, DwarfError, DwarfModel, SeedImage};
+use crate::dwarf::{needs_libstdcxx, seed_segments, DwarfError, DwarfModel, SeedImage};
 use crate::frames::Symbols;
 use crate::store::{IndexError, Trace};
 use std::fmt;
@@ -59,6 +59,8 @@ pub struct Program {
     pub syms: Symbols,
     pub seed: SeedImage,
     pub bias: u64,
+    /// The library's own block is made before `main` then.
+    pub(crate) needs_libstdcxx: bool,
 }
 
 impl Program {
@@ -147,6 +149,7 @@ impl LoaderState {
             syms,
             seed,
             bias,
+            needs_libstdcxx: needs_libstdcxx(exe),
         })
     }
 }

@@ -365,8 +365,8 @@ fn a_growing_run_is_asked_again() {
     assert!(!half.shape_info().first_seen.is_empty());
 }
 
-fn record(source: &str) -> Session {
-    let rec = record_compat(source, Lang::Cpp, "").unwrap();
+fn record(source: &str, lang: Lang) -> Session {
+    let rec = record_compat(source, lang, "").unwrap();
     assert!(rec.compile_error.is_none(), "{:?}", rec.compile_error);
     Session::open(&rec).unwrap()
 }
@@ -428,8 +428,24 @@ int main() {
 ",
         ),
     ];
-    for (name, source) in shaped {
-        let s = record(source);
+    // `#line` hides the constructor from the steps, and C has no pool, so
+    // the block is alone before the first step.
+    let hidden = "#include <stdlib.h>
+struct N { int v; struct N* next; };
+struct N* g;
+#line 1 \"setup.c\"
+__attribute__((constructor)) static void setup(void)
+{ g = malloc(72704); g[0].v=1; g[0].next=&g[1]; g[1].v=2; g[1].next=&g[2]; g[2].v=3; g[2].next=0; }
+#line 7 \"usercode.c\"
+int main(void) {
+ int v = g->next->v;
+ return v;
+}
+";
+    let shaped = shaped.map(|(name, source)| (name, source, Lang::Cpp));
+    let hidden = ("hidden in C", hidden, Lang::C);
+    for (name, source, lang) in shaped.into_iter().chain([hidden]) {
+        let s = record(source, lang);
         assert!(s.allocates(), "{name}");
         let direct = confirm_shape_types(&s);
         assert!(!direct.first_seen.is_empty(), "{name}: nothing to lose");
@@ -446,6 +462,7 @@ int main() {
 int read(std::map<int, int>::iterator it) { return it == std::map<int, int>::iterator(); }
 int main() { return read({}); }
 ",
+        Lang::Cpp,
     );
     assert!(s.names_a_map(), "iterator");
 
@@ -490,7 +507,7 @@ int main() {
         ),
     ];
     for (name, source) in keyed {
-        let s = record(source);
+        let s = record(source, Lang::Cpp);
         assert!(s.names_a_map(), "{name}");
         let direct = keyed_writes(&s);
         // The decoder does not yet see through a typedef'd map.

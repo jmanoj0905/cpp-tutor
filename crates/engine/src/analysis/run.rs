@@ -2,7 +2,7 @@
 //! results are stored: a stopped pass leaves nothing behind.
 
 use super::{calls, dp, graph, shapes, Stop};
-use crate::decode::stl::has_word;
+use crate::decode::stl::names_map;
 use crate::dwarf::TypeId;
 use crate::memory::like_runtime_pool;
 use crate::store::Event;
@@ -68,14 +68,16 @@ impl Session {
         (!stop.is_set()).then(HashMap::new)
     }
 
-    /// Whether the program may have made a heap block. Only one block that
-    /// looks like the library's pool, from before the first step, is not
-    /// held against it.
+    /// Whether the program may have made a heap block. Only the library's
+    /// pool, from before the first step, does not count. Where the library
+    /// is linked its pool is always there, so a block of the program's that
+    /// looks the same is a second one. Elsewhere it would be the only one.
     #[doc(hidden)]
     pub fn allocates(&self) -> bool {
         let trace = self.trace();
+        let library = self.program().needs_libstdcxx;
         let mut before = trace.events(0).iter().filter_map(|e| match *e {
-            Event::Alloc { size, kind, .. } => Some(like_runtime_pool(kind, size)),
+            Event::Alloc { size, kind, .. } => Some(library && like_runtime_pool(kind, size)),
             _ => None,
         });
         let only_the_pool = before.next().unwrap_or(true) && before.next().is_none();
@@ -89,11 +91,8 @@ impl Session {
     /// container's kind from a whole word in its type's name.
     #[doc(hidden)]
     pub fn names_a_map(&self) -> bool {
-        let model = self.dwarf();
-        (0..model.types().len()).any(|i| {
-            let name = model.type_name(TypeId(i as u32));
-            has_word(name, "map") || has_word(name, "unordered_map")
-        })
+        let model = &self.program().model;
+        (0..model.types().len()).any(|i| names_map(model.type_name(TypeId(i as u32))))
     }
 
     /// Which of calls, shapes, graph and dp are stored.
@@ -178,6 +177,20 @@ mod tests {
             assert!(s.analyse_calls(&Stop::after(s.rows() / 2)).is_none());
             assert_eq!(s.analysed(), [false; 4], "{name}");
         });
+    }
+
+    /// What lets `allocates` leave one block out.
+    #[test]
+    fn the_pool_is_there_exactly_where_the_library_is_linked() {
+        let mut linked = 0;
+        corpus::recordings(|name, s| {
+            let pool = s.trace().events(0).iter().any(
+                |e| matches!(*e, Event::Alloc { size, kind, .. } if like_runtime_pool(kind, size)),
+            );
+            assert_eq!(s.program().needs_libstdcxx, pool, "{name}");
+            linked += usize::from(pool);
+        });
+        assert!(linked > 0, "no recording links the library");
     }
 
     /// A pass of `fib` asks at each of its rows whether to stop. A skipped
