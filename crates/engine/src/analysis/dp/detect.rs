@@ -185,3 +185,31 @@ pub fn promote_to_dp(tables: &HashMap<String, TrackedTable>, cell_id: &str) -> O
     }
     Some(c)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus;
+
+    #[test]
+    fn a_keyed_table_wins_over_an_array_with_its_id() {
+        let table = |id: &str, keyed| TrackedTable {
+            cell_id: id.into(),
+            keyed,
+            ..Default::default()
+        };
+        let arrays = ["both", "array"].map(|id| (id.to_owned(), table(id, false)));
+        let keyed = ["both", "map"].map(|id| {
+            let track = KeyedTrack {
+                base: table(id, true),
+                ..Default::default()
+            };
+            (id.to_owned(), track)
+        });
+        let s = corpus::open("fib");
+        let merged = merge_tables(&s, &[], &[], arrays.into(), keyed.into());
+        assert_eq!(merged.len(), 3);
+        assert!(merged["both"].keyed && merged["map"].keyed);
+        assert!(!merged["array"].keyed);
+    }
+}
