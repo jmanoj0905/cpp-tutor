@@ -270,8 +270,9 @@ fn program(name: &str) -> String {
 fn rerunning_leaves_no_old_analysis() {
     let _turn = alone();
     let mut w = Window::open();
-    w.s.source = program("runaway");
-    let runs: Vec<_> = (0..10).map(|_| w.until_calls("runaway")).collect();
+    // Runaway is analysed too soon after its call tree.
+    w.s.source = program("edit100");
+    let runs: Vec<_> = (0..10).map(|_| w.until_calls("edit100")).collect();
     let last = Instant::now();
     while last.elapsed() < Duration::from_millis(500) {
         w.frame();
