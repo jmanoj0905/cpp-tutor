@@ -268,3 +268,20 @@ render target and exclude display scanout. The prepare time is measured
 before the render target is acquired. Launch starts at entry to main.
 Memory is a resident size sample after each replay. Benchmarks use default
 settings and leave the user's preferences unchanged.
+
+## Releasing
+
+Bump the version in `crates/app/Cargo.toml` and `Cargo.lock`, say what is new in
+`.github/release-notes.md`, push `main`, then run:
+
+```bash
+scripts/release.sh
+```
+
+It runs the offline tests, pushes the tag, waits for GitHub to build the
+recorder image, packages the app on this Mac and uploads a draft. Test the
+draft before publishing it. After a failure, run it again: it goes on from the
+tag. It needs `gh`, signed in, and about 700 MB of disk until it ends.
+
+To have GitHub package the app instead, push the tag and run
+`gh workflow run release.yml --ref v<version>`.

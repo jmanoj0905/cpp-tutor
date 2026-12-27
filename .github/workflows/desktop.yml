@@ -13,16 +13,26 @@ jobs:
   desktop:
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      # Where rust-cache looks.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Dependencies only: our own crates are always rebuilt. Saved on main, where
+      # tags can read it too.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
       - name: Check formatting and launch scripts
         run: |
           cargo fmt --all -- --check
           scripts/test-launch.sh
+          scripts/test-release.sh
       - name: Run offline tests and build the macOS bundle
         run: |
-          export CARGO_TARGET_DIR="$HOME/.cache/cpp-tutor/target"
           cargo test --locked --release --workspace
           scripts/bundle-app.sh

@@ -1,9 +1,13 @@
 name: Release
 
-# A pushed v* tag publishes the recorder image and a draft GitHub release.
+# scripts/release.sh pushes a v* tag, which publishes the recorder image here,
+# then packages the app on the Mac it runs on. Started by hand on a tag, this
+# also packages the app and drafts the release:
+#   gh workflow run release.yml --ref v<version>
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,6 +17,7 @@ env:
 
 jobs:
   recorder:
+    if: github.ref_type == 'tag'
     # Valgrind is unreliable under emulation: build on real arm64.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -31,31 +36,51 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           tag="$RECORDER:${GITHUB_REF_NAME#v}"
-          docker build -t "$tag" \
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # The layers stay in the registry, where the next tag finds them.
+          docker buildx create --use
+          docker buildx build --push --provenance=false -t "$tag" \
+            --cache-from "type=registry,ref=$RECORDER:buildcache" \
+            --cache-to "type=registry,ref=$RECORDER:buildcache,mode=max,image-manifest=true,oci-mediatypes=true" \
+            --metadata-file "$RUNNER_TEMP/build.json" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.licenses=GPL-3.0" recorder/
-          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$tag"
-          digest=$(docker inspect -f '{{index .RepoDigests 0}}' "$tag")
-          echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
+          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "$digest" > "$RUNNER_TEMP/digest"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recorder-digest
+          path: ${{ runner.temp }}/digest
+          overwrite: true
 
   app:
+    if: github.event_name == 'workflow_dispatch'
     needs: recorder
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      # Where rust-cache looks.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Dependencies only: our own crates are always rebuilt. Restored from what
+      # desktop.yml saved on main.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: desktop
+          save-if: false
+          cache-bin: false
       - name: Check the tag matches the app version
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" crates/app/Cargo.toml
       - name: Test and package
         env:
           DIGEST: ${{ needs.recorder.outputs.digest }}
         run: |
-          export CARGO_TARGET_DIR="$HOME/.cache/cpp-tutor/target"
           cargo test --locked --release --workspace
           # Only this image speaks this app's protocol, so it is pinned.
           export CPP_TUTOR_RECORDER_IMAGE="$RECORDER@$DIGEST"
