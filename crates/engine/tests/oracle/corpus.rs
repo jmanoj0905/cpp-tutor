@@ -71,6 +71,16 @@ pub fn recordings(mut f: impl FnMut(&str, &Session)) {
     }
 }
 
+/// A program of `tests/scale`, at the limits the app uses (needs Docker or its
+/// cached recording).
+pub fn long_program(name: &str) -> Session {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scale");
+    let source = fs::read_to_string(root.join(format!("{name}.cpp"))).unwrap();
+    let rec = runner::record_with(&source, Lang::Cpp, "", &Limits::raised()).unwrap();
+    assert!(rec.compile_error.is_none(), "{:?}", rec.compile_error);
+    Session::open(&rec).unwrap()
+}
+
 /// Every fixture program that runs (needs Docker or its cached recordings).
 pub fn programs(mut f: impl FnMut(&str, &Session)) {
     programs_recorded(|name, s, _| f(name, s));

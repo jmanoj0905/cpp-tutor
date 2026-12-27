@@ -15,11 +15,10 @@ use engine::{
     stream::ModelStream,
     LiveSession, Session,
 };
-use runner::{record_compat, Lang, Limits, LiveFiles, Recording};
+use runner::{record_compat, Lang, Limits, LiveFiles};
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
     sync::{Arc, Barrier},
     thread,
     time::{Duration, Instant},
@@ -334,25 +333,13 @@ fn skipping_changes_nothing() {
 }
 
 #[test]
-#[ignore = "Docker recording and the analysis snapshot"]
+#[ignore = "Docker recording"]
 fn skipping_changes_nothing_in_any_program() {
     corpus::programs(|name, s| {
         check_skips(name, s);
     });
-    let home = PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));
     for name in ["runaway", "fib22"] {
-        let dir = home.join(format!(".cache/cpp-tutor/analysis-snapshot/scale--{name}"));
-        let s = Session::open(&Recording {
-            exe: dir.join("usercode.exe"),
-            log: dir.join("run.tlog"),
-            dir,
-            compile_error: None,
-            end_error: None,
-            stages: None,
-            limits: Limits::raised(),
-            stopped: None,
-        })
-        .unwrap();
+        let s = corpus::long_program(name);
         assert_eq!(check_skips(name, &s), [true, true], "{name}");
     }
 }

@@ -2,6 +2,10 @@
 //! change to an analysis shows up as a diff. `write_snapshot` needs Docker and
 //! keeps each program's recording next to its result; `check_snapshot` reads
 //! only what was kept, so it never depends on the recorder.
+//!
+//! It is a yardstick for one piece of work: write it before the first change,
+//! check after each, delete the folder (about 250 MB) at the end. So both do
+//! nothing unless `CPP_TUTOR_SNAPSHOT` is `write` or `check`.
 // This test uses only `programs_recorded`; the other helpers serve other tests.
 #[allow(dead_code)]
 #[path = "oracle/corpus.rs"]
@@ -20,6 +24,10 @@ use std::{
 fn snapshot_root() -> PathBuf {
     let home = std::env::var_os("HOME").expect("HOME is set");
     PathBuf::from(home).join(".cache/cpp-tutor/analysis-snapshot")
+}
+
+fn asked_to(what: &str) -> bool {
+    std::env::var_os("CPP_TUTOR_SNAPSHOT").is_some_and(|v| v == what)
 }
 
 fn tests_dir() -> PathBuf {
@@ -254,8 +262,11 @@ fn first_difference(want: &str, got: &str) -> String {
 }
 
 #[test]
-#[ignore = "analysis snapshot"]
+#[ignore = "analysis snapshot: set CPP_TUTOR_SNAPSHOT"]
 fn write_snapshot() {
+    if !asked_to("write") {
+        return;
+    }
     let started = Instant::now();
     fs::create_dir_all(snapshot_root()).unwrap();
     let mut n = 0;
@@ -285,10 +296,13 @@ fn write_snapshot() {
 }
 
 #[test]
-#[ignore = "analysis snapshot"]
+#[ignore = "analysis snapshot: set CPP_TUTOR_SNAPSHOT"]
 fn check_snapshot() {
+    if !asked_to("check") {
+        return;
+    }
     let mut dirs: Vec<PathBuf> = fs::read_dir(snapshot_root())
-        .expect("no snapshot: run write_snapshot first")
+        .expect("no snapshot: write it first")
         .map(|e| e.unwrap().path())
         .filter(|p| p.is_dir())
         .collect();

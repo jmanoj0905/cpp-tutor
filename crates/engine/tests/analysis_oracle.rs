@@ -1,4 +1,5 @@
 //! The whole-trace analyses against their frozen full-decode versions.
+#[allow(dead_code)]
 #[path = "oracle/corpus.rs"]
 mod corpus;
 #[path = "oracle/dp.rs"]

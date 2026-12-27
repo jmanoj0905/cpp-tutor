@@ -5,8 +5,7 @@ use engine::{
     stream::{Change, ModelStream, SLOTS},
     Session,
 };
-use runner::{Limits, Recording};
-use std::{collections::HashMap, path::PathBuf};
+use std::collections::HashMap;
 
 #[path = "oracle/corpus.rs"]
 mod corpus;
@@ -225,28 +224,11 @@ fn a_jump_over_calls_equals_a_full_decode() {
     assert!(reused > 0);
 }
 
-/// A long program of the analysis snapshot, which nothing here writes to.
-fn kept(name: &str) -> Session {
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-    let dir = home.join(format!(".cache/cpp-tutor/analysis-snapshot/scale--{name}"));
-    Session::open(&Recording {
-        exe: dir.join("usercode.exe"),
-        log: dir.join("run.tlog"),
-        dir,
-        compile_error: None,
-        end_error: None,
-        stages: None,
-        limits: Limits::raised(),
-        stopped: None,
-    })
-    .unwrap()
-}
-
 #[test]
-#[ignore = "analysis snapshot"]
+#[ignore = "Docker recording"]
 fn long_recursions_equal_their_full_decodes() {
     for name in ["runaway", "fib22"] {
-        let s = kept(name);
+        let s = corpus::long_program(name);
         let mut stream = ModelStream::new(&s);
         let mut arena = Default::default();
         for i in 0..s.rows() {
