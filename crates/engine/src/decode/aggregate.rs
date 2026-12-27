@@ -14,7 +14,7 @@
 //!   `array[2][3]` with one `[i]` row per outer index (address `null`, its
 //!   raw value the row's flat slice) down to the leaves.
 
-use super::{index_name, push_addr, DecodeCx, Decoder};
+use super::{index_name, push_addr, DecodeCx, Decoder, Registry};
 use crate::dwarf::{DwarfModel, Type, TypeId};
 use crate::model::{Addr, CellRange, Kind, Raw};
 use smallvec::SmallVec;
@@ -26,6 +26,11 @@ pub struct ArrayDecoder;
 impl Decoder for StructDecoder {
     fn matches(&self, m: &DwarfModel, ty: TypeId) -> bool {
         matches!(m.ty(m.strip_typedefs(ty)), Type::Struct { .. })
+    }
+
+    fn plain(&self, all: &Registry, m: &DwarfModel, ty: TypeId) -> bool {
+        let fields = m.fields_of(m.strip_typedefs(ty));
+        fields.iter().all(|f| all.plain(m, f.ty))
     }
 
     fn decode(&self, cx: &mut DecodeCx, at: u32, addr: u64, ty: TypeId, name: &str) {
@@ -182,6 +187,13 @@ pub fn finish_array(cx: &mut DecodeCx, at: u32, addr: u64, kids: CellRange, _nam
 impl Decoder for ArrayDecoder {
     fn matches(&self, m: &DwarfModel, ty: TypeId) -> bool {
         matches!(m.ty(m.strip_typedefs(ty)), Type::Array { .. })
+    }
+
+    fn plain(&self, all: &Registry, m: &DwarfModel, ty: TypeId) -> bool {
+        match m.ty(m.strip_typedefs(ty)) {
+            Type::Array { elem, .. } => all.plain(m, *elem),
+            _ => false,
+        }
     }
 
     fn decode(&self, cx: &mut DecodeCx, at: u32, addr: u64, ty: TypeId, name: &str) {

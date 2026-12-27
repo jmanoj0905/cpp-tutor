@@ -82,7 +82,75 @@ void fill(int *a, int n, int v) {
   for (int i = 0; i < n; i++) a[i] = v + i;
 }
 
+// Calls that change what their callers show.
+int sum(int n) {
+  if (n == 0) return 0;
+  int rest = sum(n - 1);
+  return rest + n;
+}
+
+void put(int *to, int depth) {
+  if (depth > 0) return put(to, depth - 1);
+  *to = 7;
+  *to += 1;
+}
+
+int *shared_to = nullptr;
+int bump(int depth) {
+  if (depth == 0) {
+    *shared_to += 5;
+    return *shared_to;
+  }
+  int own = bump(depth - 1);
+  return own + 1;
+}
+
+int nest(int n) {
+  int own[3] = {n, n + 1, n + 2};
+  if (n < 70) own[1] = nest(n + 1);
+  return own[1];
+}
+
+int holds(int depth) {
+  vector<int> kept = {1, 2};
+  int got = sum(2);
+  if (depth > 0) got += holds(depth - 1);
+  kept.push_back(got);
+  return kept[2];
+}
+
+int block_of(int n) {
+  int *made = new int[2];
+  made[0] = n;
+  int read = made[0];
+  delete[] made;
+  return read;
+}
+
+int twice(int n) {
+  int out = n * 2;
+  return out;
+}
+int half(int n) {
+  int out = n / 2;
+  return out;
+}
+
+void calls() {
+  int mine = 1;
+  mine += sum(3);
+  put(&mine, 2);
+  shared_to = &mine;
+  mine += bump(2);
+  mine += nest(0);
+  mine += holds(1);
+  mine += block_of(mine);
+  mine += twice(mine);
+  mine += half(mine);
+}
+
 int main() {
+  calls();
   int local[4];
   Color colors[2] = {Red, Red};
   Wide wide[2] = {Wide::A, Wide::A};

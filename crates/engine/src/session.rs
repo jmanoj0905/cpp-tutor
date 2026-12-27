@@ -177,15 +177,24 @@ impl SessionRow {
     }
     pub(crate) fn with_names<'a, 'b>(
         &'a self,
+        name: impl FnMut(&'a str) -> &'b str,
+    ) -> StepRow<'b> {
+        self.inner_with_names(0, name)
+    }
+    /// The row with all but its `outside` outermost frames.
+    fn inner_with_names<'a, 'b>(
+        &'a self,
+        outside: usize,
         mut name: impl FnMut(&'a str) -> &'b str,
     ) -> StepRow<'b> {
+        let inner = outside..self.frames.len();
         StepRow {
             raw: self.raw,
             line: self.line,
             event: self.event,
-            frames: self
-                .frames
-                .iter()
+            frames: inner
+                .clone()
+                .map(|i| &self.frames[i])
                 .map(|f| FrameKey {
                     location: f.location,
                     func: f.func,
@@ -194,7 +203,7 @@ impl SessionRow {
                     line: f.line,
                 })
                 .collect(),
-            frame_source: self.frame_source.iter().copied().collect(),
+            frame_source: inner.map(|i| self.frame_source[i]).collect(),
             ret_value: self.ret_value,
             error: self.error.clone(),
             stdout_len: self.stdout_len,
@@ -813,6 +822,29 @@ impl Session {
             &self.row(i).borrowed(),
             mem,
             arena,
+        )
+    }
+
+    /// Brings `model`, which holds the globals and some outer frames as they
+    /// are at row `i`, to the whole row: see [`StepDecoder::decode_inner`].
+    pub(crate) fn decode_inner_from(
+        &self,
+        i: usize,
+        mem: &crate::memory::MemoryView,
+        decoder: &mut StepDecoder,
+        model: &mut VisualMemory,
+    ) -> bool {
+        let row = self.row(i);
+        decoder.decode_inner(
+            Inputs {
+                trace: &self.trace,
+                model: &self.program.model,
+                syms: &self.program.syms,
+                sites: &self.sites,
+            },
+            &row.inner_with_names(model.frames.len(), |name| name),
+            mem,
+            model,
         )
     }
 

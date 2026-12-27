@@ -58,6 +58,12 @@ impl Registry {
         self.decoders.iter().position(|d| d.matches(m, ty))
     }
 
+    /// Whether a value of type `ty` is plain data (see [`Decoder::plain`]).
+    pub fn plain(&self, m: &DwarfModel, ty: TypeId) -> bool {
+        self.find(m, ty)
+            .is_some_and(|i| self.decoders[i].plain(self, m, ty))
+    }
+
     pub fn get(&self, i: usize) -> &dyn Decoder {
         &*self.decoders[i]
     }

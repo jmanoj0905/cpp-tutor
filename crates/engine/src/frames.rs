@@ -164,6 +164,15 @@ pub struct Frame<'a> {
     pub vars: SmallVec<[FrameVar<'a>; 8]>,
 }
 
+impl Frame<'_> {
+    /// Whether this is the frame `key` names, at the same place in the code.
+    pub(crate) fn is(&self, key: &FrameKey) -> bool {
+        let at = key.location;
+        (self.frame_id, self.func) == (key.frame_id, key.func)
+            && (self.pc, self.sp, self.cfa) == (at.pc, at.sp, at.cfa)
+    }
+}
+
 // ---- symbols, lines and CFI ----
 
 #[derive(Debug, Clone)]
@@ -736,8 +745,9 @@ pub fn frames_at<'a>(
 
 /// The innermost `n` of [`frames_at`], the outermost of them first, or all
 /// of them when there are fewer. `depth` is how many frames the step has:
-/// they are numbered from the outermost, which this need not reach. It
-/// costs what `n` frames cost, however deep the stack.
+/// they are numbered from the outermost, which this need not reach. It must
+/// be the real count, or every number is wrong. It costs what `n` frames
+/// cost, however deep the stack.
 #[allow(clippy::too_many_arguments)]
 pub fn frames_at_most<'a>(
     trace: &Trace,
@@ -779,13 +789,21 @@ fn innermost<'a>(
     n: usize,
     depth: Option<usize>,
 ) -> SmallVec<[Frame<'a>; 16]> {
-    let mut walk = Collect(|key, regs| resolve(key, regs, model, mem), SmallVec::new());
+    let mut found = 0;
+    let one = |key, regs| {
+        // Where a frame's variables are, and who called it, is its own.
+        mem.note(|l| l.frame_from_top(found));
+        found += 1;
+        resolve(key, regs, model, mem)
+    };
+    let mut walk = Collect(one, SmallVec::new());
     // The walk checks its limit after a frame, so it cannot find none.
     if n > 0 {
         unwind(trace, model, syms, sites, step, mem, n, &mut walk);
     }
     let mut out = walk.1;
     out.reverse();
+    debug_assert!(depth.is_none_or(|d| d >= out.len()), "{depth:?} frames");
     let first = depth.map_or(0, |d| d - out.len());
     for (d, f) in (first..).zip(out.iter_mut()) {
         f.depth = d as u16;

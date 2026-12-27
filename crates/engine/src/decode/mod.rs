@@ -50,7 +50,7 @@ pub use registry::Registry;
 pub(crate) use scalar::returned_value;
 
 use crate::dwarf::{eval_location, DwarfModel, LocExpr, Regs, Type, TypeId};
-use crate::frames::{frames_at, CallSites, Frame, Symbols};
+use crate::frames::{frames_at, frames_at_most, CallSites, Frame, Symbols};
 use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::memory::{Access, MemoryView};
 use crate::model::ids::{push_sanitised_part, write_child_prefix};
@@ -87,6 +87,13 @@ pub type CellId = u32;
 pub trait Decoder: Send + Sync {
     fn matches(&self, model: &DwarfModel, ty: TypeId) -> bool;
     fn decode(&self, cx: &mut DecodeCx, at: CellId, addr: u64, ty: TypeId, name: &str);
+    /// Whether a value of type `ty` is plain data whatever its bytes: it
+    /// and all in it show those bytes alone. No pointer, no container, and
+    /// so no heap block and no link to another value. `all` answers for the
+    /// types in it.
+    fn plain(&self, _all: &Registry, _model: &DwarfModel, _ty: TypeId) -> bool {
+        false
+    }
 }
 
 /// Memcheck's view of a leaf value's bytes.
@@ -119,7 +126,7 @@ const MAX_HEAP_DEPTH: u32 = 128;
 
 /// An address more than this far below the stack floor is not a stack
 /// address (heap and globals sit far lower), so it is not "below SP".
-const STACK_SPAN: u64 = 1 << 30;
+pub(crate) const STACK_SPAN: u64 = 1 << 30;
 
 /// Index names `[0]`… kept interned (see [`DecodeCx::index_str`]); larger
 /// indices are written into the step's text.
@@ -213,6 +220,26 @@ pub struct Scratch {
     pub(crate) walk: Vec<(u32, u32)>,
     /// Frame variable labels this step.
     names: String,
+}
+
+impl Scratch {
+    /// Forgets the step before.
+    fn start(&mut self, shown: bool) {
+        self.claimed.clear();
+        self.heap.clear();
+        self.heap_ix.clear();
+        self.raw_stl = false;
+        self.consumed.clear();
+        self.deferred.clear();
+        self.deferred_ix.clear();
+        self.node_ovs.clear();
+        self.heap_depth = 0;
+        self.names.clear();
+        self.defer_id = NO_CELL;
+        self.shown = shown;
+        self.variable = NO_CELL;
+        self.plain_claims.clear();
+    }
 }
 
 /// A heap block decoded later (see [`Scratch::deferred`]).
@@ -415,6 +442,7 @@ impl<'a, 't> DecodeCx<'a, 't> {
         let floor = self.stack_floor;
         if addr < floor && floor - addr <= STACK_SPAN {
             out.fill(0);
+            self.mem.note(|l| l.sought(addr));
             return Defined::NoAccess;
         }
         self.mem.read(addr, out).into()
@@ -801,6 +829,8 @@ pub struct Inputs<'a, 't> {
 pub struct StepDecoder {
     registry: Registry,
     st: Scratch,
+    /// The last decode showed the very frames its row names.
+    pub(crate) as_named: bool,
 }
 
 impl Default for StepDecoder {
@@ -841,6 +871,7 @@ impl StepDecoder {
         StepDecoder {
             registry,
             st: Scratch::default(),
+            as_named: false,
         }
     }
 
@@ -895,21 +926,8 @@ impl StepDecoder {
     ) -> VisualMemory {
         let mut a = std::mem::take(arena);
         a.clear();
+        self.st.start(shown);
         let st = &mut self.st;
-        st.claimed.clear();
-        st.heap.clear();
-        st.heap_ix.clear();
-        st.raw_stl = false;
-        st.consumed.clear();
-        st.deferred.clear();
-        st.deferred_ix.clear();
-        st.node_ovs.clear();
-        st.heap_depth = 0;
-        st.names.clear();
-        st.defer_id = NO_CELL;
-        st.shown = shown;
-        st.variable = NO_CELL;
-        st.plain_claims.clear();
 
         let Inputs {
             trace,
@@ -984,65 +1002,26 @@ impl StepDecoder {
                 collect_heap: true,
             };
             cx.set_prefix("globals");
+            mem.note(|l| l.globals());
             for (i, &(name, ty, addr)) in gl.iter().enumerate() {
                 cx.decode(globals.start + i as u32, addr, ty, name);
                 cx.drain_deferred();
             }
         }
 
-        // ---- frames, innermost first (the old printer's order) ----
         let n = row.frames.len();
-        let mut vframes: SmallVec<[VisualFrame; 16]> = SmallVec::new();
-        type Other<'x> = (u32, MemoryView<'x>, SmallVec<[Frame<'x>; 16]>);
-        let mut other: Option<Other> = None;
-        for k in (0..n).rev() {
-            let key = &row.frames[k];
-            let src = row.frame_source.get(k).copied().unwrap_or(row.raw);
-            let id = a.fmt(format_args!("{}_{}", key.name, key.frame_id));
-            let fname = a.str(key.name);
-            let ret = if k + 1 == n { row.ret_value } else { None };
-            let cells = if src == row.raw {
-                decode_frame(
-                    model,
-                    mem,
-                    &mut a,
-                    &self.registry,
-                    st,
-                    frames.get(k),
-                    id,
-                    floor,
-                    true,
-                    ret,
-                )
-            } else {
-                let s = src as usize;
-                if other.as_ref().is_none_or(|o| o.0 != src) {
-                    let m2 = trace.seek(s);
-                    let f2 = load_frames(s, &m2);
-                    other = Some((src, m2, f2));
-                }
-                let (_, m2, f2) = other.as_ref().unwrap();
-                let st2 = stack_floor(trace, s);
-                decode_frame(
-                    model,
-                    m2,
-                    &mut a,
-                    &self.registry,
-                    st,
-                    f2.get(k),
-                    id,
-                    st2,
-                    false,
-                    ret,
-                )
-            };
-            vframes.push(VisualFrame {
-                id,
-                name: fname,
-                cells,
-            });
-        }
-        vframes.reverse();
+        let (vframes, other, as_named) = decode_frames(
+            &self.registry,
+            st,
+            inp,
+            row,
+            0,
+            mem,
+            &mut a,
+            &frames,
+            load_frames,
+        );
+        self.as_named = as_named;
         if !st.plain_claims.is_empty() {
             let claims = std::mem::take(&mut st.plain_claims);
             let mut cx = DecodeCx {
@@ -1065,7 +1044,7 @@ impl StepDecoder {
         pointer::fill_heap_ids(&mut a, st);
         let mut vm = VisualMemory {
             globals,
-            frames: vframes.into_vec(),
+            frames: vframes,
             heap: CellRange::default(),
             links: Vec::new(),
             cells: a,
@@ -1130,6 +1109,46 @@ impl StepDecoder {
         vm
     }
 
+    /// Decodes the inner frames of a step into `vm`, which holds its globals
+    /// and the frames outside them. `row` has only the inner frames. For
+    /// plain data ([`Decoder::plain`]): then no frame has a say in how
+    /// another is shown, and there is nothing else to a model. False when
+    /// they are not the frames `row` names, and `vm` is of no use.
+    pub(crate) fn decode_inner(
+        &mut self,
+        inp: Inputs,
+        row: &StepRow,
+        mem: &MemoryView,
+        vm: &mut VisualMemory,
+    ) -> bool {
+        self.st.start(false);
+        let (outside, n) = (vm.frames.len(), row.frames.len());
+        let load = |step: usize, view: &MemoryView| {
+            let Inputs {
+                trace,
+                model,
+                syms,
+                sites,
+            } = inp;
+            frames_at_most(trace, model, syms, sites, step, view, n, outside + n)
+        };
+        let frames = load(row.raw as usize, mem);
+        let (inner, _, as_named) = decode_frames(
+            &self.registry,
+            &mut self.st,
+            inp,
+            row,
+            outside,
+            mem,
+            &mut vm.cells,
+            &frames,
+            load,
+        );
+        debug_assert!(self.st.claimed.is_empty(), "plain data has no blocks");
+        vm.frames.extend(inner);
+        as_named
+    }
+
     /// [`Self::decode_row`] of row `i` of `steps`.
     pub fn decode_step(
         &mut self,
@@ -1150,6 +1169,58 @@ pub fn decode_step(
     arena: &mut CellArena,
 ) -> VisualMemory {
     StepDecoder::default().decode_step(inp, steps, i, arena)
+}
+
+/// The memory of another raw step, and its frames.
+type Other<'t, 'm> = (u32, MemoryView<'t>, SmallVec<[Frame<'m>; 16]>);
+
+/// The cells of `row`'s frames, innermost first (the old printer's order),
+/// each from its source step's memory. `frames` are those of the row's own
+/// step, `load` finds another's, and `outside` frames are not in the row.
+/// Also that other step, and whether every frame was the one the row names.
+#[allow(clippy::too_many_arguments)]
+fn decode_frames<'t, 'm>(
+    registry: &Registry,
+    st: &mut Scratch,
+    inp: Inputs<'m, 't>,
+    row: &StepRow,
+    outside: usize,
+    mem: &MemoryView,
+    a: &mut CellArena,
+    frames: &[Frame<'m>],
+    load: impl Fn(usize, &MemoryView) -> SmallVec<[Frame<'m>; 16]>,
+) -> (Vec<VisualFrame>, Option<Other<'m, 'm>>, bool) {
+    let Inputs { trace, model, .. } = inp;
+    let floor = stack_floor(trace, row.raw as usize);
+    let n = row.frames.len();
+    let mut vframes = Vec::with_capacity(n);
+    let mut other: Option<Other> = None;
+    let mut as_named = true;
+    for k in (0..n).rev() {
+        let key = &row.frames[k];
+        let src = row.frame_source.get(k).copied().unwrap_or(row.raw);
+        let id = a.fmt(format_args!("{}_{}", key.name, key.frame_id));
+        let name = a.str(key.name);
+        let ret = if k + 1 == n { row.ret_value } else { None };
+        let own = src == row.raw;
+        if !own && other.as_ref().is_none_or(|o| o.0 != src) {
+            let view = trace.seek(src as usize);
+            let frames = load(src as usize, &view);
+            other = Some((src, view, frames));
+        }
+        let (mem, frame, floor) = match &other {
+            Some((_, view, frames)) if !own => {
+                (view, frames.get(k), stack_floor(trace, src as usize))
+            }
+            _ => (mem, frames.get(k), floor),
+        };
+        as_named &= frame.is_some_and(|f| f.is(key));
+        mem.note(|l| l.frame(outside + k));
+        let cells = decode_frame(model, mem, a, registry, st, frame, id, floor, own, ret);
+        vframes.push(VisualFrame { id, name, cells });
+    }
+    vframes.reverse();
+    (vframes, other, as_named)
 }
 
 /// Is `name` a compiler-generated local (`isCompilerInternal`)?

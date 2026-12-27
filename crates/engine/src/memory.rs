@@ -13,7 +13,7 @@
 //! (by a dirty line) copies that state in from the live allocations, so a huge
 //! untouched `new int[N]` costs one map entry, not N/1024 pages.
 
-use crate::reads::ReadLog;
+use crate::reads::ReadLogs;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -417,12 +417,12 @@ pub struct MemoryView<'t> {
     pub(crate) has_vbits: bool,
     /// Every byte looked at, while someone wants to know (see
     /// [`crate::reads`]).
-    pub(crate) log: Option<Box<RefCell<ReadLog>>>,
+    pub(crate) log: Option<Box<RefCell<ReadLogs>>>,
 }
 
 impl<'t> MemoryView<'t> {
     #[inline]
-    pub(crate) fn note(&self, f: impl FnOnce(&mut ReadLog)) {
+    pub(crate) fn note(&self, f: impl FnOnce(&mut ReadLogs)) {
         if let Some(log) = &self.log {
             f(&mut log.borrow_mut());
         }

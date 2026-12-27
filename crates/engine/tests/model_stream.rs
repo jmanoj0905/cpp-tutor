@@ -1,10 +1,12 @@
 //! A streamed model is the fully decoded one, on every recording at hand.
 use engine::{
     model::{Addr, Cell, CellRange, Kind, VisualMemory},
+    steps::Event,
     stream::{Change, ModelStream, SLOTS},
     Session,
 };
-use std::collections::HashMap;
+use runner::{Limits, Recording};
+use std::{collections::HashMap, path::PathBuf};
 
 #[path = "oracle/corpus.rs"]
 mod corpus;
@@ -42,6 +44,17 @@ fn check(a: &VisualMemory, b: &VisualMemory, x: &Cell, y: &Cell, at: &str) {
         (y.length, y.unresolved, y.placeholders),
         "{at} {id}"
     );
+    assert_eq!(
+        (x.internal, x.is_param, x.is_reference, x.heap_kind),
+        (y.internal, y.is_param, y.is_reference, y.heap_kind),
+        "{at} {id}"
+    );
+    assert_eq!(
+        (x.type_id, x.sequence_end, x.pointee),
+        (y.type_id, y.sequence_end, y.pointee),
+        "{at} {id}"
+    );
+    assert_eq!(x.note.map(sa), y.note.map(sb), "{at} {id}");
     match (x.children, y.children) {
         (Some(p), Some(q)) => ranges(a, b, p, q, at),
         (p, q) => assert_eq!(p.is_some(), q.is_some(), "{at} {id}"),
@@ -59,6 +72,7 @@ fn same(a: &VisualMemory, b: &VisualMemory, at: &str) {
     assert_eq!(a.frames.len(), b.frames.len(), "{at}");
     for (x, y) in a.frames.iter().zip(&b.frames) {
         assert_eq!(a.cells.get(x.id), b.cells.get(y.id), "{at}");
+        assert_eq!(a.cells.get(x.name), b.cells.get(y.name), "{at}");
         ranges(a, b, x.cells, y.cells, at);
     }
     assert_eq!(a.links.len(), b.links.len(), "{at}");
@@ -155,4 +169,79 @@ fn every_streamed_model_equals_its_full_decode_on_the_corpus() {
     corpus::programs(|name, s| {
         compare(s, name);
     });
+}
+
+/// The rows that are calls or returns.
+fn calls_and_returns(s: &Session) -> usize {
+    let event = |&i: &usize| matches!(s.row(i).event, Event::Call | Event::Return);
+    (0..s.rows()).filter(event).count()
+}
+
+#[test]
+fn calls_reuse_the_callers() {
+    let s = corpus::open("fib");
+    let mut stream = ModelStream::new(&s);
+    for i in 0..s.rows() {
+        stream.advance_to(i);
+    }
+    let (whole, calls) = (stream.decoded(), calls_and_returns(&s));
+    assert!(stream.reused() > 0);
+    assert!(whole * 10 < calls, "{whole} whole, {calls} calls");
+}
+
+/// Rows far apart, so that the memory between them is followed in one go.
+#[test]
+fn a_jump_over_calls_equals_a_full_decode() {
+    let s = corpus::open("calls");
+    let mut arena = Default::default();
+    let mut reused = 0;
+    for stride in [2, 5, 7, 11, 29] {
+        let mut stream = ModelStream::new(&s);
+        for i in (0..s.rows()).step_by(stride) {
+            stream.advance_to(i);
+            let full = s.model_at(i, &mut arena);
+            same(stream.model(), &full, &format!("row {i} by {stride}"));
+            arena = full.into_arena();
+        }
+        reused += stream.reused();
+    }
+    assert!(reused > 0);
+}
+
+/// A long program of the analysis snapshot, which nothing here writes to.
+fn kept(name: &str) -> Session {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let dir = home.join(format!(".cache/cpp-tutor/analysis-snapshot/scale--{name}"));
+    Session::open(&Recording {
+        exe: dir.join("usercode.exe"),
+        log: dir.join("run.tlog"),
+        dir,
+        compile_error: None,
+        end_error: None,
+        stages: None,
+        limits: Limits::raised(),
+        stopped: None,
+    })
+    .unwrap()
+}
+
+#[test]
+#[ignore = "analysis snapshot"]
+fn long_recursions_equal_their_full_decodes() {
+    for name in ["runaway", "fib22"] {
+        let s = kept(name);
+        let mut stream = ModelStream::new(&s);
+        let mut arena = Default::default();
+        for i in 0..s.rows() {
+            stream.advance_to(i);
+            if i % 97 == 0 || i + 1 == s.rows() {
+                let full = s.model_at(i, &mut arena);
+                same(stream.model(), &full, &format!("{name} row {i}"));
+                arena = full.into_arena();
+            }
+        }
+        let (whole, reused, calls) = (stream.decoded(), stream.reused(), calls_and_returns(&s));
+        println!("{name}: {whole} whole, {reused} reused, {calls} calls and returns");
+        assert!(whole * 10 < calls, "{name}: {whole} whole, {calls} calls");
+    }
 }

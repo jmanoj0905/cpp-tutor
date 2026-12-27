@@ -16,7 +16,7 @@
 //!
 //! The `type` shown is the outermost typedef's name, else the type's own.
 
-use super::{push_addr, push_js_number, push_json_str, DecodeCx, Decoder, Defined};
+use super::{push_addr, push_js_number, push_json_str, DecodeCx, Decoder, Defined, Registry};
 use crate::dwarf::{DwarfModel, Type, TypeId};
 use crate::model::{Addr, Kind, Raw, Str};
 
@@ -44,6 +44,10 @@ impl Decoder for ScalarDecoder {
             m.ty(m.strip_typedefs(ty)),
             Type::Base { .. } | Type::Enum { .. } | Type::Void
         )
+    }
+
+    fn plain(&self, _: &Registry, _: &DwarfModel, _: TypeId) -> bool {
+        true
     }
 
     fn decode(&self, cx: &mut DecodeCx, at: u32, addr: u64, ty: TypeId, name: &str) {
