@@ -32,3 +32,12 @@ pub use session::{Session, SessionError, SessionRow};
 pub use store::{
     Event, ForwardReplay, IndexError, Segment, StepInfo, StoreStats, Trace, CHECKPOINT_EVERY,
 };
+
+// The recordings of `tests/`, for tests that need private state. The helper
+// names this crate from outside.
+#[cfg(test)]
+extern crate self as engine;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/oracle/corpus.rs"]
+mod corpus;

@@ -115,7 +115,8 @@ impl<'s> ModelStream<'s> {
     }
 
     /// Moves to row `i`, at or after the current one. Rows in between are
-    /// passed over at no cost beyond replaying their memory.
+    /// passed over at no cost beyond replaying their memory. Loops should use
+    /// [`Self::advance_until`]: this makes a new [`Stop`] at every call.
     pub fn advance_to(&mut self, i: usize) -> Change<'_> {
         self.advance_until(i, &Stop::default())
             .expect("nothing stops it")
@@ -300,5 +301,47 @@ fn numbers(a: &CellArena, r: CellRange, log: &mut ReadLog) {
         if let (true, Some(kids)) = (open, c.children) {
             numbers(a, kids, log);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus;
+
+    /// The id and value of every cell.
+    fn shown(m: &VisualMemory) -> Vec<(&str, &str)> {
+        let cells = m.cells.all_cells().iter();
+        cells
+            .map(|c| (m.cells.get(c.id), m.cells.get(c.display_value)))
+            .collect()
+    }
+
+    #[test]
+    fn stop_reaches_into_a_long_replay() {
+        let mut tried = false;
+        corpus::recordings(|name, s| {
+            if name != "long_run" {
+                return;
+            }
+            tried = true;
+            let (early, last) = (5, s.rows() - 1);
+            let mut stream = ModelStream::new(s);
+            stream.advance_to(early);
+            let from = stream.memory.at().unwrap();
+            assert!(from + 3 < s.row(last).raw as usize);
+
+            // One check on entry, then one before each of three raw steps.
+            assert!(stream.advance_until(last, &Stop::after(4)).is_none());
+            assert_eq!(stream.memory.at(), Some(from + 3));
+            assert_eq!(stream.row, Some(early));
+            let full = s.model_at(early, &mut CellArena::default());
+            assert_eq!(shown(stream.model()), shown(&full));
+
+            stream.advance_to(last);
+            let full = s.model_at(last, &mut CellArena::default());
+            assert_eq!(shown(stream.model()), shown(&full));
+        });
+        assert!(tried, "long_run is missing");
     }
 }

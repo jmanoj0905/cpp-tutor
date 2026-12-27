@@ -648,3 +648,22 @@ fn find_cell(mem: &VisualMemory, id: crate::model::Str) -> Option<&Cell> {
         .or_else(|| mem.frames.iter().find_map(|f| in_range(mem, f.cells, id)))
         .or_else(|| in_range(mem, mem.heap, id))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus;
+
+    #[test]
+    fn a_call_tree_can_stop_at_every_row_and_every_node() {
+        corpus::recordings(|name, s| {
+            let nodes = build_call_tree(s).nodes.len();
+            assert!(nodes > 0, "{name}");
+            let stops = |checks| build_call_tree_until(s, &Stop::after(checks)).is_none();
+            // Past the last row, before the first node.
+            assert!(stops(s.rows()), "{name}");
+            assert!(stops(s.rows() + nodes - 1), "{name}");
+            assert!(!stops(s.rows() + nodes), "{name}");
+        });
+    }
+}

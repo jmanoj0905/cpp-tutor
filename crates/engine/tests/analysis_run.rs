@@ -65,7 +65,7 @@ fn read_steps_and_cones_stop() {
 }
 
 #[test]
-fn stop_reaches_into_a_long_replay() {
+fn a_stopped_stream_refuses_every_row() {
     let stop = stopped();
     let mut tried = false;
     corpus::recordings(|name, s| {
