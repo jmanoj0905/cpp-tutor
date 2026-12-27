@@ -299,6 +299,7 @@ fn a_run_left_while_analysed_is_let_go_within_100_ms() {
         let whole = t.elapsed();
         println!("{name}: analysed {:.0} ms after the call tree", ms(whole));
         w.s.act(Action::Stop);
+        let mut timed = 0;
         for part in 0..10 {
             let run = w.until_calls(name);
             let t = Instant::now();
@@ -318,11 +319,14 @@ fn a_run_left_while_analysed_is_let_go_within_100_ms() {
                 std::thread::sleep(Duration::from_micros(200));
             }
             let took = left.elapsed();
+            timed += 1;
             println!("    left at {part}/10: let go after {:.1} ms", ms(took));
             if took > LET_GO {
                 late.push(format!("{name} at {part}/10: {took:?}"));
             }
         }
+        // Points after the end of the analysis time nothing.
+        assert!(timed >= 3, "{name}: timed at {timed} points only");
     }
     assert!(late.is_empty(), "too late: {late:#?}");
 }

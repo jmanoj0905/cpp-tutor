@@ -111,8 +111,9 @@ Visualize. A background run stops after 15 s unless Visualize adopts it.
 
 **Steps while recording**: a run that takes longer than a moment shows its
 steps as they arrive. The controls work at once. When the recording ends the
-call tree comes first, then the other analyses (shapes, graphs, DP tables);
-the tabs say `Analysing…` while they take longer than a moment. A run stops at 200,000
+call tree comes first, then the other analyses (shapes, graphs, DP tables).
+Once they have run for 300 ms, `Analysing…` stands after the tabs until they
+are done. A run stops at 200,000
 steps, or at 2,500 calls open at once. `maxSteps` and `displayCap` in the
 settings file lower the limits.
 
