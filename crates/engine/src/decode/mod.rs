@@ -40,6 +40,7 @@
 //! block is ever read through a pointer.
 
 pub mod aggregate;
+pub(crate) mod brief;
 pub mod links;
 pub mod pointer;
 pub mod registry;

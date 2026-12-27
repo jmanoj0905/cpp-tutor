@@ -453,6 +453,37 @@ fn push_char(t: &mut String, code: f64) {
     }
 }
 
+/// A number, letter or enum in memory, as a cell shows it; `None` when it is
+/// not set, or `ty` is something else.
+pub(crate) fn scalar_text(
+    m: &DwarfModel,
+    mem: &crate::memory::MemoryView,
+    ty: TypeId,
+    addr: u64,
+) -> Option<String> {
+    let core = m.strip_typedefs(ty);
+    let (size, enc) = match m.ty(core) {
+        Type::Base { size, enc, .. } if (1..=8).contains(size) => (*size, *enc),
+        Type::Enum { size, .. } if (1..=8).contains(size) => (*size, 0),
+        _ => return None,
+    };
+    let mut b = [0; 16];
+    if mem.read(addr, &mut b[..size as usize]) != crate::memory::Access::Ok {
+        return None;
+    }
+    if enc == 0 {
+        return returned_value(m, ty, u64::from_le_bytes(b[..8].try_into().unwrap()));
+    }
+    let name = m.type_name(core);
+    let mut out = String::new();
+    match leaf(&b, size, enc) {
+        Val::Char(c) if name == "char" => push_char(&mut out, f64::from(c)),
+        Val::Char(c) => out = i64::from(c as i8).to_string(),
+        val => push_shown(&mut out, name, val),
+    }
+    Some(out)
+}
+
 /// What a function returning `ty` gave back, from the return register;
 /// `None` when that register does not hold it (a floating-point number, or
 /// an integer it is too narrow for).

@@ -2,6 +2,7 @@
 
 use crate::{
     analysis::Stop,
+    decode::brief::Brief,
     frames::UNKNOWN,
     model::{Cell, CellArena, CellRange, VisualMemory},
     names,
@@ -17,6 +18,8 @@ pub use lookup::LogRows;
 pub struct CallArgument {
     pub name: String,
     pub value: String,
+    /// What the call's label says for it, where that is not the value.
+    pub label: Option<Box<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,9 +247,9 @@ pub fn build_call_tree_until(s: &Session, stop: &Stop) -> Option<CallTree> {
             if is_mangled(&d.func_name) {
                 let row = s.row(d.enter_step);
                 let full = row.frames.get(d.depth).map_or("", |f| &f.name);
-                written = Some(names::call(full, &label_values(args)).into());
+                written = Some(names::call(full, &label_values(s, args)).into());
             }
-            make_label(&d.func_name, args)
+            make_label(s, &d.func_name, args)
         };
         let node = Arc::new(CallTreeNode {
             id: d.id,
@@ -354,6 +357,7 @@ fn passed_args(s: &Session, d: &Draft, last: usize, arena: &mut CellArena) -> Ve
     let unknown = |name: String| CallArgument {
         name,
         value: "?".into(),
+        label: None,
     };
     let Some(at) = s.body_step(d.enter_step, d.depth, last) else {
         let names = s.parameter_names(d.enter_step, d.depth);
@@ -365,6 +369,19 @@ fn passed_args(s: &Session, d: &Draft, last: usize, arena: &mut CellArena) -> Ve
     }
     if let Some(values) = s.integers_at(d.enter_step, d.depth, at, &names) {
         return arguments(names, values);
+    }
+    if !s.as_site() {
+        if let Some(values) = s.briefs_at(d.enter_step, d.depth, at, &names) {
+            let of = |(name, b): (String, Brief)| {
+                let label = b.label.unwrap_or_else(|| name.clone());
+                CallArgument {
+                    label: (label != b.value).then(|| label.into()),
+                    value: b.value,
+                    name,
+                }
+            };
+            return names.into_iter().zip(values).map(of).collect();
+        }
     }
     let mem = s.frame_at(d.enter_step, d.depth, at, arena);
     let cells = mem
@@ -378,6 +395,7 @@ fn passed_args(s: &Session, d: &Draft, last: usize, arena: &mut CellArena) -> Ve
             match cell {
                 Some(c) => CallArgument {
                     value: compact_value(c, &mem.cells),
+                    label: None,
                     name,
                 },
                 None => unknown(name),
@@ -392,6 +410,7 @@ fn arguments(names: Vec<String>, values: Vec<i32>) -> Vec<CallArgument> {
     let of = |(name, n): (String, i32)| CallArgument {
         name,
         value: n.to_string(),
+        label: None,
     };
     names.into_iter().zip(values).map(of).collect()
 }
@@ -425,6 +444,7 @@ fn frame_args(
             Some(CallArgument {
                 name: name.clone(),
                 value: compact_value(cell, &mem.cells),
+                label: None,
             })
         })
         .collect();
@@ -447,11 +467,29 @@ fn compact_value(cell: &Cell, arena: &CellArena) -> String {
     }
 }
 
-fn make_label(name: &str, args: &[CallArgument]) -> String {
-    format!("{name}({})", label_values(args))
+fn make_label(s: &Session, name: &str, args: &[CallArgument]) -> String {
+    format!("{name}({})", label_values(s, args))
 }
 
-fn label_values(args: &[CallArgument]) -> String {
+/// About as wide as a call's box gets.
+const LABEL: usize = 26;
+
+fn label_values(s: &Session, args: &[CallArgument]) -> String {
+    if !s.as_site() {
+        let text = |a: &CallArgument| a.label.as_deref().unwrap_or(&a.value).to_owned();
+        let mut each: Vec<String> = args.iter().map(text).collect();
+        let len = each.iter().map(|t| t.chars().count() + 2).sum::<usize>();
+        if len > LABEL + 2 && args.iter().any(|a| text(a) != a.name) {
+            // What is only passed along says least.
+            for (t, a) in each.iter_mut().zip(args) {
+                if *t == a.name {
+                    *t = "…".into()
+                }
+            }
+            each.dedup_by(|a, b| a == b && a == "…");
+        }
+        return each.join(", ");
+    }
     let mut values: Vec<_> = args.iter().take(3).map(|a| a.value.as_str()).collect();
     if args.len() > 3 {
         values.push("…");

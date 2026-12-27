@@ -519,6 +519,47 @@ impl Session {
             .is_some_and(|&r| r)
     }
 
+    /// The parameters `names` of the call on top of the stack at `step`, as
+    /// they are at raw step `raw`. `None` when that takes the decoder.
+    pub(crate) fn briefs_at(
+        &self,
+        step: usize,
+        depth: usize,
+        raw: usize,
+        names: &[String],
+    ) -> Option<Vec<crate::decode::brief::Brief>> {
+        let row = self.row(step);
+        let (trace, model) = (&self.trace, &self.program.model);
+        let key = row.frames.get(depth)?;
+        if depth + 1 != row.frames.len() {
+            return None;
+        }
+        let mem = trace.seek(raw);
+        let frame = crate::frames::innermost_at(
+            trace,
+            model,
+            &self.program.syms,
+            &self.sites,
+            raw,
+            &mem,
+            key.frame_id.depth,
+        )?;
+        if frame.func != key.func {
+            return None;
+        }
+        let value = |name: &String| {
+            let mut vars = frame.vars.iter();
+            let v = vars.find(|v| v.var.is_param && v.name == name)?;
+            crate::decode::brief::brief(model, &mem, v.var.ty, v.addr?)
+        };
+        let unknown = || crate::decode::brief::Brief {
+            value: "?".into(),
+            label: Some("?".into()),
+        };
+        let each = names.iter().map(|n| value(n).unwrap_or_else(unknown));
+        Some(each.collect())
+    }
+
     /// Fast path for fully defined int parameters. Other types, missing
     /// locations and partially initialized slots use the full visual decoder.
     pub(crate) fn integer_parameters(
