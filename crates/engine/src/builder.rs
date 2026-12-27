@@ -52,11 +52,16 @@ impl<'a> Index<'a> {
                 stdout: OnceLock::new(),
                 truncated: false,
                 max_steps: false,
+                keep_saved: false,
                 exit_code: None,
             },
         };
         index.checkpoint();
         index
+    }
+
+    pub fn keep_saved(&mut self) {
+        self.trace.keep_saved = true;
     }
 
     fn checkpoint(&mut self) {
@@ -93,6 +98,7 @@ impl<'a> Index<'a> {
                 fp,
                 line,
                 ret_reg,
+                saved,
                 flags,
                 n_lines,
                 lines,
@@ -103,6 +109,9 @@ impl<'a> Index<'a> {
                 c.line.push(line);
                 c.ret_reg.push(ret_reg);
                 c.flags.push(flags);
+                if let (Some(v), true) = (saved, self.trace.keep_saved) {
+                    c.saved.push((n as u32, v));
+                }
                 c.delta.push(span(lines).start);
                 if n_lines != 1 && c.dirty_end.is_empty() {
                     c.dirty_end.extend(1..=n as u32);
@@ -290,6 +299,13 @@ impl TraceBuilder {
             steps: t.len - before,
             terminal: t.exit_code.is_some() || t.max_steps,
         })
+    }
+
+    /// Keeps the callee-saved register, which shows locals that are returned
+    /// by value. The old site had no way to find them, so a run at its limits
+    /// goes without.
+    pub fn keep_saved(&mut self) {
+        self.index.keep_saved();
     }
 
     pub fn snapshot(&self) -> Trace<'static> {

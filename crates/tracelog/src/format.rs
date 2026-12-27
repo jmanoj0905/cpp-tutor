@@ -1,7 +1,7 @@
 //! Constants and plain types shared by the reader and writer. See FORMAT.md.
 
 pub const MAGIC: [u8; 4] = *b"CPTL";
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 /// No validity bytes are present in any STEP of this log.
 pub const HDR_NO_VBITS: u8 = 1 << 0;
 pub const LINE_SIZE: usize = 64;
@@ -73,12 +73,18 @@ pub struct StepRec {
     pub fp: u64,
     pub line: i32,
     pub ret_reg: u64,
+    /// The callee-saved register (see [`STEP_SAVED`]), when it changed.
+    pub saved: Option<u64>,
     pub flags: u8,
     pub lines: Vec<DirtyLine>,
 }
 
 pub const FLAG_SUPERBLOCK_FIRST: u8 = 1;
 pub const FLAG_RET: u8 = 2;
+/// On the wire only (version 3): a varint with the callee-saved register
+/// (x19 / rbx) follows the flags. GCC keeps the address of an object being
+/// returned by value there.
+pub const STEP_SAVED: u8 = 4;
 
 pub fn zigzag(v: i64) -> u64 {
     ((v << 1) ^ (v >> 63)) as u64

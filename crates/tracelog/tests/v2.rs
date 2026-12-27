@@ -59,6 +59,7 @@ fn v2_no_vbits_roundtrip() {
         fp: 3,
         line: 4,
         ret_reg: 0,
+        saved: None,
         flags: 0,
         lines: vec![
             DirtyLine {
@@ -79,7 +80,7 @@ fn v2_no_vbits_roundtrip() {
         writer.end(1).unwrap();
         let bytes = writer.into_inner();
         let reader = LogReader::new(&bytes).unwrap();
-        assert_eq!(reader.header().version, 2);
+        assert_eq!(reader.header().version, 3);
         assert_eq!(reader.header().has_vbits(), flags == 0);
         let mut records = reader.records();
         let record = records.next().unwrap();
@@ -112,4 +113,56 @@ fn reserved_or_missing_header_flags_are_rejected() {
     let mut out = Vec::new();
     assert!(LogWriter::new_with_flags(&mut out, Arch::Arm64, "x", 2).is_err());
     assert!(out.is_empty());
+}
+
+#[test]
+fn v3_step_carries_the_saved_register_only_when_it_changed() {
+    let step = |ip, saved| StepRec {
+        ip,
+        sp: 2,
+        fp: 3,
+        line: 4,
+        ret_reg: 0,
+        saved,
+        flags: 1,
+        lines: vec![],
+    };
+    let mut writer = LogWriter::new(Vec::new(), Arch::Arm64, 0, "x").unwrap();
+    writer.step(&step(1, Some(300))).unwrap();
+    writer.step(&step(2, None)).unwrap();
+    writer.end(0).unwrap();
+    let bytes = writer.into_inner();
+    assert_eq!(
+        bytes,
+        [
+            b"CPTL\x03\0\x02\x40\0\0\x01x".as_slice(),
+            &[1, 1, 2, 3, 8, 0, 5, 0xac, 2, 0], // flag 4: 300 follows the flags
+            &[1, 2, 2, 3, 8, 0, 1, 0],
+            &[7, 0],
+        ]
+        .concat()
+    );
+    let reader = LogReader::new(&bytes).unwrap();
+    let got: Vec<_> = reader
+        .records()
+        .filter_map(|r| match r {
+            Record::Step { saved, flags, .. } => Some((saved, flags)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got, [(Some(300), 1), (None, 1)]);
+}
+
+#[test]
+fn the_saved_register_flag_is_corrupt_before_version_3() {
+    for header in [
+        b"CPTL\x01\0\x02\x40\0\x01x".as_slice(),
+        b"CPTL\x02\0\x02\x40\0\0\x01x",
+    ] {
+        let bytes = [header, &[1, 1, 2, 3, 8, 0, 4, 9, 0]].concat();
+        let reader = LogReader::new(&bytes).unwrap();
+        let mut records = reader.records();
+        assert_eq!(records.next(), None);
+        assert!(records.truncated());
+    }
 }

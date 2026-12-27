@@ -128,6 +128,8 @@ pub(crate) struct Columns {
     pub event_end: Vec<u32>,
     pub stdout_base: u32,
     pub stdout_ends: Vec<(u32, u32)>,
+    /// The callee-saved register, at the steps where it changed.
+    pub saved: Vec<(u32, u64)>,
 }
 
 pub(crate) struct Block<'a> {
@@ -169,6 +171,9 @@ pub struct Trace<'a> {
     pub(crate) stdout: OnceLock<Vec<u8>>,
     pub(crate) truncated: bool,
     pub(crate) max_steps: bool,
+    /// Whether the callee-saved register is kept: see
+    /// [`crate::TraceBuilder::keep_saved`].
+    pub(crate) keep_saved: bool,
     pub(crate) exit_code: Option<i32>,
 }
 
@@ -215,6 +220,14 @@ impl<'a> Trace<'a> {
             ret_reg: c.ret_reg[j],
             flags: c.flags[j],
         }
+    }
+
+    /// The callee-saved register of the log's `saved` field, if step `i` is
+    /// where it changed.
+    pub(crate) fn new_saved(&self, i: usize) -> Option<u64> {
+        let saved = &self.blocks[i / BLOCK].cols.saved;
+        let at = saved.binary_search_by_key(&((i % BLOCK) as u32), |s| s.0);
+        at.ok().map(|k| saved[k].1)
     }
 
     /// Events attached before step i, including the virtual end at len().
@@ -341,6 +354,7 @@ impl<'a> Trace<'a> {
             mem,
             has_vbits: self.has_vbits,
             log: None,
+            blank: Default::default(),
         }
     }
 }
@@ -367,7 +381,8 @@ impl Trace<'_> {
                     + c.delta.capacity()
                     + c.dirty_end.capacity()
                     + c.event_end.capacity())
-                + c.flags.capacity();
+                + c.flags.capacity()
+                + 16 * c.saved.capacity();
             stats.log_bytes += b.data.get().unique_bytes(&mut last_range);
         }
         let (mut lines, mut events) = (0, 0);
@@ -395,6 +410,7 @@ impl Trace<'_> {
                 mem: Mem::from_snapshot(cp.pages.clone(), cp.allocs.clone()),
                 has_vbits: self.has_vbits,
                 log: None,
+                blank: Default::default(),
             },
             next: 0,
             applied: cp.next,

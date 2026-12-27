@@ -18,7 +18,7 @@ impl fmt::Display for LogError {
         match self {
             Self::UnsupportedVersion(v) => write!(
                 f,
-                "unsupported tracelog version {v} (expected 1 or {VERSION})"
+                "unsupported tracelog version {v} (expected 1 to {VERSION})"
             ),
             Self::BadHeaderFlags(flags) => {
                 write!(f, "unsupported tracelog header flags {flags:#04x}")
@@ -37,6 +37,8 @@ pub enum Record<'a> {
         fp: u64,
         line: i32,
         ret_reg: u64,
+        /// The callee-saved register, on the steps where it changed.
+        saved: Option<u64>,
         flags: u8,
         n_lines: u32,
         /// `n_lines` records of 136 or 72 bytes each; iterate with [`LineIter`].
@@ -159,10 +161,27 @@ impl fmt::Display for ParseError {
 }
 impl std::error::Error for ParseError {}
 
+/// What the header says about the shape of each STEP.
+#[derive(Clone, Copy)]
+struct Layout {
+    stride: usize,
+    step_flags: u8,
+}
+
+impl Layout {
+    fn of(header: &Header<'_>) -> Self {
+        let saved = if header.version >= 3 { STEP_SAVED } else { 0 };
+        Self {
+            stride: line_record_size(header.has_vbits()),
+            step_flags: FLAG_SUPERBLOCK_FIRST | FLAG_RET | saved,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct PrefixCursor {
     offset: u64,
-    stride: Option<usize>,
+    layout: Option<Layout>,
 }
 
 impl PrefixCursor {
@@ -174,7 +193,7 @@ impl PrefixCursor {
     pub fn records(header: &Header<'_>, offset: u64) -> Self {
         Self {
             offset,
-            stride: Some(line_record_size(header.has_vbits())),
+            layout: Some(Layout::of(header)),
         }
     }
 
@@ -186,8 +205,8 @@ impl PrefixCursor {
     /// from a previous call. References only borrow this call's input.
     pub fn push<'a>(&mut self, input: &'a [u8]) -> Result<Parsed<'a>, ParseError> {
         let mut c = Cur { b: input, pos: 0 };
-        let parsed = match self.stride {
-            Some(stride) => c.record(stride).map(Parsed::Record),
+        let parsed = match self.layout {
+            Some(layout) => c.record(layout).map(Parsed::Record),
             None => c.header().map(Parsed::Header),
         };
         let item = match parsed {
@@ -201,7 +220,7 @@ impl PrefixCursor {
             .checked_add(c.pos as u64)
             .ok_or(ParseError::Corrupt)?;
         if let Parsed::Header(h) = &item {
-            self.stride = Some(line_record_size(h.has_vbits()));
+            self.layout = Some(Layout::of(h));
         }
         Ok(item)
     }
@@ -266,7 +285,7 @@ impl<'a> Cur<'a> {
         }
         let v = self.bytes(2)?;
         let version = u16::from_le_bytes([v[0], v[1]]);
-        if !matches!(version, 1 | VERSION) {
+        if !matches!(version, 1..=VERSION) {
             return Err(Bad(LogError::UnsupportedVersion(version)));
         }
         let a = self.u8()?;
@@ -292,7 +311,7 @@ impl<'a> Cur<'a> {
         })
     }
 
-    fn record(&mut self, stride: usize) -> Result<Record<'a>, Failure> {
+    fn record(&mut self, layout: Layout) -> Result<Record<'a>, Failure> {
         let c = self;
         let tag = c.u8()?;
         let rec = match tag {
@@ -303,15 +322,20 @@ impl<'a> Cur<'a> {
                 let line = i32::try_from(unzigzag(c.varint()?)).map_err(|_| Failure::Corrupt)?;
                 let ret_reg = c.varint()?;
                 let flags = c.small()?;
-                if flags & !(FLAG_SUPERBLOCK_FIRST | FLAG_RET) != 0 {
+                if flags & !layout.step_flags != 0 {
                     return Err(Failure::Corrupt);
                 }
+                let saved = match flags & STEP_SAVED {
+                    0 => None,
+                    _ => Some(c.varint()?),
+                };
+                let flags = flags & !STEP_SAVED;
                 let n = c.varint()?;
                 let n_lines = u32::try_from(n).map_err(|_| Failure::Corrupt)?;
                 let lines = c.bytes(
                     usize::try_from(n)
                         .map_err(|_| Failure::Corrupt)?
-                        .checked_mul(stride)
+                        .checked_mul(layout.stride)
                         .ok_or(Failure::Corrupt)?,
                 )?;
                 Record::Step {
@@ -320,6 +344,7 @@ impl<'a> Cur<'a> {
                     fp,
                     line,
                     ret_reg,
+                    saved,
                     flags,
                     n_lines,
                     lines,
@@ -384,7 +409,7 @@ impl<'a> LogReader<'a> {
 
     pub fn records(&self) -> RecordIter<'a> {
         RecordIter {
-            stride: line_record_size(self.header.has_vbits()),
+            layout: Layout::of(&self.header),
             c: Cur {
                 b: self.body,
                 pos: 0,
@@ -395,7 +420,7 @@ impl<'a> LogReader<'a> {
 }
 
 pub struct RecordIter<'a> {
-    stride: usize,
+    layout: Layout,
     c: Cur<'a>,
     truncated: bool,
 }
@@ -413,7 +438,7 @@ impl<'a> Iterator for RecordIter<'a> {
         if self.truncated || self.c.pos == self.c.b.len() {
             return None;
         }
-        match self.c.record(self.stride) {
+        match self.c.record(self.layout) {
             Ok(r) => Some(r),
             Err(_) => {
                 self.truncated = true;

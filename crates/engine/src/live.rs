@@ -61,7 +61,8 @@ impl State {
         let mut walk = FrameWalk::default();
         while self.next < end && !steps.done() {
             let i = self.next;
-            self.sites.push(t.step(i).ip, &self.program.syms);
+            self.sites
+                .push(&t.step(i), t.new_saved(i), &self.program.syms);
             let frames = walk.at(
                 t,
                 &self.program.model,
@@ -108,10 +109,17 @@ impl LiveSession {
             .load(&self.files.exe, &self.prefix, eof)
         {
             Err(LoadError::NeedMoreIps(_)) => return Ok(()),
-            other => Arc::new(other?),
+            other => {
+                let mut program = other?;
+                program.model.end_declarations(&self.source);
+                Arc::new(program)
+            }
         };
         self.loader = None;
-        let builder = TraceBuilder::new(reader.header(), &program.seed.segments());
+        let mut builder = TraceBuilder::new(reader.header(), &program.seed.segments());
+        if self.steps.limits() != Limits::legacy() {
+            builder.keep_saved();
+        }
         let replay = builder.snapshot().forward();
         self.state = Some(State {
             program,

@@ -1,4 +1,4 @@
-# tracelog binary format, versions 1 and 2
+# tracelog binary format, versions 1 to 3
 
 A log consists of one header followed by zero or more records. There is
 no record count or trailer. A clean log ends with an `END` record. A log
@@ -24,16 +24,17 @@ last complete record.
 | field      | encoding | value                                        |
 |------------|----------|----------------------------------------------|
 | magic      | 4 bytes  | `43 50 54 4C` (`"CPTL"`)                     |
-| version    | u16 LE   | `1` or `2`                                   |
+| version    | u16 LE   | `1` to `3`                                   |
 | arch       | u8       | `1` = amd64, `2` = arm64                     |
 | line size  | u8       | `64` (bytes per dirty line)                  |
-| header flags | u8     | Version 2 only. Bit 0 is `HDR_NO_VBITS`. All other bits must be zero. |
+| header flags | u8     | From version 2. Bit 0 is `HDR_NO_VBITS`. All other bits must be zero. |
 | load base  | varint   | runtime base of the main executable's mapping (see "Load base" below) |
 | exe path   | string   | path of the traced executable (varint len + UTF-8) |
 
-Version 1 has no flags byte. The Docker recorder still writes version 1.
-Its load base immediately follows the line size and its lines always carry
-V-bits. The Rust writer emits version 2 and includes V-bits by default.
+Version 1 has no flags byte: its load base immediately follows the line size
+and its lines always carry V-bits. Version 3 is version 2 plus the STEP's
+`saved` field. The Docker recorder and the Rust writer both emit version 3,
+with V-bits by default.
 Reject bad magic, unknown versions, reserved flags and line sizes other than 64.
 
 When `HDR_NO_VBITS` is set, every mapped byte is treated as defined for
@@ -56,7 +57,8 @@ or alignment.
 | fp      | varint        | frame pointer |
 | line    | zigzag varint | source line (signed, must fit in an i32; 0 or negative = unknown) |
 | ret_reg | varint        | return-value register (rax / x0) |
-| flags   | varint (<= 255) | bit 0 (`1`) = first instruction of a superblock; bit 1 (`2`) = this step is a return; all other bits are reserved and must be 0 |
+| flags   | varint (<= 255) | bit 0 (`1`) = first instruction of a superblock; bit 1 (`2`) = this step is a return; bit 2 (`4`, from version 3) = `saved` follows; all other bits are reserved and must be 0 |
+| saved   | varint        | only with bit 2: the callee-saved register x19 (arm64) or rbx (amd64). Written at the first STEP and whenever it differs from the last STEP's. GCC keeps the address of a local that is returned by value (NRVO) there, so such a local can only be found with it |
 | n_lines | varint        | number of dirty lines that follow |
 | lines   | n_lines x 136 or 72 bytes | see below |
 
@@ -165,7 +167,8 @@ Every instrumented IMark in user code (in `--source-filename`) counts toward
 `MAX_STEPS` (30000 unless `--rec-max-steps` says otherwise). A STEP record is written only when the line, SP or FP
 changed since the last STEP, or `flags` is non-zero (a superblock's first
 IMark, so loop back-edges are visible, or a return's last IMark): consecutive
-IMarks with the same line, SP and FP and flags 0 are one STEP. So the
+IMarks with the same line, SP and FP and flags 0 are one STEP. A change of
+`saved` alone does not write one. So the
 IMark budget is spent faster than the STEP count grows. When the count
 passes the limit, the recorder writes `MAX_STEPS`, flushes and exits 0, with no
 `END`.

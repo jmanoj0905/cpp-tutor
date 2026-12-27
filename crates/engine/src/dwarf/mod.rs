@@ -19,7 +19,7 @@ mod types;
 
 pub use elf::{needs_libstdcxx, seed_segments, SeedImage};
 pub use expr::{eval_location, LocExpr, LocRange, Op, Ops, Regs};
-pub use scopes::{Func, FuncId, Scope, Var};
+pub use scopes::{Func, FuncId, Place, Scope, Var};
 pub use types::{Field, NameId, Type, TypeId};
 
 use gimli::{AttributeValue, EndianSlice, LittleEndian};
@@ -331,6 +331,17 @@ impl DwarfModel {
             .iter()
             .filter(move |s| s.lo <= pc && pc < s.hi)
             .map(move |s| &self.vars[s.vars.start as usize..s.vars.end as usize])
+    }
+
+    /// Moves each local's [`Var::declared`] from its name to the end of its
+    /// declaration in `source`: past it, the declaration has run.
+    pub(crate) fn end_declarations(&mut self, source: &str) {
+        let lines: Vec<&str> = source.split('\n').collect();
+        for v in &mut self.vars {
+            if v.declared != Place::UNKNOWN {
+                v.declared = scopes::declaration_end(&lines, v.declared);
+            }
+        }
     }
 
     /// Variables at namespace scope with a location, in DIE order.
@@ -798,6 +809,7 @@ impl<'d, 'a> Builder<'d, 'a> {
         let is_static =
             matches!(&loc, LocExpr::Ops(ops) if ops.iter().any(|o| matches!(o, Op::Addr(_))));
         let is_artificial = self.flag(unit, die, gimli::DW_AT_artificial)?;
+        let declared = self.declared(unit, die)?;
         Ok(Some(Var {
             name,
             ty,
@@ -805,7 +817,35 @@ impl<'d, 'a> Builder<'d, 'a> {
             is_param,
             is_static,
             is_artificial,
+            declared,
         }))
+    }
+
+    fn declared(&self, unit: &Unit<'a>, die: &Die<'_, '_, 'a>) -> Result<Place, DwarfError> {
+        let number = |at| -> Result<Option<u64>, DwarfError> {
+            Ok(die.attr_value(at)?.and_then(|v| v.udata_value()))
+        };
+        let file = match die.attr_value(gimli::DW_AT_decl_file)? {
+            Some(AttributeValue::FileIndex(i)) => Some(i),
+            other => other.and_then(|v| v.udata_value()),
+        };
+        let entry = file.and_then(|i| unit.line_program.as_ref()?.header().file(i));
+        let own = match entry {
+            Some(f) => {
+                let path = self.dwarf.attr_string(unit, f.path_name())?;
+                let path = path.to_string_lossy();
+                path.rsplit('/')
+                    .next()
+                    .is_some_and(|f| f.starts_with("usercode."))
+            }
+            None => false,
+        };
+        let line = number(gimli::DW_AT_decl_line)?.unwrap_or(0) as u32;
+        let column = number(gimli::DW_AT_decl_column)?.unwrap_or(0) as u32;
+        Ok(match own && column > 0 {
+            true => Place::new(line, column),
+            false => Place::UNKNOWN,
+        })
     }
 
     fn subprogram(

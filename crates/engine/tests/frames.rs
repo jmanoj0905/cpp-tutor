@@ -317,10 +317,11 @@ fn assert_same_frame(got: &Frame, want: &Frame, at: &str) {
         cfa,
         depth,
         frame_id,
+        progress,
         vars,
     } = got;
     assert_eq!(
-        (func, name, line, pc, fp, sp, cfa, depth, frame_id),
+        (func, name, line, pc, fp, sp, cfa, depth, frame_id, progress),
         (
             &want.func,
             &want.name,
@@ -330,7 +331,8 @@ fn assert_same_frame(got: &Frame, want: &Frame, at: &str) {
             &want.sp,
             &want.cfa,
             &want.depth,
-            &want.frame_id
+            &want.frame_id,
+            &want.progress
         ),
         "{at}"
     );
@@ -406,6 +408,7 @@ fn corrupt_fp_stops() {
             fp: f,
             line: 2,
             ret_reg: 0,
+            saved: None,
             flags: 0,
             lines: vec![],
         })

@@ -7,6 +7,7 @@ fn step_rec(n: u64) -> StepRec {
         fp: 0x1ffe100 + n,
         line: -(n as i32) - 3,
         ret_reg: 0xdead_beef_0000 + n,
+        saved: None,
         flags: 3,
         lines: vec![
             DirtyLine {
@@ -55,6 +56,7 @@ fn writes_and_reads_every_record_kind() {
             fp,
             line,
             ret_reg,
+            saved: _,
             flags,
             n_lines,
             lines,
@@ -221,6 +223,7 @@ fn zero_line_step_and_extreme_values() {
         fp: 0,
         line: i32::MIN,
         ret_reg: u64::MAX,
+        saved: None,
         flags: 0,
         lines: vec![],
     };
@@ -241,6 +244,7 @@ fn zero_line_step_and_extreme_values() {
             fp: 0,
             line: i32::MIN,
             ret_reg: u64::MAX,
+            saved: None,
             flags: 0,
             n_lines: 0,
             lines: &[]

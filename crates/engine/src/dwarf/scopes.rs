@@ -4,6 +4,82 @@ use super::expr::LocExpr;
 use super::types::{NameId, TypeId};
 use std::ops::Range;
 
+/// A line and column (from 1, in bytes) that compare in source order. The
+/// default is no place, before all others.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place(u32);
+
+impl Place {
+    const COLUMNS: u32 = 1 << 12;
+    pub const UNKNOWN: Place = Place(0);
+    /// After every place in the source.
+    pub const END: Place = Place(u32::MAX);
+
+    pub fn new(line: u32, column: u32) -> Self {
+        match line {
+            0 => Self::UNKNOWN,
+            l => Place(
+                l.min(u32::MAX / Self::COLUMNS - 1) * Self::COLUMNS + column.min(Self::COLUMNS - 1),
+            ),
+        }
+    }
+    fn line(self) -> u32 {
+        self.0 / Self::COLUMNS
+    }
+    fn column(self) -> u32 {
+        self.0 % Self::COLUMNS
+    }
+}
+
+/// Where the declaration whose name is at `from` ends: at the `;` or `,`
+/// after it, or the `)` around it.
+pub(super) fn declaration_end(lines: &[&str], from: Place) -> Place {
+    let mut depth = 0;
+    let mut comment = false;
+    let mut column = from.column().saturating_sub(1) as usize;
+    let first = from.line().saturating_sub(1) as usize;
+    for (i, line) in lines.iter().enumerate().skip(first) {
+        let b = line.as_bytes();
+        let mut k = std::mem::take(&mut column);
+        while k < b.len() {
+            let two = &b[k..b.len().min(k + 2)];
+            if comment {
+                if two == b"*/" {
+                    comment = false;
+                    k += 1;
+                }
+                k += 1;
+                continue;
+            }
+            match (two, b[k]) {
+                (b"//", _) => break,
+                (b"/*", _) => {
+                    comment = true;
+                    k += 1;
+                }
+                (_, q @ (b'"' | b'\'')) => {
+                    // A digit separator is no quote.
+                    let digit = q == b'\'' && k > 0 && b[k - 1].is_ascii_alphanumeric();
+                    if !digit {
+                        k += 1;
+                        while k < b.len() && b[k] != q {
+                            k += 1 + usize::from(b[k] == b'\\');
+                        }
+                    }
+                }
+                (_, b'(' | b'[' | b'{') => depth += 1,
+                (_, b')' | b']' | b'}') if depth > 0 => depth -= 1,
+                (_, b')' | b']' | b'}' | b';') | (_, b',') if depth == 0 => {
+                    return Place::new(i as u32 + 1, k as u32 + 1);
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+    }
+    from
+}
+
 /// Index into [`super::DwarfModel::funcs`] (sorted by `lo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FuncId(pub u32);
@@ -20,6 +96,9 @@ pub struct Var {
     pub is_static: bool,
     /// `DW_AT_artificial` (`this`, `__for_range`, ...).
     pub is_artificial: bool,
+    /// Where the program's own source declares it; the default if elsewhere.
+    /// After [`super::DwarfModel::end_declarations`], where that ends.
+    pub declared: Place,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -39,6 +39,7 @@ fn synthetic_log() -> Vec<u8> {
             fp: 0x7fff_8100,
             line: (n % 40) as i32 + 1,
             ret_reg: n,
+            saved: None,
             flags: 0,
             lines,
         })
@@ -73,6 +74,7 @@ fn many_blocks_log() -> Vec<u8> {
             fp: 0x7fff_8100,
             line: (n % 40) as i32 + 1,
             ret_reg: n,
+            saved: None,
             flags: 0,
             lines,
         })
@@ -113,6 +115,7 @@ fn scale(n: usize, flags: u8) {
         fp: 1,
         line: 1,
         ret_reg: 0,
+        saved: None,
         flags: 1,
         lines: vec![DirtyLine {
             line_addr: 4096,
@@ -154,7 +157,7 @@ fn scale(n: usize, flags: u8) {
             let from = latest.len();
             latest = builder.snapshot();
             for raw in from..latest.len() {
-                sites.push(latest.step(raw).ip, &program.syms);
+                sites.push(&latest.step(raw), None, &program.syms);
                 let mem = replay.advance(&latest).unwrap();
                 black_box(frame_keys_at(
                     &latest,

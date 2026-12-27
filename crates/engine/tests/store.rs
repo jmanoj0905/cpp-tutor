@@ -23,6 +23,7 @@ fn step(n: u64, lines: Vec<DirtyLine>) -> StepRec {
         fp: 0x7fff_0100 - n,
         line: n as i32 + 1,
         ret_reg: n * 7,
+        saved: None,
         flags: (n % 4) as u8 & 3,
         lines,
     }

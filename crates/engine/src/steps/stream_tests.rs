@@ -47,6 +47,7 @@ fn check_with(
             sp: 1,
             line,
             ret_reg: i as u64,
+            saved: None,
             flags: returned(i),
             lines: vec![],
         })
@@ -195,6 +196,7 @@ fn a_one_line_callback_keeps_a_step_for_each_call() {
             sp: 1,
             line,
             ret_reg: 0,
+            saved: None,
             flags,
             lines: vec![],
         })
@@ -274,6 +276,7 @@ fn a_runaway_recursion_ends_the_trace_with_its_reason() {
         sp: 1,
         line: 1 + (i % 2) as i32,
         ret_reg: 0,
+        saved: None,
         flags: 0,
         lines: vec![],
     };

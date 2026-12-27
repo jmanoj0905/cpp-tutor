@@ -43,7 +43,7 @@ pub use limits::{
 
 use crate::decode::Inputs;
 use crate::dwarf::{DwarfModel, FuncId};
-use crate::frames::{frame_keys_at, CallSites, Frame, FrameId, Symbols};
+use crate::frames::{frame_keys_at, CallSites, Frame, FrameId, Progress, Symbols};
 
 use crate::store::{self, Trace};
 use filter::Work;
@@ -80,6 +80,7 @@ pub struct FrameLocation {
     pub pc: u64,
     pub sp: u64,
     pub cfa: Option<u64>,
+    pub progress: Progress,
 }
 
 /// What identifies a frame to the step rules.
@@ -102,6 +103,7 @@ impl<'a> From<&Frame<'a>> for FrameKey<'a> {
                 pc: f.pc,
                 sp: f.sp,
                 cfa: f.cfa,
+                progress: f.progress,
             },
             func: f.func,
             name: f.name,

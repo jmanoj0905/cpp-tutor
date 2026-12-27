@@ -103,6 +103,9 @@ impl StepBuilder {
         }
     }
 
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
     pub fn cap_reached(&self) -> bool {
         self.cut_deep() || self.overflow && self.limits != Limits::legacy()
     }

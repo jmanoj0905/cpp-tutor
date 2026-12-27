@@ -961,6 +961,7 @@ impl StepDecoder {
                         pc: loc.pc,
                         sp: loc.sp,
                         cfa: loc.cfa,
+                        saved: loc.progress.saved,
                         arch: trace.arch(),
                         fp: key.frame_id.fp,
                     };
@@ -979,6 +980,7 @@ impl StepDecoder {
             sp: 0,
             fp: 0,
             cfa: None,
+            saved: None,
         };
         for g in model.globals() {
             let name = model.name(g.name);
@@ -1335,7 +1337,18 @@ fn decode_frame<'a, 't>(
             if cx.st.shown {
                 cx.st.variable = at;
             }
-            cx.decode(at, v.addr.unwrap_or(0), v.var.ty, label);
+            let addr = v.addr.unwrap_or(0);
+            // Until its declaration has run, a local's place on the stack
+            // holds what another one left there.
+            let waits = cx.st.shown
+                && !(v.var.is_param || v.var.is_static)
+                && frame.is_some_and(|f| f.progress.is_before(v.var.declared));
+            if waits {
+                let size = cx.elem_size(v.var.ty);
+                cx.mem.blank.set((addr, addr.wrapping_add(size)));
+            }
+            cx.decode(at, addr, v.var.ty, label);
+            cx.mem.blank.take();
             cx.st.variable = NO_CELL;
             cx.arena.cell_mut(at).is_param = v.var.is_param && !v.var.is_artificial;
             if cx.arena.cell(at).is_param && params.next().is_some_and(|p| p.ends_with("&&")) {

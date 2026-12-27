@@ -9,6 +9,7 @@ fn step(i: u64) -> StepRec {
         fp: 32784 - i,
         line: i as i32,
         ret_reg: i * 3,
+        saved: None,
         flags: (i % 4) as u8,
         lines: vec![DirtyLine {
             line_addr: 0x2000,

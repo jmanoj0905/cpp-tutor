@@ -96,15 +96,20 @@ pub struct Regs {
     pub fp: u64,
     /// Canonical frame address, when the unwinder knows it.
     pub cfa: Option<u64>,
+    /// The callee-saved register (x19, rbx) in the function's body. GCC
+    /// keeps the address of a local that is returned by value there.
+    pub saved: Option<u64>,
 }
 
 impl Regs {
-    /// A DWARF register number's value: sp and fp only (x31/x29 on arm64,
-    /// rsp/rbp on amd64), which is all `-O0 -fno-omit-frame-pointer` uses.
+    /// A DWARF register number's value: sp and fp (x31/x29 on arm64,
+    /// rsp/rbp on amd64) and `saved`, which is all
+    /// `-O0 -fno-omit-frame-pointer` uses.
     fn reg(&self, r: u16) -> Option<u64> {
         match (self.arch, r) {
             (Arch::Arm64, 31) | (Arch::Amd64, 7) => Some(self.sp),
             (Arch::Arm64, 29) | (Arch::Amd64, 6) => Some(self.fp),
+            (Arch::Arm64, 19) | (Arch::Amd64, 3) => self.saved,
             _ => None,
         }
     }

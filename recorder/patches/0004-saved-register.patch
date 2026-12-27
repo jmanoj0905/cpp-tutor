@@ -1,0 +1,130 @@
+diff --git a/memcheck/mc_include.h b/memcheck/mc_include.h
+--- a/memcheck/mc_include.h
++++ b/memcheck/mc_include.h
+@@ -159,7 +159,7 @@
+ void MC_(rec_mark_range) ( Addr a, SizeT len );
+ VG_REGPARM(2) void MC_(rec_dirty) ( Addr a, UWord szB );
+ void MC_(rec_step) ( Addr ip, ULong ret_reg, ULong sp, ULong fp,
+-                     UWord line, UWord flags );
++                     ULong saved, ULong line_flags );
+ void MC_(rec_alloc) ( Addr a, SizeT szB, UInt kind, Bool bytes_written,
+                       SizeT written_szB );
+ void MC_(rec_free) ( Addr a, UInt kind );
+diff --git a/memcheck/mc_recorder.c b/memcheck/mc_recorder.c
+--- a/memcheck/mc_recorder.c
++++ b/memcheck/mc_recorder.c
+@@ -54,6 +54,9 @@
+ #define REC_LINE   64
+ #define REC_MASK   (~(Addr)(REC_LINE - 1))
+ 
++/* STEP flag: the callee-saved register follows the flags. */
++#define REC_STEP_SAVED 4
++
+ /* A reader follows the log while the program runs: the first STEPs are
+    written at once, later ones at least every REC_FLUSH_STEPS or
+    REC_FLUSH_MS (the clock is read every REC_CLOCK_STEPS), and always
+@@ -73,6 +76,7 @@
+ static Bool  rec_any_step = False;
+ static UWord rec_last_line = 0;
+ static Addr  rec_last_sp = 0, rec_last_fp = 0;
++static ULong rec_last_saved = 0;
+ 
+ /*------------------------------------------------------------*/
+ /*--- Buffered writer                                      ---*/
+@@ -409,10 +413,16 @@
+ }
+ 
+ /* One dirty call per instrumented user-code IMark.  Arguments are passed
+-   by value from the IR (regparms 0: six args fit amd64 and arm64). */
++   by value from the IR (regparms 0: amd64 takes six at most, so line_flags
++   holds the line in its low half and the flags in its high half).
++   saved is the callee-saved register where GCC keeps the address of a
++   local that is returned by value. */
+ void MC_(rec_step) ( Addr ip, ULong ret_reg, ULong sp, ULong fp,
+-                     UWord line, UWord flags )
++                     ULong saved, ULong line_flags )
+ {
++   UWord line  = (UWord)(Word)(Int)(UInt)line_flags;
++   UWord flags = (UWord)(line_flags >> 32);
++   Bool  new_saved;
+    Addr lo, hi;
+    if (!MC_(rec_enabled)) return;
+ 
+@@ -440,6 +450,8 @@
+    }
+    if (hi > lo) MC_(rec_mark_range)(lo, hi - lo);
+ 
++   new_saved      = !rec_any_step || saved != rec_last_saved;
++   rec_last_saved = saved;
+    rec_any_step  = True;
+    rec_last_line = line;
+    rec_last_sp   = sp;
+@@ -451,7 +463,8 @@
+    rec_varint(fp);
+    rec_zigzag((Long)(Int)line);
+    rec_varint(ret_reg);
+-   rec_varint(flags);
++   rec_varint(flags | (new_saved ? REC_STEP_SAVED : 0));
++   if (new_saved) rec_varint(saved);
+    rec_emit_lines();
+    rec_flush_if_due();
+ }
+@@ -626,7 +639,7 @@
+    MC_(rec_enabled) = True;
+ 
+    rec_put(magic, 4);
+-   hdr[0] = 1; hdr[1] = 0;              /* version 1, u16 LE */
++   hdr[0] = 3; hdr[1] = 0;              /* version 3, u16 LE */
+ #  if defined(VGA_amd64)
+    hdr[2] = 1;
+ #  elif defined(VGA_arm64)
+@@ -636,6 +649,7 @@
+ #  endif
+    hdr[3] = REC_LINE;
+    rec_put(hdr, 4);
++   rec_u8(0);                           /* header flags: validity bits */
+    rec_varint(rec_load_base(exe));
+    rec_bytes(exe, VG_(strlen)(exe));
+    /* Write the header now: a run killed before the first 64 KiB fill
+diff --git a/memcheck/mc_translate.c b/memcheck/mc_translate.c
+--- a/memcheck/mc_translate.c
++++ b/memcheck/mc_translate.c
+@@ -8909,9 +8909,11 @@
+ #if defined(VGA_amd64)
+ #  define REC_RET_REG_OFFSET (offsetof(VexGuestArchState, guest_RAX))
+ #  define REC_FP_REG_OFFSET  (offsetof(VexGuestArchState, guest_RBP))
++#  define REC_SAVED_REG_OFFSET (offsetof(VexGuestArchState, guest_RBX))
+ #elif defined(VGA_arm64)
+ #  define REC_RET_REG_OFFSET (offsetof(VexGuestArchState, guest_X0))
+ #  define REC_FP_REG_OFFSET  (offsetof(VexGuestArchState, guest_X29))
++#  define REC_SAVED_REG_OFFSET (offsetof(VexGuestArchState, guest_X19))
+ #else
+ #  error "cpp-tutor recorder: unsupported guest arch"
+ #endif
+@@ -8930,7 +8932,7 @@
+    Int          line;
+    Addr         ip = (Addr)st->Ist.IMark.addr;
+    DiEpoch      ep = VG_(current_DiEpoch)();
+-   IRAtom      *ret, *sp, *fp;
++   IRAtom      *ret, *sp, *fp, *saved;
+    IRDirty*     di;
+    NSegment const* seg;
+ 
+@@ -8950,12 +8952,14 @@
+    ret = assignNew('C', mce, Ity_I64, IRExpr_Get(REC_RET_REG_OFFSET, Ity_I64));
+    sp  = assignNew('C', mce, Ity_I64, IRExpr_Get(layout->offset_SP, Ity_I64));
+    fp  = assignNew('C', mce, Ity_I64, IRExpr_Get(REC_FP_REG_OFFSET, Ity_I64));
++   saved = assignNew('C', mce, Ity_I64,
++                     IRExpr_Get(REC_SAVED_REG_OFFSET, Ity_I64));
+    di  = unsafeIRDirty_0_N(
+             0/*regparms*/, "MC_(rec_step)",
+             VG_(fnptr_to_fnentry)( &MC_(rec_step) ),
+-            mkIRExprVec_6( mkIRExpr_HWord(ip), ret, sp, fp,
+-                           mkIRExpr_HWord((HWord)(Word)line),
+-                           mkIRExpr_HWord(flags) ));
++            mkIRExprVec_6( mkIRExpr_HWord(ip), ret, sp, fp, saved,
++                           mkIRExpr_HWord(((HWord)flags << 32)
++                                          | (HWord)(UInt)line) ));
+    stmt('V', mce, IRStmt_Dirty(di));
+ }
+ 

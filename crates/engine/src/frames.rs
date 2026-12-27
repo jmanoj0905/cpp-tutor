@@ -63,10 +63,10 @@
 //! Artificial variables (`this`, `__for_range`, `__for_begin`, `__for_end`)
 //! are kept: today's traces show them.
 
-use crate::dwarf::{eval_location, DwarfError, DwarfModel, FuncId, Regs, Var};
+use crate::dwarf::{eval_location, DwarfError, DwarfModel, FuncId, Place, Regs, Var};
 use crate::memory::{Access, MemoryView};
 use crate::steps::FrameKey;
-use crate::store::{Trace, BLOCK};
+use crate::store::{StepInfo, Trace, BLOCK};
 use gimli::{
     BaseAddresses, CfaRule, CieOrFde, EhFrame, EndianSlice, LittleEndian, RegisterRule,
     UnwindContext, UnwindSection,
@@ -141,6 +141,23 @@ impl fmt::Display for VarLabel<'_> {
     }
 }
 
+/// What the steps of one invocation tell about it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// The furthest place in the source it has come to.
+    pub reached: Place,
+    /// See [`Regs::saved`].
+    pub saved: Option<u64>,
+}
+
+impl Progress {
+    /// Whether the declaration that ends at `end` has yet to run. False
+    /// when either is unknown.
+    pub(crate) fn is_before(&self, end: Place) -> bool {
+        self.reached != Place::UNKNOWN && self.reached <= end
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Frame<'a> {
     /// The DWARF function; `None` outside the executable's debug info.
@@ -161,6 +178,7 @@ pub struct Frame<'a> {
     /// 0 for the outermost frame (`main`).
     pub depth: u16,
     pub frame_id: FrameId,
+    pub progress: Progress,
     pub vars: SmallVec<[FrameVar<'a>; 8]>,
 }
 
@@ -206,9 +224,10 @@ struct Fde {
 /// The executable's ELF symbols (demangled), line table and CFI, at runtime
 /// addresses.
 pub struct Symbols {
+    arch: Arch,
     syms: Vec<Sym>,
-    /// (address, line); line 0 ends a sequence.
-    lines: Vec<(u64, u32)>,
+    /// (address, line, column); line 0 ends a sequence.
+    lines: Vec<(u64, u32, u16)>,
     fdes: Vec<Fde>,
     rows: Vec<CfaRow>,
 }
@@ -222,9 +241,9 @@ impl Symbols {
     /// (the run's load bias, as for [`DwarfModel::set_load_bias`]).
     pub fn load(elf: &[u8], bias: u64) -> Result<Symbols, DwarfError> {
         let obj = object::File::parse(elf)?;
-        let (fp_reg, ra_reg) = match obj.architecture() {
-            Architecture::Aarch64 => (29u16, 30u16),
-            Architecture::X86_64 => (6, 16),
+        let (arch, fp_reg, ra_reg) = match obj.architecture() {
+            Architecture::Aarch64 => (Arch::Arm64, 29u16, 30u16),
+            Architecture::X86_64 => (Arch::Amd64, 6, 16),
             _ => return Err(DwarfError::Unsupported("architecture")),
         };
 
@@ -262,10 +281,14 @@ impl Symbols {
             while let Some((_, row)) = rows.next_row()? {
                 let addr = bias.wrapping_add(row.address());
                 if row.end_sequence() {
-                    lines.push((addr, 0));
+                    lines.push((addr, 0, 0));
                 } else {
                     let l = row.line().map_or(0, |l| l.get()).min(i32::MAX as u64) as u32;
-                    lines.push((addr, l));
+                    let col = match row.column() {
+                        gimli::ColumnType::LeftEdge => 0,
+                        gimli::ColumnType::Column(c) => c.get().min(u16::MAX as u64) as u16,
+                    };
+                    lines.push((addr, l, col));
                 }
             }
         }
@@ -331,6 +354,7 @@ impl Symbols {
         fdes.sort_by_key(|f| f.lo);
 
         Ok(Symbols {
+            arch,
             syms,
             lines,
             fdes,
@@ -355,11 +379,19 @@ impl Symbols {
         }
     }
 
+    fn place_at(&self, pc: u64) -> Place {
+        let i = self.lines.partition_point(|r| r.0 <= pc).checked_sub(1);
+        i.map_or(Place::UNKNOWN, |i| {
+            let (_, line, column) = self.lines[i];
+            Place::new(line, column.into())
+        })
+    }
+
     /// Where the body of the function at `lo` begins: its parameters are in
     /// their places from there on.
     pub(crate) fn body_start(&self, lo: u64) -> Option<u64> {
         let i = self.lines.partition_point(|r| r.0 <= lo);
-        let &(at, line) = self.lines.get(i)?;
+        let &(at, line, _) = self.lines.get(i)?;
         (line != 0).then_some(at)
     }
 
@@ -454,6 +486,39 @@ pub struct CallSites {
     entry: Vec<Arc<Vec<u32>>>,
     len: usize,
     previous: Option<(u64, u64, u32)>,
+    /// The invocation of each step (an index into `calls`), and how far it
+    /// had come then.
+    own: Vec<Arc<Vec<(u32, Place)>>>,
+    calls: Vec<Arc<Vec<Call>>>,
+    n_calls: usize,
+    /// The invocations still running, the innermost last.
+    open: Vec<Open>,
+    /// The last step returned from the innermost one.
+    returned: bool,
+    /// The callee-saved register now.
+    register: Option<u64>,
+}
+
+/// One invocation of a function of the program.
+#[derive(Debug, Clone, Copy)]
+struct Call {
+    /// The function's first instruction.
+    lo: u64,
+    /// The last step of the recorded invocation that led to it.
+    from: u32,
+    /// [`Regs::saved`], from the start of its body on.
+    saved: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Open {
+    call: u32,
+    lo: u64,
+    /// SP at its first instruction.
+    sp: u64,
+    last: u32,
+    reached: Place,
+    in_body: bool,
 }
 
 impl CallSites {
@@ -462,12 +527,14 @@ impl CallSites {
     pub fn build(trace: &Trace, syms: &Symbols) -> Self {
         let mut sites = Self::default();
         for i in 0..trace.len() {
-            sites.push(trace.step(i).ip, syms);
+            sites.push(&trace.step(i), trace.new_saved(i), syms);
         }
         sites
     }
 
-    pub fn push(&mut self, ip: u64, syms: &Symbols) {
+    /// `saved` is the callee-saved register, when this step changed it.
+    pub fn push(&mut self, step: &StepInfo, saved: Option<u64>, syms: &Symbols) {
+        let ip = step.ip;
         let fde = syms.fde_at(ip);
         let entry = match fde {
             Some(f) if ip == f.lo => self.len as u32,
@@ -478,20 +545,108 @@ impl CallSites {
             None => Self::NONE,
         };
         self.previous = fde.map(|f| (f.lo, f.hi, entry));
+        self.register = saved.or(self.register);
+        let own = fde.map_or((Self::NONE, Place::UNKNOWN), |f| self.run(step, f.lo, syms));
+        self.returned = step.flags & FLAG_RET != 0;
         if self.len.is_multiple_of(BLOCK) {
             self.entry.push(Arc::new(Vec::new()));
+            self.own.push(Arc::new(Vec::new()));
         }
+        Arc::make_mut(self.own.last_mut().unwrap()).push(own);
         Arc::make_mut(self.entry.last_mut().unwrap()).push(entry);
         self.len += 1;
     }
 
+    /// Finds the invocation that `step` of the function at `lo` belongs to.
+    fn run(&mut self, step: &StepInfo, lo: u64, syms: &Symbols) -> (u32, Place) {
+        let now = self.len as u32;
+        let returned = std::mem::take(&mut self.returned);
+        if returned {
+            self.open.pop();
+        }
+        let enters = step.ip == lo;
+        while self.open.last().is_some_and(|o| o.sp < step.sp) {
+            self.open.pop();
+        }
+        // An exception or a longjmp leaves calls without returning from them.
+        if !enters && !returned {
+            if let Some(i) = self.open.iter().rposition(|o| o.lo == lo) {
+                self.open.truncate(i + 1);
+            }
+        }
+        // A function without a prologue can jump to its first instruction.
+        let again = |o: &Open| o.lo == lo && (!enters || o.sp == step.sp);
+        if !self.open.last().is_some_and(again) {
+            if self.n_calls.is_multiple_of(BLOCK) {
+                self.calls.push(Arc::new(Vec::new()));
+            }
+            Arc::make_mut(self.calls.last_mut().unwrap()).push(Call {
+                lo,
+                from: self.open.last().map_or(Self::NONE, |o| o.last),
+                saved: None,
+            });
+            self.open.push(Open {
+                call: self.n_calls as u32,
+                lo,
+                // The first step of a call that library code makes again is
+                // not recorded: it looks like the last one of the call before.
+                sp: match enters {
+                    true => step.sp,
+                    false => cfa_of(step, syms).unwrap_or(step.sp),
+                },
+                last: now,
+                // How far any other that is found halfway has come is not known.
+                reached: if enters || returned {
+                    Place::UNKNOWN
+                } else {
+                    Place::END
+                },
+                in_body: false,
+            });
+            self.n_calls += 1;
+        }
+        let o = self.open.last_mut().unwrap();
+        o.last = now;
+        o.reached = o.reached.max(syms.place_at(step.ip));
+        if !o.in_body && syms.body_start(lo).is_none_or(|b| step.ip >= b) {
+            o.in_body = true;
+            if self.register.is_some() {
+                let call = o.call as usize;
+                Arc::make_mut(&mut self.calls[call / BLOCK])[call % BLOCK].saved = self.register;
+            }
+        }
+        (o.call, o.reached)
+    }
+
+    /// The progress of the invocation running at `step`, its function, and
+    /// the last step of the one that led to it.
+    fn own(&self, step: usize) -> Option<(Progress, u64, Option<usize>)> {
+        let (call, reached) = *self.own.get(step / BLOCK)?.get(step % BLOCK)?;
+        let call = call as usize;
+        let c = self.calls.get(call / BLOCK)?.get(call % BLOCK)?;
+        let progress = Progress {
+            reached,
+            saved: c.saved,
+        };
+        Some((
+            progress,
+            c.lo,
+            (c.from != Self::NONE).then_some(c.from as usize),
+        ))
+    }
+
     pub fn storage_bytes(&self) -> usize {
-        self.entry
-            .iter()
-            .map(|v| {
-                v.capacity() * size_of::<u32>() + size_of::<Vec<u32>>() + 2 * size_of::<usize>()
-            })
-            .sum::<usize>()
+        let blocks = |n: usize, item: usize| n * (item + size_of::<Vec<u32>>());
+        blocks(self.own.len(), BLOCK * size_of::<(u32, Place)>())
+            + blocks(self.calls.len(), BLOCK * size_of::<Call>())
+            + self.open.capacity() * size_of::<Open>()
+            + self
+                .entry
+                .iter()
+                .map(|v| {
+                    v.capacity() * size_of::<u32>() + size_of::<Vec<u32>>() + 2 * size_of::<usize>()
+                })
+                .sum::<usize>()
             + self.entry.capacity() * size_of::<Arc<Vec<u32>>>()
     }
 
@@ -507,8 +662,11 @@ impl CallSites {
 /// Where the stack was when the function running at `step` was called: the
 /// same at every step of one invocation, lower for a call it makes.
 fn innermost_cfa(trace: &Trace, syms: &Symbols, step: usize) -> Option<u64> {
-    let s = trace.step(step);
-    let rn = RegNums::of(trace.arch());
+    cfa_of(&trace.step(step), syms)
+}
+
+fn cfa_of(s: &StepInfo, syms: &Symbols) -> Option<u64> {
+    let rn = RegNums::of(syms.arch);
     let row = syms.row_at(syms.fde_at(s.ip)?, s.ip)?;
     let base = match row.reg {
         x if x == rn.sp => s.sp,
@@ -845,6 +1003,7 @@ pub(crate) fn resolve<'a>(
         cfa: regs.cfa,
         depth: 0,
         frame_id: key.frame_id,
+        progress: key.location.progress,
         vars,
     }
 }
@@ -866,6 +1025,8 @@ fn unwind<'a>(
     let rn = RegNums::of(trace.arch());
     let on_stack = |fp: u64| fp >= s.sp && fp - s.sp < MAX_STACK && fp.is_multiple_of(8);
     let mut count = 0;
+    // The last step the frame at `cur` ran itself, if it was recorded.
+    let mut own = Some(step);
     let mut cur = Cursor {
         pc: s.ip,
         sp: Some(s.sp),
@@ -921,12 +1082,21 @@ fn unwind<'a>(
             _ => cur.fp,
         };
 
+        // Frames of code that isn't recorded are between those that are.
+        let progress = match own.and_then(|i| sites.own(i)) {
+            Some((p, lo, from)) if fde.is_some_and(|f| f.lo == lo) => {
+                own = from;
+                p
+            }
+            _ => Progress::default(),
+        };
         let func = if pc == 0 { None } else { model.function_at(pc) };
         let key = FrameKey {
             location: crate::steps::FrameLocation {
                 pc,
                 sp: sp.unwrap_or(0),
                 cfa,
+                progress,
             },
             func,
             name,
@@ -942,6 +1112,7 @@ fn unwind<'a>(
             sp: sp.unwrap_or(0),
             fp: cur.fp,
             cfa,
+            saved: progress.saved,
         };
         walk.frame(key, regs);
         count += 1;

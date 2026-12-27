@@ -482,6 +482,7 @@ fn frame(name: &'static str, fp: u64, depth: u16, line: i32) -> Frame<'static> {
         cfa: None,
         depth,
         frame_id: FrameId { fp, depth },
+        progress: Default::default(),
         vars: SmallVec::new(),
     }
 }
@@ -503,6 +504,7 @@ fn log(
             fp: 0x7100,
             line,
             ret_reg,
+            saved: None,
             flags: 0,
             lines: vec![],
         })
@@ -669,6 +671,7 @@ fn process_terminating_ends_a_crashed_run() {
                 fp: 0x7100,
                 line,
                 ret_reg: 0,
+                saved: None,
                 flags: 0,
                 lines: vec![],
             })

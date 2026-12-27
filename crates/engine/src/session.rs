@@ -865,6 +865,7 @@ impl Session {
         let (x, y) = (&a.frames, &b.frames);
         if x.len() != y.len()
             || (x.top.frame_id, x.top.func) != (y.top.frame_id, y.top.func)
+            || x.top.location.progress.saved != y.top.location.progress.saved
             || x.same_callers(y) + 1 != x.len()
         {
             return false;

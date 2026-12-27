@@ -25,7 +25,8 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #        format and never decodes a value.
 #        - Steps: an IMark's file and line are resolved at translation
 #          time, and only IMarks in --source-filename get a helper call
-#          (ip, return register RAX/X0, SP, FP RBP/X29, line, flags). Every
+#          (ip, return register RAX/X0, SP, FP RBP/X29, line, flags; 0004
+#          adds X19/RBX). Every
 #          call counts toward MAX_STEPS (see 0002); a STEP record is written
 #          when line, SP or FP changed, at a superblock's first IMark (loop
 #          back-edges), or at an Ijk_Ret superblock's last IMark.
@@ -66,6 +67,10 @@ RUN curl -fsSL -o /tmp/valgrind.tar.bz2 \
 #        executable is a library's and gets no lookup, which saves every run
 #        about 20 ms. If the executable is not known, or the code is not
 #        mapped from a file, the lookup is done as before.
+#
+# 0004-saved-register: the log is version 3. A STEP also carries x19 / rbx
+#        when it changed: GCC keeps the address of a local that is returned
+#        by value there, and nothing else says where such a local is.
 COPY patches/ /tmp/patches/
 RUN set -e; for p in /tmp/patches/*.patch; do \
       echo "applying $p"; patch -p1 --fuzz=0 -d /src/valgrind < "$p"; \

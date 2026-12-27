@@ -13,6 +13,7 @@ fn step(i: u64) -> StepRec {
         fp: 0x9100,
         line: i as i32,
         ret_reg: 0,
+        saved: None,
         flags: 0,
         lines: vec![],
     }
@@ -116,7 +117,7 @@ fn check_frames(t: &Trace, p: &Program, batch: &CallSites, stem: &str) {
     let mut walk = FrameWalk::default();
     let mut before = Vec::new();
     for i in 0..t.len() {
-        sites.push(t.step(i).ip, &p.syms);
+        sites.push(&t.step(i), None, &p.syms);
         assert_eq!(sites.entry(i), batch.entry(i));
         let mem = replay.advance(t).unwrap();
         let keys = frame_keys_at(t, &p.model, &p.syms, &sites, i, mem);

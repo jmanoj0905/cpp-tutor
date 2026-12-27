@@ -57,6 +57,7 @@ fn regs(t: &Trace, i: usize) -> Regs {
         sp: s.sp,
         fp: s.fp,
         cfa: None,
+        saved: None,
     }
 }
 
@@ -438,6 +439,7 @@ fn seeds_relocate_pointers_into_rodata() {
         sp: 0,
         fp: 0,
         cfa: None,
+        saved: None,
     };
     let slot = eval_location(&label.loc, &rg, &LocExpr::None, &mem).unwrap();
     let (p, a) = read_u64(&mem, slot);

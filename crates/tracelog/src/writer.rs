@@ -23,7 +23,7 @@ impl<W: Write> LogWriter<W> {
         Self::new_with_base_and_flags(w, arch, load_base, exe_path, 0)
     }
 
-    /// Write a v2 log for a zero-based executable.
+    /// Write a log for a zero-based executable.
     pub fn new_with_flags(w: W, arch: Arch, exe_path: &str, flags: u8) -> io::Result<Self> {
         Self::new_with_base_and_flags(w, arch, 0, exe_path, flags)
     }
@@ -65,7 +65,11 @@ impl<W: Write> LogWriter<W> {
         varint(&mut b, s.fp);
         varint(&mut b, zigzag(s.line as i64));
         varint(&mut b, s.ret_reg);
-        varint(&mut b, s.flags as u64);
+        let has_saved = if s.saved.is_some() { STEP_SAVED } else { 0 };
+        varint(&mut b, (s.flags | has_saved) as u64);
+        if let Some(v) = s.saved {
+            varint(&mut b, v);
+        }
         varint(&mut b, s.lines.len() as u64);
         for l in &s.lines {
             b.extend_from_slice(&l.line_addr.to_le_bytes());

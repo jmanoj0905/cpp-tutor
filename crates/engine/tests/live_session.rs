@@ -177,6 +177,7 @@ fn utf8_cuts_long_lines_and_user_stop_preserve_previous_rows() {
             fp: s.fp,
             sp: s.sp,
             line: i as i32 + 1,
+            saved: None,
             flags: s.flags,
             ret_reg: 0,
             lines: vec![],

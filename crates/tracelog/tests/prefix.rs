@@ -14,6 +14,7 @@ fn cut_every_byte_resumes_exactly_once() {
             fp: 300,
             line: i32::MIN,
             ret_reg: 0,
+            saved: None,
             flags: 3,
             lines: vec![],
         };
