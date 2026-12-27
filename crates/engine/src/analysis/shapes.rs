@@ -29,10 +29,10 @@ pub struct ShapeInfo {
     /// Where the nodes of each list type stand.
     #[serde(skip)]
     pub lines: HashMap<String, Lines>,
-    /// Pointers to nothing do not belong to a node's label. The site's had
-    /// them.
+    /// Nodes are labelled as the site did: with pointers to nothing, and
+    /// without the letters of a trie, which it wrote by the lines only.
     #[serde(skip)]
-    pub no_nulls: bool,
+    pub as_site: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -470,7 +470,7 @@ fn fingers(m: &VisualMemory, ids: &HashSet<String>) -> HashSet<String> {
         .filter(|id| ids.contains(id))
         .collect()
 }
-fn label_node(c: MCell, g: &Group, no_nulls: bool) -> ShapeNode {
+fn label_node(c: MCell, g: &Group, as_site: bool) -> ShapeNode {
     let payload: Vec<_> = c
         .children()
         .filter(|m| !g.self_names.contains(m.name()))
@@ -496,7 +496,7 @@ fn label_node(c: MCell, g: &Group, no_nulls: bool) -> ShapeNode {
     let parts: Vec<_> = payload
         .iter()
         .filter(|p| !trie || p.ty() != Some("bool"))
-        .filter(|p| !no_nulls || p.ty() != Some("pointer") || p.value() != "0x0")
+        .filter(|p| as_site || p.ty() != Some("pointer") || p.value() != "0x0")
         .map(|p| p.value())
         .collect();
     ShapeNode {
@@ -597,17 +597,31 @@ fn build_shape(g: &Group, m: &VisualMemory, info: &ShapeInfo, step: usize) -> Sh
             groups.push(order)
         }
     }
+    let mut nodes: Vec<_> = g
+        .cells
+        .iter()
+        .map(|c| label_node(*c, g, info.as_site))
+        .collect();
+    if g.kind == ShapeKind::Trie && !info.as_site {
+        // A node is the letter that leads to it.
+        for (l, e) in links.iter().zip(&mut es) {
+            let n = &mut nodes[l.to];
+            if let Some(letter) = e.label.take() {
+                n.label = if n.label.is_empty() {
+                    letter
+                } else {
+                    format!("{letter}: {}", n.label)
+                }
+            }
+        }
+    }
     let attached = attached(&groups, &fingered, &links);
     let names =
         |gr: &[usize]| -> Vec<String> { gr.iter().map(|&i| g.cells[i].id.to_owned()).collect() };
     ShapeModel {
         kind: g.kind,
         type_name: g.name.to_owned(),
-        nodes: g
-            .cells
-            .iter()
-            .map(|c| label_node(*c, g, info.no_nulls))
-            .collect(),
+        nodes,
         edges: es,
         detached: groups
             .iter()
@@ -708,7 +722,7 @@ pub fn confirm_shape_types(s: &Session) -> ShapeInfo {
 /// [`confirm_shape_types`], or `None` once stopped.
 pub fn confirm_shape_types_until(s: &Session, stop: &Stop) -> Option<ShapeInfo> {
     let mut info = ShapeInfo {
-        no_nulls: !s.as_site(),
+        as_site: s.as_site(),
         ..Default::default()
     };
     let mut first_seen: HashMap<u64, usize> = HashMap::new();

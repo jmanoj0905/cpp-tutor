@@ -10,6 +10,7 @@ pub struct Analyses {
     graph: OnceLock<graph::History>,
     calls: OnceLock<calls::CallTree>,
     indices: OnceLock<indices::Indices>,
+    subject: OnceLock<graph::Subject>,
     /// Shared by the growing versions of one live recording.
     pub(crate) steps: OnceLock<Arc<Mutex<CallSteps>>>,
     shapes: OnceLock<shapes::ShapeInfo>,
@@ -20,6 +21,13 @@ impl Session {
         self.analyses()
             .graph
             .get_or_init(|| graph::History::build(self))
+    }
+    /// What the Graph tab is about. It looks at some steps of the run, and
+    /// asks for the shapes.
+    pub fn graph_subject(&self) -> &graph::Subject {
+        self.analyses()
+            .subject
+            .get_or_init(|| graph::Subject::of(self))
     }
     pub fn shape_info(&self) -> &shapes::ShapeInfo {
         self.analyses().shapes.get_or_init(|| {

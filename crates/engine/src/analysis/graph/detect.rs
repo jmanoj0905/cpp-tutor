@@ -77,7 +77,7 @@ fn split_ident(s: &str, out: &mut HashSet<String>) {
         out.insert(chars[start..].iter().collect::<String>().to_lowercase());
     }
 }
-fn code_words(src: &str) -> HashSet<String> {
+pub(super) fn code_words(src: &str) -> HashSet<String> {
     let mut clean = String::with_capacity(src.len());
     let b = src.as_bytes();
     let mut i = 0;
@@ -134,6 +134,12 @@ fn code_words(src: &str) -> HashSet<String> {
         }
     }
     words
+}
+/// Whether they are about a grid: by its name, or by the steps between its
+/// cells.
+pub(super) fn has_grid_code(words: &HashSet<String>) -> bool {
+    let has = |list: &[&str]| list.iter().any(|w| words.contains(*w));
+    has(GRID) || has(GROUPS[2])
 }
 pub fn has_graph_code(src: &str) -> bool {
     let w = code_words(src);

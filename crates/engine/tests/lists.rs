@@ -107,3 +107,16 @@ fn a_pointer_to_nothing_is_not_in_a_label() {
     let m = shape(&s, step_on(&s, "n->prev = a"), "Both");
     assert!(m.nodes.iter().all(|n| !n.label.contains("0x0")));
 }
+
+#[test]
+fn a_trie_has_its_letters_in_its_nodes() {
+    let s = session();
+    let m = shape(&s, step_on(&s, "word ready"), "Letter");
+    assert_eq!(m.kind, ShapeKind::Trie);
+    let nodes: Vec<_> = m
+        .nodes
+        .iter()
+        .map(|n| (n.label.as_str(), n.terminal))
+        .collect();
+    assert_eq!(nodes, [("", false), ("b", false), ("e", true)]);
+}

@@ -214,7 +214,7 @@ impl Drawing {
             _ => None,
         };
         let mut size = Vec2::splat(W);
-        let points: Vec<_> = match cells {
+        let mut points: Vec<_> = match cells {
             // At least so far apart that nodes and what is written by them
             // stay clear of each other, and at most twice that.
             Some((cells, across, down)) => {
@@ -274,6 +274,15 @@ impl Drawing {
                 }
             }
         }
+        // Where the node over each stands, in a tree.
+        let mut above_of = vec![None; points.len()];
+        if matches!(g.kind, GraphKind::Tree | GraphKind::Trie) && !list {
+            for &(_, a, b, _) in &ends {
+                if points[a].1 < points[b].1 {
+                    above_of[b].get_or_insert(points[a].0);
+                }
+            }
+        }
         let mut fingers = vec![None; points.len()];
         for (id, names) in o.fingers.iter().filter(|f| !f.1.is_empty()) {
             if let Some(&i) = ids.get(id.as_str()) {
@@ -281,7 +290,7 @@ impl Drawing {
             }
         }
 
-        let nodes: Vec<layout::Rect> = points
+        let mut nodes: Vec<layout::Rect> = points
             .iter()
             .map(|c| layout::Rect {
                 left: c.0 - half.0,
@@ -368,19 +377,45 @@ impl Drawing {
                 }
                 if let Some(names) = &fingers[i] {
                     let w = width(names);
+                    // In a tree the arrow from above comes down on the side
+                    // of the parent: the name stands on the other.
+                    let left = match above_of[i] {
+                        Some(px) if px > x => x - w - 3.,
+                        Some(_) => x + 3.,
+                        None => x - w / 2.,
+                    };
                     let top = y - half.1 - 2. - lh;
                     notes.push(Note {
                         node: i,
                         what: "finger",
                         text: names.clone(),
                         at: layout::Rect {
-                            left: x - w / 2.,
+                            left,
                             top,
-                            right: x + w / 2.,
+                            right: left + w,
                             bottom: top + lh,
                         },
                     })
                 }
+            }
+            // Names that would run into each other go one over the other.
+            for i in 0..notes.len() {
+                if notes[i].what != "finger" {
+                    continue;
+                }
+                let hit = |at: &layout::Rect| {
+                    let mut other = notes[..i].iter().filter(|n| n.what == "finger");
+                    other.any(|n| overlaps(&n.at, at))
+                };
+                let mut at = notes[i].at;
+                for _ in 0..3 {
+                    if !hit(&at) {
+                        break;
+                    }
+                    at.top -= lh;
+                    at.bottom -= lh;
+                }
+                notes[i].at = at
             }
             notes
         };
@@ -408,6 +443,18 @@ impl Drawing {
             }
         }
 
+        // Names over the first row may need more room than there is.
+        let lift = -notes.iter().map(|n| n.at.top).fold(0., f32::min);
+        if lift > 0. {
+            size.y += lift;
+            points.iter_mut().for_each(|p| p.1 += lift);
+            let down = |r: &mut layout::Rect| {
+                r.top += lift;
+                r.bottom += lift;
+            };
+            nodes.iter_mut().for_each(down);
+            notes.iter_mut().for_each(|n| down(&mut n.at));
+        }
         let links: Vec<_> = ends
             .iter()
             .map(|&(_, from, to, e)| Link {
@@ -845,6 +892,28 @@ mod tests {
             let d = Drawing::new(&g);
             assert_eq!(d.notes.len(), 6);
             covers_no_node(&d);
+        }
+    }
+
+    #[test]
+    fn names_of_neighbours_do_not_run_together() {
+        for (kind, edges) in [
+            (GraphKind::List, vec![]),
+            (GraphKind::List, vec![(0, 1), (1, 2)]),
+            (GraphKind::Tree, vec![(0, 1), (0, 2)]),
+        ] {
+            let mut g = scene(kind, 3, &edges);
+            g.lines = vec![(0..3).map(|i| i.to_string()).collect()];
+            if kind == GraphKind::Tree {
+                g.lines.clear()
+            }
+            let names = |i: usize| vec!["mergedHead".into(), format!("list{i}")];
+            g.overlays.fingers = (0..3).map(|i| (i.to_string(), names(i))).collect();
+            let d = Drawing::new(&g);
+            covers_no_node(&d);
+            for (i, a) in d.notes.iter().enumerate() {
+                assert!(!d.notes[..i].iter().any(|b| overlaps(&a.at, &b.at)));
+            }
         }
     }
 

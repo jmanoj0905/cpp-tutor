@@ -3,6 +3,7 @@ pub mod containers;
 pub mod detect;
 mod model;
 mod overlays;
+mod subject;
 use crate::model::{Kind, VisualMemory};
 use crate::session::Session;
 use containers::{all_cells, roots, GCell};
@@ -12,6 +13,7 @@ pub use overlays::History;
 #[doc(hidden)]
 pub use overlays::HistoryFacts;
 use std::collections::HashSet;
+pub use subject::Subject;
 
 fn node(id: impl Into<String>, label: impl Into<String>) -> GraphNode {
     GraphNode {
@@ -189,7 +191,10 @@ pub fn read_heap(c: &GCell) -> Option<Vec<String>> {
     Some(labels)
 }
 fn heap_scene(c: &GCell) -> Option<GraphScene> {
-    let labels = read_heap(c)?;
+    Some(tree_scene(read_heap(c)?))
+}
+/// An array as a binary tree: `i` is over `2 * i + 1` and `2 * i + 2`.
+fn tree_scene(labels: Vec<String>) -> GraphScene {
     let mut g = GraphScene::empty(GraphKind::Tree);
     g.nodes = labels
         .iter()
@@ -200,7 +205,7 @@ fn heap_scene(c: &GCell) -> Option<GraphScene> {
         g.edges
             .push(edge(((i - 1) / 2).to_string(), i.to_string(), false))
     }
-    Some(g)
+    g
 }
 fn pointer_scene(shapes: &[super::shapes::ShapeModel]) -> Option<GraphScene> {
     for kind in [
@@ -349,12 +354,57 @@ pub fn build_graph_scene(
     None
 }
 
+/// Puts what [`subject`] found over what the history guessed from names.
+fn settle(g: &mut GraphScene) {
+    if let Some(at) = g.at.take() {
+        g.overlays.current = at
+    }
+    if let Some((name, values)) = g.degrees.take().filter(|_| g.dist.is_empty()) {
+        g.dist_name = Some(name);
+        g.dist = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| (i.to_string(), v))
+            .collect()
+    }
+    if let Some(done) = g.finished.take() {
+        g.overlays.order = done.iter().cloned().zip(1..).collect();
+        if g.overlays.visited.is_empty() {
+            g.overlays.visited = done
+        }
+    }
+}
+
+/// Rows of neighbours.
+fn list_scene(rows: &[Vec<String>]) -> GraphScene {
+    let mut g = GraphScene::empty(GraphKind::Adjlist);
+    g.nodes = graph_nodes(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        for to in row {
+            let mut e = edge(i.to_string(), to.clone(), true);
+            e.dangling = Some(!to.parse::<usize>().is_ok_and(|t| t < rows.len()));
+            g.edges.push(e)
+        }
+    }
+    g
+}
+
 /// Pointer structures take priority over array-family detectors.
 pub fn graph_at(s: &Session, step: usize) -> Option<GraphScene> {
     graph_as(s, step, "auto")
 }
 pub fn graph_as(s: &Session, step: usize, mode: &str) -> Option<GraphScene> {
     let mem = s.model_at(step, &mut Default::default());
+    if !s.as_site() && mode == "auto" {
+        let linked = || {
+            let shapes = super::shapes::shapes_in(&mem, s.shape_info(), step);
+            Some((pointer_scene(&shapes)?, shapes))
+        };
+        let (mut g, shapes) = subject::scene_at(s, step, linked)?;
+        s.graph_history().bind(s, step, &mem, &mut g, &shapes);
+        settle(&mut g);
+        return Some(g);
+    }
     let shapes = if mode == "grid" {
         vec![]
     } else {

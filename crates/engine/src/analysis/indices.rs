@@ -19,6 +19,8 @@ struct Function {
     first: u32,
     last: u32,
     uses: Vec<Use>,
+    /// It goes from `i` to `2 * i + 1`: the arrays it indexes are trees.
+    doubles: bool,
 }
 /// The program's indices, by function.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -214,6 +216,7 @@ impl Indices {
                         first: t[k].line,
                         last: t[end].line,
                         uses: uses(&t[i..end], i, &close),
+                        doubles: doubles(&t[i..end]),
                     };
                     f.uses.sort_by_key(|u| u.line);
                     if !f.uses.is_empty() {
@@ -227,9 +230,32 @@ impl Indices {
         Indices(out)
     }
 
+    /// Whether the function at `line` walks an array as a binary tree.
+    pub(super) fn walks_heap(&self, line: i32) -> bool {
+        let f = u32::try_from(line).ok().and_then(|l| self.at(l));
+        f.is_some_and(|f| f.doubles)
+    }
     fn at(&self, line: u32) -> Option<&Function> {
         self.0.iter().find(|f| (f.first..=f.last).contains(&line))
     }
+}
+
+/// `2 * i + 1` or `(i - 1) / 2`.
+fn doubles(t: &[Token]) -> bool {
+    let is = |at: usize, words: &[&str]| t.get(at).is_some_and(|x| words.contains(&x.text));
+    let word = |at: usize| t.get(at).is_some_and(Token::word);
+    (0..t.len()).any(|i| {
+        let twice = is(i, &["2"]) && is(i + 1, &["*"]) && word(i + 2)
+            || word(i) && is(i + 1, &["*"]) && is(i + 2, &["2"]);
+        twice && is(i + 3, &["+"]) && is(i + 4, &["1", "2"])
+            || is(i, &["("])
+                && word(i + 1)
+                && is(i + 2, &["-"])
+                && is(i + 3, &["1"])
+                && is(i + 4, &[")"])
+                && is(i + 5, &["/"])
+                && is(i + 6, &["2"])
+    })
 }
 
 /// The uses in `t`, which starts at token `base` of the program.
@@ -338,14 +364,18 @@ fn elements(m: &VisualMemory, i: u32, parent: &impl Fn(u32) -> Option<u32>) -> O
 /// Where the running function's variables point, at the step `m` is of.
 /// Arrays that it indexes are there without a mark when none is in range.
 pub fn marks_at(s: &Session, step: usize, m: &VisualMemory) -> Vec<Marks> {
-    marks(s.indices(), s.row(step).line, m)
+    match m.frames.len() {
+        0 => Vec::new(),
+        n => marks(s.indices(), s.row(step).line, m, n - 1),
+    }
 }
 
-fn marks(indices: &Indices, line: i32, m: &VisualMemory) -> Vec<Marks> {
+/// The same for the call frame `frame` of `m`, which is at `line`.
+pub(super) fn marks(indices: &Indices, line: i32, m: &VisualMemory, frame: usize) -> Vec<Marks> {
     let Some(f) = u32::try_from(line).ok().and_then(|l| indices.at(l)) else {
         return Vec::new();
     };
-    let Some(frame) = m.frames.last() else {
+    let Some(frame) = m.frames.get(frame) else {
         return Vec::new();
     };
     let this = find(m, frame.cells, "this").and_then(|i| match m.cells.cell(i).pointer {
@@ -412,13 +442,19 @@ fn marks(indices: &Indices, line: i32, m: &VisualMemory) -> Vec<Marks> {
             .flatten()
             .filter(|r| r.dim == 0 && r.array == u.array && r.line == u.line)
         {
-            // Lines after the running one have not been reached; those before
+            // The cell itself rather than one beside it. Lines after the running one have not been reached; those before
             // it say where it was last.
             let far = if u.line <= line {
                 line - u.line
             } else {
                 u.line - line + 1000
             };
+            let far = far
+                + if u.offset != 0 || r.offset != 0 {
+                    100_000
+                } else {
+                    0
+                };
             if let Some(r) = place(value(r), start, rows) {
                 if far < near[k] {
                     near[k] = far;

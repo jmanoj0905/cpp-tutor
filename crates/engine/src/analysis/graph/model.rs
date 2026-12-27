@@ -88,6 +88,15 @@ pub struct GraphScene {
     /// The rows a list is drawn in, by node id.
     #[serde(skip)]
     pub lines: Vec<Vec<String>>,
+    /// The nodes the running functions are at, until they are bound.
+    #[serde(skip)]
+    pub(super) at: Option<Vec<String>>,
+    /// How many edges lead to each node, as the program counts them.
+    #[serde(skip)]
+    pub(super) degrees: Option<(String, Vec<String>)>,
+    /// The nodes in the order they were finished.
+    #[serde(skip)]
+    pub(super) finished: Option<Vec<String>>,
 }
 impl GraphScene {
     pub fn empty(kind: GraphKind) -> Self {
@@ -102,6 +111,9 @@ impl GraphScene {
             dist: vec![],
             dist_name: None,
             lines: vec![],
+            at: None,
+            degrees: None,
+            finished: None,
         }
     }
 }

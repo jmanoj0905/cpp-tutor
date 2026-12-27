@@ -33,6 +33,12 @@ struct Tree {
     Tree(int v) : val(v), left(NULL), right(NULL) {}
 };
 
+struct Letter {
+    bool end;
+    Letter *kids[26];
+    Letter() : end(false), kids() {}
+};
+
 Both *turn(Both *head) {
     Both *last = NULL;
     for (Both *at = head; at != NULL; at = at->prev) {
@@ -90,5 +96,11 @@ int main() {
     t->left->right = t;
     t->left->right = NULL;
     level++; // tree ready
+
+    Letter *words = new Letter();
+    words->kids['b' - 'a'] = new Letter();
+    words->kids['b' - 'a']->kids['e' - 'a'] = new Letter();
+    words->kids['b' - 'a']->kids['e' - 'a']->end = true;
+    level++; // word ready
     return level;
 }

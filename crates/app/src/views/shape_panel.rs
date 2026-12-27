@@ -439,7 +439,11 @@ pub fn paint(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Inspect this object");
+            .on_hover_text(if n.terminal {
+                "A word ends here. Click to inspect this object"
+            } else {
+                "Inspect this object"
+            });
         if hit.clicked() {
             action = Some(ShapeAction::Select(n.id.clone()));
         }

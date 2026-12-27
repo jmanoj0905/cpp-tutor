@@ -127,6 +127,9 @@ pub struct Found {
 }
 /// `graphAvailable` from `App.tsx`, over the whole trace.
 pub fn graph_available(session: &engine::Session) -> bool {
+    if !session.as_site() {
+        return !session.graph_subject().is_none();
+    }
     use engine::analysis::shapes::ShapeKind;
     if session
         .shape_info()
