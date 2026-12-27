@@ -35,6 +35,7 @@ pub struct WarmContainer {
     ctl: PathBuf,
     runs: PathBuf,
     image_id: String,
+    _guard: super::guard::Guard,
 }
 
 /// The resident job agent: a `docker exec -i … agent.sh` client whose
@@ -132,6 +133,7 @@ impl WarmContainer {
         }
         let warm = Self {
             run_lock: Mutex::new(None),
+            _guard: super::guard::Guard::of(&name),
             name,
             scratch,
             ctl,

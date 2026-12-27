@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 mod cache;
 mod diagnostics;
 mod docker;
+mod guard;
 mod preflight;
 mod pull;
 mod stream;
@@ -692,6 +693,7 @@ fn run_container(
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
         .spawn()?;
+    let _guard = guard::Guard::of(&name);
 
     // Feed stdin from a thread and close it, as run_cpp_backend.py does; a
     // program that never reads it just makes the write fail at exit.

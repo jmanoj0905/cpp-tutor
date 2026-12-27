@@ -451,3 +451,47 @@ fn record_sh_reports_valgrind_failures_as_status_3() {
         Some(0)
     );
 }
+
+#[test]
+#[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
+fn killing_the_command_ends_its_container() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let file = std::env::temp_dir().join(format!("cpp-tutor-killed-{}.cpp", std::process::id()));
+    let nonce = Instant::now();
+    let src = format!("#include <unistd.h>\nint main() {{ sleep(100); }} // {nonce:?}\n");
+    std::fs::write(&file, src).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cpp-tutor"))
+        .args(["record", file.to_str().unwrap()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The container's name has the recording process in it.
+    let pid = child.id();
+    let running = || {
+        let filter = format!("name=cpp-tutor-rec-.*{pid}");
+        let out = Command::new("docker")
+            .args(["ps", "-q", "--filter", &filter])
+            .output()
+            .unwrap();
+        !out.stdout.is_empty()
+    };
+    let wait = |what: bool| {
+        let begun = Instant::now();
+        while running() != what {
+            assert!(
+                begun.elapsed() < Duration::from_secs(20),
+                "running: {}",
+                !what
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait(true);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    wait(false);
+    let _ = std::fs::remove_file(file);
+}
