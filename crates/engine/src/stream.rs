@@ -18,9 +18,11 @@
 //! ([`ModelStream::callers_to_keep`]).
 //!
 //! A followed model is the model a full decode gives, and so is one with
-//! kept frames, except that a rewritten cell's raw value is missing
-//! (`every_streamed_model_equals_its_full_decode`), and that the arena also
-//! holds the cells of frames that are gone.
+//! kept frames (`every_streamed_model_equals_its_full_decode`), with two
+//! exceptions. The arena also holds the cells of frames that are gone. And
+//! raw values ([`Cell::raw`](crate::model::Cell::raw)) are not kept up: a
+//! rewritten cell has none, and what encloses it still has the old one. Only
+//! writing a model out as JSON needs them, so read the displayed values.
 
 use crate::analysis::Stop;
 use crate::decode::{stack_floor, StepDecoder};
@@ -158,7 +160,7 @@ impl<'s> ModelStream<'s> {
         self.decoded
     }
 
-    /// Rows so far for which an earlier row's model kept its outer frames.
+    /// Rows so far for which an earlier row's model kept a caller's frame.
     pub fn reused(&self) -> usize {
         self.reused
     }
@@ -345,7 +347,7 @@ impl<'s> ModelStream<'s> {
         mem.log = slot.log.take();
         let done = self.s.decode_inner_from(i, mem, &mut slot.decoder, m);
         self.settle(i, Some(keep));
-        self.reused += usize::from(done);
+        self.reused += usize::from(done && keep > 0);
         done
     }
 

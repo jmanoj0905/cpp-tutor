@@ -17,7 +17,8 @@ fn addr(m: &VisualMemory, a: Option<Addr>) -> Option<String> {
         Addr::Text(s) => m.cells.get(s).to_owned(),
     })
 }
-/// Everything of a cell but its raw value.
+/// Everything of a cell but its raw value, which a stream does not keep up:
+/// neither a rewritten cell's nor that of what encloses it.
 fn check(a: &VisualMemory, b: &VisualMemory, x: &Cell, y: &Cell, at: &str) {
     let (sa, sb) = (|s| a.cells.get(s), |s| b.cells.get(s));
     assert_eq!(sa(x.id), sb(y.id), "{at}");
@@ -115,6 +116,7 @@ fn compare(s: &Session, name: &str) -> (usize, usize) {
                 Change::Whole => None,
                 Change::Values(v) => Some(v.to_vec()),
             };
+            followed += usize::from(stride == 1 && changed.is_some());
             let m = stream.model();
             let full = s.model_at(i, &mut arena);
             same(m, &full, &at);
@@ -143,9 +145,6 @@ fn compare(s: &Session, name: &str) -> (usize, usize) {
             slot = stream.slot();
             slots[slot] = shown;
             last = now;
-        }
-        if stride == 1 {
-            followed = s.rows() - stream.decoded();
         }
     }
     (followed, s.rows())
@@ -187,6 +186,24 @@ fn calls_reuse_the_callers() {
     let (whole, calls) = (stream.decoded(), calls_and_returns(&s));
     assert!(stream.reused() > 0);
     assert!(whole * 10 < calls, "{whole} whole, {calls} calls");
+}
+
+/// Rows of `main` alone have no callers, so none count as reused.
+#[test]
+fn rows_without_callers_reuse_nothing() {
+    let mut rows = 0;
+    corpus::recordings(|name, s| {
+        if (0..s.rows()).any(|i| s.row(i).frames.len() > 1) {
+            return;
+        }
+        let mut stream = ModelStream::new(s);
+        for i in 0..s.rows() {
+            stream.advance_to(i);
+        }
+        assert_eq!(stream.reused(), 0, "{name}");
+        rows += s.rows();
+    });
+    assert!(rows > 0);
 }
 
 /// Rows far apart, so that the memory between them is followed in one go.
