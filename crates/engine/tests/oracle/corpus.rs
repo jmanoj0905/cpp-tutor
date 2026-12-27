@@ -8,14 +8,30 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-fn open(name: &str) -> Session {
-    let gz = |file: String| {
-        let mut out = Vec::new();
-        flate2::read::GzDecoder::new(fs::File::open(format!("tests/data/{file}.gz")).unwrap())
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    };
+/// A checked-in file, unpacked: `fib.exe`, `fib.tlog`.
+pub fn data(file: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(fs::File::open(format!("tests/data/{file}.gz")).unwrap())
+        .read_to_end(&mut out)
+        .unwrap();
+    out
+}
+
+/// The program a checked-in recording was made from.
+pub fn source_of(name: &str) -> PathBuf {
+    [
+        "tests/data",
+        "../../tests/equivalence",
+        "../../tests/fixtures/recursion",
+        "../../tests/fixtures/graph",
+    ]
+    .iter()
+    .map(|d| PathBuf::from(format!("{d}/{name}.cpp")))
+    .find(|p| p.is_file())
+    .unwrap()
+}
+
+pub fn open(name: &str) -> Session {
     // Tests of one binary open the same recording at the same time.
     static OPENED: AtomicUsize = AtomicUsize::new(0);
     let nth = OPENED.fetch_add(1, Ordering::Relaxed);
@@ -31,19 +47,9 @@ fn open(name: &str) -> Session {
         limits: Limits::legacy(),
         stopped: None,
     };
-    let src = [
-        "tests/data",
-        "../../tests/equivalence",
-        "../../tests/fixtures/recursion",
-        "../../tests/fixtures/graph",
-    ]
-    .iter()
-    .map(|d| PathBuf::from(format!("{d}/{name}.cpp")))
-    .find(|p| p.is_file())
-    .unwrap();
-    fs::copy(src, r.dir.join("usercode.cpp")).unwrap();
-    fs::write(&r.exe, gz(format!("{name}.exe"))).unwrap();
-    fs::write(&r.log, gz(format!("{name}.tlog"))).unwrap();
+    fs::copy(source_of(name), r.dir.join("usercode.cpp")).unwrap();
+    fs::write(&r.exe, data(&format!("{name}.exe"))).unwrap();
+    fs::write(&r.log, data(&format!("{name}.tlog"))).unwrap();
     let s = Session::open(&r).unwrap();
     let _ = fs::remove_dir_all(&r.dir);
     s

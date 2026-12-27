@@ -361,6 +361,6 @@ fn leaf_at<'a>(mut c: &'a Cell, coord: &[i64], m: &'a VisualMemory) -> Option<&'
 pub(super) fn coord_key(c: &Coord) -> String {
     c.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
 }
-pub(super) fn source_lines(s: &Session) -> Vec<String> {
+pub(crate) fn source_lines(s: &Session) -> Vec<String> {
     s.source().lines().map(str::to_owned).collect()
 }

@@ -1,7 +1,8 @@
 use super::{
     collect_keyed_writes, collect_writes, project_keys, reassemble_statements, split_assignment,
-    statement_at_exec_line, subscript_occurrences, DpWrite, TrackedTable,
+    statement_at_exec_line, subscript_occurrences, DpWrite, KeyedTrack, TrackedTable,
 };
+use crate::session::Session;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,17 +32,29 @@ pub struct KeyedInfo {
     pub projection: super::KeyedProjection,
     pub key_order: Vec<String>,
 }
-pub fn collect_tables(s: &crate::session::Session, code: &str) -> HashMap<String, TrackedTable> {
+pub fn collect_tables(s: &Session, code: &str) -> HashMap<String, TrackedTable> {
     let lines = code.lines().map(str::to_owned).collect::<Vec<_>>();
     let stmts = reassemble_statements(&lines);
-    let mut t = collect_writes(s, &lines, &stmts);
+    let arrays = collect_writes(s, &lines, &stmts);
+    let keyed = collect_keyed_writes(s, &lines, &stmts);
+    merge_tables(s, &lines, &stmts, arrays, keyed)
+}
+/// One table per id: the arrays, then the keyed tables, which win.
+pub(crate) fn merge_tables(
+    s: &Session,
+    lines: &[String],
+    stmts: &[String],
+    arrays: HashMap<String, TrackedTable>,
+    keyed: HashMap<String, KeyedTrack>,
+) -> HashMap<String, TrackedTable> {
+    let mut t = arrays;
     let mut seen = HashMap::new();
-    for (id, mut k) in collect_keyed_writes(s, &lines, &stmts) {
+    for (id, mut k) in keyed {
         let base = &mut k.base;
         base.from_other_key = base.write_steps.iter().any(|w| {
             let line = s.row(w.saturating_sub(1)).line;
             *seen.entry((line, base.name.clone())).or_insert_with(|| {
-                reads_other_key(&statement_at_exec_line(&lines, &stmts, line), &base.name)
+                reads_other_key(&statement_at_exec_line(lines, stmts, line), &base.name)
             })
         });
         t.insert(id, k.base);

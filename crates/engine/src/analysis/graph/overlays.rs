@@ -184,13 +184,21 @@ impl History {
     }
 
     #[doc(hidden)]
-    pub fn facts(self) -> HistoryFacts {
+    pub fn facts(&self) -> HistoryFacts {
         HistoryFacts {
-            pointers: self.pointers.first,
-            flat: self.flat.into_iter().map(|(k, v)| (k, v.first)).collect(),
-            grids: self.grids.into_iter().map(|(k, v)| (k, v.first)).collect(),
-            baseline: self.baseline.into_iter().collect(),
-            distances: self.distances.into_iter().collect(),
+            pointers: self.pointers.first.clone(),
+            flat: self
+                .flat
+                .iter()
+                .map(|(k, v)| (*k, v.first.clone()))
+                .collect(),
+            grids: self
+                .grids
+                .iter()
+                .map(|(k, v)| (*k, v.first.clone()))
+                .collect(),
+            baseline: self.baseline.clone().into_iter().collect(),
+            distances: self.distances.clone().into_iter().collect(),
             content: self.content,
         }
     }
