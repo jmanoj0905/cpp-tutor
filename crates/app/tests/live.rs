@@ -289,7 +289,8 @@ fn leaving_a_run_stops_its_analysis() {
             None
         }));
         leave(&mut s, whole.clone());
-        let signal = stopped.recv_timeout(Duration::from_millis(100));
+        // Room for a slow machine; `long_runs.rs` holds the real limit.
+        let signal = stopped.recv_timeout(Duration::from_secs(2));
         assert!(signal.is_ok(), "{how}");
     }
 }

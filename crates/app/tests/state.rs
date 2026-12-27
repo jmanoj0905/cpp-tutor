@@ -44,7 +44,8 @@ fn dropping_background_work_stops_it() {
     });
     assert!(stopped.recv_timeout(Duration::from_millis(20)).is_err());
     drop(task);
-    assert!(stopped.recv_timeout(Duration::from_millis(100)).is_ok());
+    // Room for a slow machine; `long_runs.rs` holds the real limit.
+    assert!(stopped.recv_timeout(Duration::from_secs(2)).is_ok());
 }
 
 #[test]
