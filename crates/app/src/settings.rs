@@ -100,6 +100,8 @@ pub struct Settings {
     pub record_ahead: bool,
     /// The pause, in ms, after the last edit before recording ahead.
     pub record_ahead_delay_ms: u32,
+    /// Show which elements the running function's variables point at.
+    pub index_marks: bool,
     /// How many instructions to record and how many steps to show at most,
     /// when set by hand in the settings file.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,6 +123,7 @@ impl Default for Settings {
             recent: vec![],
             recent_files: vec![],
             record_ahead: true,
+            index_marks: true,
             record_ahead_delay_ms: 400,
             max_steps: None,
             display_cap: None,

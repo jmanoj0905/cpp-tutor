@@ -200,3 +200,12 @@ fn choices_survive_a_restart() {
     assert_eq!(s.lang, runner::Lang::C);
     assert!(s.source.contains("stdio.h"));
 }
+
+#[test]
+fn index_marks_are_on_until_turned_off() {
+    assert!(Settings::default().index_marks);
+    let old: Settings = serde_json::from_str(r#"{"fontSize":"S"}"#).unwrap();
+    assert!(old.index_marks);
+    let off: Settings = serde_json::from_str(r#"{"indexMarks":false}"#).unwrap();
+    assert!(!off.index_marks);
+}

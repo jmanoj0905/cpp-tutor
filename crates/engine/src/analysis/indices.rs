@@ -1,0 +1,508 @@
+//! Which variables index which arrays, read from the program's text, and
+//! where they point at a step.
+use crate::model::{CellRange, Kind, PointerState, VisualMemory};
+use crate::Session;
+
+/// `array[var + offset]` at a place in the program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Use {
+    line: u32,
+    array: String,
+    /// 0 for the first pair of brackets, 1 for the second.
+    dim: u8,
+    var: String,
+    offset: i64,
+}
+/// The lines of a function, first to last, and its uses by place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Function {
+    first: u32,
+    last: u32,
+    uses: Vec<Use>,
+}
+/// The program's indices, by function.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Indices(Vec<Function>);
+
+/// Variables that point into an array.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marks {
+    /// The array's cell.
+    pub array: u32,
+    /// What stands at which place: `i`, or `i-1` where only that is read.
+    /// A row of a table, or an element of a plain array.
+    pub first: Vec<(String, usize)>,
+    /// The same for the columns of a table.
+    pub second: Vec<(String, usize)>,
+    /// The row and column that the running line reads or writes, or the last
+    /// one before it.
+    pub cell: Option<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Token<'a> {
+    text: &'a str,
+    line: u32,
+}
+impl Token<'_> {
+    fn word(&self) -> bool {
+        self.text
+            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+    }
+}
+
+/// Words, numbers and signs, without comments, strings and directives.
+fn tokens(src: &str) -> Vec<Token<'_>> {
+    let b = src.as_bytes();
+    let (mut i, mut line) = (0, 1);
+    let mut out: Vec<Token> = Vec::new();
+    let mut fresh = true;
+    while i < b.len() {
+        let from = i;
+        match b[i] {
+            b'\n' => {
+                line += 1;
+                i += 1;
+                fresh = true;
+                continue;
+            }
+            c if c.is_ascii_whitespace() => {
+                i += 1;
+                continue;
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1
+                }
+                continue;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < b.len() && !b[i..].starts_with(b"*/") {
+                    line += u32::from(b[i] == b'\n');
+                    i += 1;
+                }
+                i += 2;
+                continue;
+            }
+            b'#' if fresh => {
+                while i < b.len() && b[i] != b'\n' {
+                    if b[i] == b'\\' && b.get(i + 1) == Some(&b'\n') {
+                        line += 1;
+                        i += 1;
+                    }
+                    i += 1
+                }
+                continue;
+            }
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 }
+                }
+                i = (i + usize::from(b.get(i) == Some(&q))).min(b.len());
+                out.push(Token { text: "\"", line });
+                fresh = false;
+                continue;
+            }
+            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1
+                }
+            }
+            c if c.is_ascii() => {
+                i += 1;
+                let two = [
+                    "->", "::", ">>", "<<", "==", "<=", ">=", "!=", "+=", "-=", "++", "--",
+                ];
+                if i < b.len() && b[i].is_ascii() && two.contains(&&src[from..=i]) {
+                    i += 1
+                }
+            }
+            _ => {
+                while i < b.len() && !b[i].is_ascii() {
+                    i += 1
+                }
+                continue;
+            }
+        }
+        fresh = false;
+        out.push(Token {
+            text: &src[from..i],
+            line,
+        });
+    }
+    out
+}
+
+/// Where each token's bracket ends; its own place for any other token.
+fn closers(t: &[Token]) -> Vec<usize> {
+    let mut close: Vec<usize> = (0..t.len()).collect();
+    let mut open: Vec<usize> = Vec::new();
+    for (i, x) in t.iter().enumerate() {
+        match x.text {
+            "(" | "[" | "{" => open.push(i),
+            ")" | "]" | "}" => {
+                let pair = match x.text {
+                    ")" => "(",
+                    "]" => "[",
+                    _ => "{",
+                };
+                if let Some(k) = open.iter().rposition(|&o| t[o].text == pair) {
+                    close[open[k]] = i;
+                    open.truncate(k);
+                }
+            }
+            _ => {}
+        }
+    }
+    close
+}
+
+/// The words before a `{` that make it anything but a function's body.
+const NOT_A_BODY: [&str; 8] = [
+    "struct",
+    "class",
+    "namespace",
+    "union",
+    "enum",
+    "=",
+    ";",
+    "}",
+];
+
+/// `var`, `var + 1`, `var - 1`.
+fn simple(t: &[Token]) -> Option<(String, i64)> {
+    let named = |x: &Token| x.word().then(|| x.text.to_owned());
+    match t {
+        [v] => Some((named(v)?, 0)),
+        [v, sign, n] if matches!(sign.text, "+" | "-") => {
+            let n: i64 = n.text.parse().ok()?;
+            Some((named(v)?, if sign.text == "+" { n } else { -n }))
+        }
+        // `i++`, `++i`
+        [v, s] if matches!(s.text, "++" | "--") => Some((named(v)?, 0)),
+        [s, v] if matches!(s.text, "++" | "--") => Some((named(v)?, 0)),
+        _ => None,
+    }
+}
+
+impl Indices {
+    pub fn read(src: &str) -> Self {
+        let t = tokens(src);
+        let close = closers(&t);
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < t.len() {
+            if t[i].text == "{" && close[i] > i {
+                // Back to what introduces it.
+                let mut k = i;
+                let mut call = false;
+                let body = loop {
+                    let Some(j) = k.checked_sub(1) else {
+                        break call;
+                    };
+                    if NOT_A_BODY.contains(&t[j].text) || t[j].text == "{" {
+                        break call && !matches!(t[j].text, "struct" | "class" | "enum" | "=");
+                    }
+                    call |= t[j].text == ")";
+                    k = j;
+                };
+                if body {
+                    let end = close[i];
+                    let mut f = Function {
+                        first: t[k].line,
+                        last: t[end].line,
+                        uses: uses(&t[i..end], i, &close),
+                    };
+                    f.uses.sort_by_key(|u| u.line);
+                    if !f.uses.is_empty() {
+                        out.push(f)
+                    }
+                    i = end;
+                }
+            }
+            i += 1;
+        }
+        Indices(out)
+    }
+
+    fn at(&self, line: u32) -> Option<&Function> {
+        self.0.iter().find(|f| (f.first..=f.last).contains(&line))
+    }
+}
+
+/// The uses in `t`, which starts at token `base` of the program.
+fn uses(t: &[Token], base: usize, close: &[usize]) -> Vec<Use> {
+    let mut out: Vec<Use> = Vec::new();
+    let end = |i: usize| close[base + i] - base;
+    for i in 1..t.len() {
+        if t[i].text != "[" || !t[i - 1].word() {
+            continue;
+        }
+        // `int a[n]` declares: its size is no index.
+        let declares = i >= 2
+            && (t[i - 2].word() && !matches!(t[i - 2].text, "return" | "else" | "case" | "do")
+                || t[i - 2].text == ">");
+        let (mut at, mut dim) = (i, 0);
+        while !declares && dim < 2 && t.get(at).is_some_and(|x| x.text == "[") {
+            let to = end(at);
+            if to <= at || to >= t.len() {
+                break;
+            }
+            if let Some((var, offset)) = simple(&t[at + 1..to]) {
+                out.push(Use {
+                    line: t[at].line,
+                    array: t[i - 1].text.to_owned(),
+                    dim,
+                    var,
+                    offset,
+                })
+            }
+            at = to + 1;
+            dim += 1;
+        }
+    }
+    // `mid = l + (r - l) / 2`: the ends of what is halved point there too.
+    let mut ends = Vec::new();
+    for i in 1..t.len() {
+        if t[i].text != "=" || !t[i - 1].word() {
+            continue;
+        }
+        let stop = t[i..].iter().position(|x| matches!(x.text, ";" | ","));
+        let value = &t[i + 1..stop.map_or(t.len(), |n| i + n)];
+        let halves = value
+            .windows(2)
+            .any(|w| matches!((w[0].text, w[1].text), ("/", "2") | (">>", "1")));
+        let plain =
+            |x: &Token| x.word() || x.text.parse::<i64>().is_ok() || "()+-/>>".contains(x.text);
+        if !halves || !value.iter().all(plain) {
+            continue;
+        }
+        let halved = |u: &&Use| u.var == t[i - 1].text && u.offset == 0;
+        for u in out.iter().filter(halved) {
+            ends.extend(value.iter().filter(|x| x.word()).map(|x| Use {
+                line: t[i].line,
+                var: x.text.to_owned(),
+                ..u.clone()
+            }))
+        }
+    }
+    out.extend(ends);
+    out
+}
+
+/// The variable of the program called `name` in the frame.
+fn find(m: &VisualMemory, among: CellRange, name: &str) -> Option<u32> {
+    among
+        .indices()
+        .map(|i| i as u32)
+        .rfind(|&i| m.cells.get(m.cells.cell(i).name) == name)
+}
+fn integer(m: &VisualMemory, i: u32) -> Option<i64> {
+    let mut c = m.cells.cell(i);
+    if let PointerState::Target(to) = c.pointer {
+        if c.is_reference {
+            c = m.cells.cell(to)
+        }
+    }
+    (c.kind == Kind::Scalar)
+        .then(|| m.cells.get(c.display_value).parse().ok())
+        .flatten()
+}
+
+/// A run of elements: an array's cell, and where in it a pointer starts.
+fn elements(m: &VisualMemory, i: u32, parent: &impl Fn(u32) -> Option<u32>) -> Option<(u32, i64)> {
+    let holds = |i: u32| {
+        let c = m.cells.cell(i);
+        let kind = c.container_kind.map_or("", |k| m.cells.get(k));
+        c.children.is_some_and(|r| r.len > 0)
+            && c.placeholders != Some(true)
+            && (matches!(kind, "vector" | "array" | "deque" | "string")
+                || c.kind == Kind::Array && kind.is_empty())
+    };
+    if holds(i) {
+        return Some((i, 0));
+    }
+    let PointerState::Target(to) = m.cells.cell(i).pointer else {
+        return None;
+    };
+    if m.cells.cell(i).is_reference || holds(to) {
+        return holds(to).then_some((to, 0));
+    }
+    let array = parent(to).filter(|&a| holds(a))?;
+    let start = m.cells.cell(array).children?.start;
+    Some((array, i64::from(to - start)))
+}
+
+/// Where the running function's variables point, at the step `m` is of.
+/// Arrays that it indexes are there without a mark when none is in range.
+pub fn marks_at(s: &Session, step: usize, m: &VisualMemory) -> Vec<Marks> {
+    marks(s.indices(), s.row(step).line, m)
+}
+
+fn marks(indices: &Indices, line: i32, m: &VisualMemory) -> Vec<Marks> {
+    let Some(f) = u32::try_from(line).ok().and_then(|l| indices.at(l)) else {
+        return Vec::new();
+    };
+    let Some(frame) = m.frames.last() else {
+        return Vec::new();
+    };
+    let this = find(m, frame.cells, "this").and_then(|i| match m.cells.cell(i).pointer {
+        PointerState::Target(to) => m.cells.cell(to).children,
+        _ => None,
+    });
+    let parents = std::cell::OnceCell::new();
+    let parent = |i: u32| {
+        let of = parents.get_or_init(|| {
+            let mut of = vec![None; m.cells.len()];
+            for p in 0..m.cells.len() as u32 {
+                for k in m.cells.cell(p).children.unwrap_or_default().indices() {
+                    of[k] = Some(p)
+                }
+            }
+            of
+        });
+        of.get(i as usize).copied().flatten()
+    };
+    let named = |name: &str| {
+        find(m, frame.cells, name)
+            .or_else(|| find(m, this?, name))
+            .or_else(|| find(m, m.globals, name))
+    };
+    let mut out: Vec<Marks> = Vec::new();
+    // The pair of brackets nearest to the running line: its distance.
+    let mut near: Vec<u32> = Vec::new();
+    let line = line as u32;
+    for (n, u) in f.uses.iter().enumerate() {
+        let Some((array, start)) = named(&u.array).and_then(|i| elements(m, i, &parent)) else {
+            continue;
+        };
+        let k = out
+            .iter()
+            .position(|x| x.array == array)
+            .unwrap_or_else(|| {
+                out.push(Marks {
+                    array,
+                    first: vec![],
+                    second: vec![],
+                    cell: None,
+                });
+                near.push(u32::MAX);
+                out.len() - 1
+            });
+        // Only locals move along an array.
+        let value = |u: &Use| Some(integer(m, find(m, frame.cells, &u.var)?)? + u.offset);
+        let rows = m.cells.cell(array).children.unwrap_or_default();
+        let place = |v: Option<i64>, start: i64, r: CellRange| {
+            usize::try_from(v? + start)
+                .ok()
+                .filter(|&v| v < r.len as usize)
+        };
+        let row = |v: usize| m.cells.cell(rows.start + v as u32).children;
+        let len = match u.dim {
+            0 => rows,
+            _ => row(0).unwrap_or_default(),
+        };
+        let Some(at) = place(value(u), if u.dim == 0 { start } else { 0 }, len) else {
+            continue;
+        };
+        if let Some(r) = (u.dim == 1)
+            .then(|| f.uses.get(n.checked_sub(1)?))
+            .flatten()
+            .filter(|r| r.dim == 0 && r.array == u.array && r.line == u.line)
+        {
+            // Lines after the running one have not been reached; those before
+            // it say where it was last.
+            let far = if u.line <= line {
+                line - u.line
+            } else {
+                u.line - line + 1000
+            };
+            if let Some(r) = place(value(r), start, rows) {
+                if far < near[k] {
+                    near[k] = far;
+                    out[k].cell = Some((r, at));
+                }
+            }
+        }
+        // `i` itself, where the function reads there; else what it reads.
+        let bare = f
+            .uses
+            .iter()
+            .any(|x| (&x.array, x.dim, &x.var, x.offset) == (&u.array, u.dim, &u.var, 0));
+        if u.offset != 0 && bare {
+            continue;
+        }
+        let name = match u.offset {
+            0 => u.var.clone(),
+            n => format!("{}{n:+}", u.var),
+        };
+        let to = if u.dim == 0 {
+            &mut out[k].first
+        } else {
+            &mut out[k].second
+        };
+        if !to.iter().any(|x| x.0 == name) {
+            to.push((name, at))
+        }
+    }
+    // A row that is drawn on its own has its columns marked there.
+    for k in 0..out.len() {
+        let Some((r, _)) = out[k].cell else { continue };
+        let rows = m.cells.cell(out[k].array).children.unwrap_or_default();
+        out.push(Marks {
+            array: rows.start + r as u32,
+            first: out[k].second.clone(),
+            second: vec![],
+            cell: None,
+        })
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(src: &str) -> Vec<String> {
+        let show = |u: &Use| format!("{}:{}{}{:+}@{}", u.line, u.array, u.dim, u.offset, u.var);
+        let f = Indices::read(src).0;
+        f.iter().flat_map(|f| f.uses.iter().map(show)).collect()
+    }
+
+    #[test]
+    fn brackets_with_a_variable_are_indices() {
+        assert_eq!(
+            read("int f(int *a, int i) {\n  // a[k]\n  return a[i] + a[i - 1] + a[2 * i];\n}"),
+            ["3:a0+0@i", "3:a0-1@i"]
+        );
+        assert_eq!(
+            read("void f() { dp[r][c + 1] = g[r]; s = \"x[y]\"; }"),
+            ["1:dp0+0@r", "1:dp1+1@c", "1:g0+0@r"]
+        );
+    }
+
+    #[test]
+    fn a_size_is_no_index() {
+        assert!(read("void f(int n) { int a[n]; vector<int> v[n]; }").is_empty());
+        assert_eq!(read("int f(int n) { return a[n]; }"), ["1:a0+0@n"]);
+    }
+
+    #[test]
+    fn the_ends_of_a_search_point_where_its_middle_does() {
+        let src = "int f() {\n int m = l + (r - l) / 2;\n if (a[m] == t) return m;\n}";
+        assert_eq!(read(src), ["2:a0+0@l", "2:a0+0@r", "2:a0+0@l", "3:a0+0@m"]);
+        assert_eq!(read("int f() { m = n - 1; return a[m]; }"), ["1:a0+0@m"]);
+    }
+
+    #[test]
+    fn methods_and_plain_functions_are_told_apart() {
+        let src = "struct S {\n int a[3];\n S() : k(0) { a[k]; }\n int g() const {\n  if (x) { a[i]; }\n  return 0;\n }\n};\nint main() {\n a[j];\n}";
+        let f = Indices::read(src);
+        let lines: Vec<_> = f.0.iter().map(|f| (f.first, f.last)).collect();
+        assert_eq!(lines, [(3, 3), (4, 7), (9, 11)]);
+        assert!(f.at(8).is_none());
+        assert_eq!(f.at(6).unwrap().uses[0].var, "i");
+    }
+}

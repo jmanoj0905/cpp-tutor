@@ -168,6 +168,13 @@ pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Comma
         check(s.record_ahead),
         "Settings",
     );
+    add(
+        "index-marks",
+        "Mark indices on arrays",
+        "i j l r mid pointers variables",
+        check(s.index_marks),
+        "Settings",
+    );
     // Help
     add("help", "Toggle keyboard help", "shortcuts", "", "Help");
     let q = query.trim();

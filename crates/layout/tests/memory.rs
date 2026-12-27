@@ -325,3 +325,52 @@ fn pointer_addresses_do_not_resize_or_rewrap_indexed_values() {
         assert!(r.right <= l.stack.rect.right);
     }
 }
+
+#[test]
+fn variables_stand_over_the_elements_they_point_at() {
+    use engine::analysis::indices::Marks;
+    let mut m = deque();
+    let array = m.frames[0].cells.start;
+    let r = m.cells.cell(array).children.unwrap();
+    let at = |names: &[(&str, usize)]| {
+        vec![Marks {
+            array,
+            first: names.iter().map(|x| (x.0.to_owned(), x.1)).collect(),
+            second: vec![],
+            cell: None,
+        }]
+    };
+    let lay = |m: &VisualMemory, marks: &[Marks]| {
+        let opts = MemoryOptions {
+            marks,
+            ..Default::default()
+        };
+        layout_memory(m, DATA_PX, 714., &opts)
+    };
+    let l = lay(&m, &at(&[("lo", 0), ("mid", 2), ("hi", 2)]));
+    let names: Vec<_> = l.marks.iter().map(|x| (x.cell, x.text.as_str())).collect();
+    assert_eq!(names, [(r.start, "lo"), (r.start + 2, "mid hi")]);
+    let mark = l.marks[0].rect;
+    let cell = l.targets[&r.start];
+    assert!(near(mark.left + mark.right, cell.left + cell.right));
+    assert!(mark.bottom <= cell.top);
+    // Too close to stand side by side: one goes over the other.
+    let l = lay(&m, &at(&[("window_start", 0), ("window_end", 1)]));
+    assert!(l.marks[1].rect.bottom <= l.marks[0].rect.top);
+    // Their line stays while none of them is in range, so nothing jumps.
+    let cell_top = |marks: &[Marks]| lay(&m, marks).targets[&r.start].top;
+    assert_eq!(cell_top(&at(&[])), cell_top(&at(&[("lo", 0)])));
+    assert!(cell_top(&[]) < cell_top(&at(&[])));
+
+    // A long array is drawn as far as something points.
+    m = VisualMemory::default();
+    let top = m.cells.alloc(1);
+    let mut b = B(&mut m);
+    let range = b.scalars("d", 100, Some("int"), |i| i.to_string());
+    b.0.cells.cell_mut(top.start).kind = Kind::Array;
+    b.kids(top.start, range, "");
+    frame(&mut m, top);
+    let l = lay(&m, &at(&[("i", 60)]));
+    assert!(l.targets.contains_key(&(range.start + 60)));
+    assert!(!l.targets.contains_key(&(range.start + 99)));
+}

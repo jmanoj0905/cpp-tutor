@@ -74,6 +74,10 @@ fn memory() -> Vec<Entry> {
             "the function running now",
         ),
         entry(outline(Line::solid(2., T::BLUE)), "selected"),
+        entry(
+            Swatch::Text("i", T::BLUE),
+            "over an array: where the variable points",
+        ),
         entry(arrow(thin, 1.), "from a pointer to what it points to"),
         entry(
             arrow(thin, connectors::INACTIVE),

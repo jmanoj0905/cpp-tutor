@@ -1,6 +1,7 @@
 //! At most one expensive decode in flight. Each repaint supplies the latest
 //! target, so dragging a slider never builds a queue of obsolete steps.
 use crate::{charview, player::StepScheduler};
+use engine::analysis::indices::marks_at;
 use engine::analysis::shapes::{shapes_in, Role, ShapeKind, ShapeModel};
 use engine::{
     diff::{changed, ChangedSet},
@@ -88,6 +89,8 @@ pub struct ViewState {
     pub internals: HashSet<String>,
     pub split: Option<f32>,
     pub dp: HashMap<String, DpChip>,
+    /// Whether arrays show which variables point into them.
+    pub marks: bool,
     /// Whether the whole-trace shape confirmation is in (shapes draw).
     pub shapes: bool,
     /// Types whose shape view was turned off with its `raw` chip.
@@ -130,6 +133,11 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     if let Some(m) = prev {
         spare = m.into_arena()
     }
+    let marks = if view.marks {
+        marks_at(session, key.step, &model)
+    } else {
+        Vec::new()
+    };
     let toggles: HashMap<u32, CellRange> = (0..model.cells.len() as u32)
         .filter_map(|i| Some((i, charview::toggle_range(&model, i)?)))
         .collect();
@@ -333,6 +341,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             dp_off: &view.dp_off,
             dp_table: &dp_table,
             window_h: key.height,
+            marks: &marks,
         },
     );
     drop(specs);
@@ -430,6 +439,12 @@ impl Frames {
     pub fn set_dp_off(&mut self, text: String) {
         if self.view.dp_off != text {
             self.view.dp_off = text;
+            self.revision += 1
+        }
+    }
+    pub fn set_marks(&mut self, on: bool) {
+        if self.view.marks != on {
+            self.view.marks = on;
             self.revision += 1
         }
     }

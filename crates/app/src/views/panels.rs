@@ -379,6 +379,7 @@ fn memory(
         Default::default()
     };
     s.frames.set_split(s.settings.heap_split);
+    s.frames.set_marks(s.settings.index_marks);
     s.frames.set_dp(dp);
     let dp_off = if panels.ready {
         let names: Vec<String> = s.chips.demoted(session).into_iter().map(|d| d.1).collect();

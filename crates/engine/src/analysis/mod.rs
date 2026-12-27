@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub struct Analyses {
     graph: OnceLock<graph::History>,
     calls: OnceLock<calls::CallTree>,
+    indices: OnceLock<indices::Indices>,
     /// Shared by the growing versions of one live recording.
     pub(crate) steps: OnceLock<Arc<Mutex<CallSteps>>>,
     shapes: OnceLock<shapes::ShapeInfo>,
@@ -25,6 +26,12 @@ impl Session {
             self.find_shapes_until(&Stop::default())
                 .expect("nothing stops it")
         })
+    }
+    /// The program's text is read once, which takes no time to speak of.
+    pub fn indices(&self) -> &indices::Indices {
+        self.analyses()
+            .indices
+            .get_or_init(|| indices::Indices::read(self.source()))
     }
     pub fn call_tree(&self) -> &calls::CallTree {
         self.analyses()
@@ -60,6 +67,7 @@ pub mod calls;
 pub mod dp;
 pub mod graph;
 pub mod heap_tree;
+pub mod indices;
 pub mod lists;
 mod run;
 pub mod shapes;

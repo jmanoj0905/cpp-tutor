@@ -1,5 +1,6 @@
 //! Pure geometry and labels for the desktop memory view.
 use crate::{shell, Point, Rect};
+use engine::analysis::indices::Marks;
 use engine::fxhash::FxHashMap as HashMap;
 use engine::fxhash::FxHashSet as HashSet;
 use engine::model::{Addr, CellRange, PointerState, Source};
@@ -148,6 +149,8 @@ pub struct MemoryOptions<'a> {
     pub dp_table: &'a dyn Fn(u32) -> Option<DpSpec>,
     /// The window's height, for `.dp-headed { max-height: 60vh }`.
     pub window_h: f32,
+    /// The variables that point into arrays.
+    pub marks: &'a [Marks],
 }
 
 /// What a `.dp-panel` shows, for its layout.
@@ -343,6 +346,11 @@ pub fn split_for(viewport_w: f32, font_px: f32, need: f32) -> f32 {
         (0.5 - short / viewport_w).max(STACK_LEAST)
     }
 }
+impl<'a> MemoryOptions<'a> {
+    fn marks_of(&self, array: u32) -> Option<&'a Marks> {
+        self.marks.iter().find(|m| m.array == array)
+    }
+}
 impl Default for MemoryOptions<'_> {
     fn default() -> Self {
         MemoryOptions {
@@ -363,6 +371,7 @@ impl Default for MemoryOptions<'_> {
             dp_off: "",
             dp_table: &|_| None,
             window_h: f32::INFINITY,
+            marks: &[],
         }
     }
 }
@@ -393,6 +402,38 @@ pub struct ChipLayout {
     pub chip: Chip,
     /// The owning box's opacity.
     pub opacity: f32,
+}
+
+/// The names of the variables that point at an element, or at a row or a
+/// column of a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarkLayout {
+    /// The element, the row, or a cell of the column.
+    pub cell: u32,
+    pub text: String,
+    pub rect: Rect,
+}
+/// Their font size, and how far apart two of them stay.
+pub const MARK_PX: f32 = 10.;
+const MARK_LINE: f32 = 13.;
+const MARK_GAP: f32 = 5.;
+/// How far a long array is drawn out to show what points into it.
+const MARK_REACH: usize = 256;
+
+/// The names at each place, `l r`, by place.
+fn names_at(marks: &[(String, usize)]) -> Vec<(usize, String)> {
+    let mut at: Vec<(usize, String)> = Vec::new();
+    for (name, i) in marks {
+        match at.iter_mut().find(|x| x.0 == *i) {
+            Some(x) => {
+                x.1.push(' ');
+                x.1.push_str(name)
+            }
+            None => at.push((*i, name.clone())),
+        }
+    }
+    at.sort_by_key(|x| x.0);
+    at
 }
 
 /// A "… N more" chip.
@@ -490,6 +531,10 @@ pub struct MemoryLayout {
     pub heap_note: String,
     /// Row label for each continuation of a wide rectangular matrix.
     pub row_labels: Vec<(u32, usize, Rect)>,
+    /// The variables that point into arrays, by the element.
+    pub marks: Vec<MarkLayout>,
+    /// The cells of tables that a pair of them points at.
+    pub pointed: Vec<u32>,
     pub vertical: HashSet<u32>,
     pub changed: HashSet<u32>,
     pub implicit: HashSet<u32>,
@@ -564,10 +609,12 @@ struct FieldColumns {
     fields: Vec<(f32, f32)>,
 }
 #[derive(Clone, Copy)]
-struct MatrixStrip {
+struct MatrixStrip<'a> {
     pitch: f32,
     first: usize,
     header: bool,
+    /// What points at the columns, in the first row.
+    columns: Option<&'a [(String, usize)]>,
 }
 struct Engine<'a, 'o> {
     m: &'a VisualMemory,
@@ -1188,9 +1235,10 @@ impl Engine<'_, '_> {
         y: f32,
         w: f32,
         chars: bool,
-        matrix: Option<MatrixStrip>,
+        matrix: Option<MatrixStrip<'_>>,
     ) -> f32 {
         let k = self.k;
+        let opts = self.opts;
         let n = ch.len as usize;
         let pitch = matrix.map_or_else(|| self.pitch(ch), |m| m.pitch).min(w);
         let cols = ((w / pitch).floor() as usize).max(1);
@@ -1201,7 +1249,18 @@ impl Engine<'_, '_> {
         {
             n
         } else {
-            n.min(COLLAPSE_AT.div_ceil(cols) * cols)
+            let least = COLLAPSE_AT.div_ceil(cols) * cols;
+            let marked = opts
+                .marks_of(i)
+                .and_then(|m| m.first.iter().map(|x| x.1 + 1).max())
+                .filter(|&m| m <= MARK_REACH)
+                .unwrap_or(0);
+            n.min(least.max(marked.div_ceil(cols) * cols))
+        };
+        // Along the array itself, or above the head of a table's columns.
+        let names = match matrix {
+            None => opts.marks_of(i).map(|m| names_at(&m.first)),
+            Some(m) => m.columns.map(names_at),
         };
         // Reserve the same approach between rows as the pointer walks.
         // Addresses are captions below the strip, never part of its pitch.
@@ -1214,6 +1273,33 @@ impl Engine<'_, '_> {
             } else {
                 0.
             };
+            if let Some(names) = &names {
+                let here = names
+                    .iter()
+                    .filter(|n| (offset + start..offset + end).contains(&n.0));
+                let mut lines = vec![x - MARK_GAP * k];
+                let mut placed = Vec::new();
+                for (at, text) in here {
+                    let tw = self.tw(text, MARK_PX);
+                    let mid = x + ((at - offset - start) as f32 + 0.5) * pitch;
+                    let left = (mid - tw / 2.).max(x);
+                    // Beside the one before, or over it.
+                    let line = lines.iter().position(|&end| end + MARK_GAP * k <= left);
+                    let line = line.unwrap_or(lines.len());
+                    lines.resize(lines.len().max(line + 1), 0.);
+                    lines[line] = left + tw;
+                    placed.push((line, ch.start + (at - offset) as u32, text, left, tw));
+                }
+                for (line, cell, text, left, tw) in placed {
+                    let up = (lines.len() - 1 - line) as f32 * MARK_LINE * k;
+                    self.out.marks.push(MarkLayout {
+                        cell,
+                        text: text.clone(),
+                        rect: rect(left, top + up, tw, MARK_LINE * k),
+                    })
+                }
+                top += lines.len() as f32 * MARK_LINE * k;
+            }
             let h = 24. * k;
             for j in start..end {
                 let cell = ch.start + j as u32;
@@ -1334,6 +1420,11 @@ impl Engine<'_, '_> {
         } else {
             n.min(COLLAPSE_AT)
         };
+        let marks = self.opts.marks_of(i);
+        let shown = marks
+            .and_then(|m| m.first.iter().map(|x| x.1 + 1).max())
+            .filter(|&m| m <= MARK_REACH)
+            .map_or(shown, |m| shown.max(m.min(n)));
         let mut top = y;
         let k = self.k;
         let matrix = mode == Matrix
@@ -1352,6 +1443,15 @@ impl Engine<'_, '_> {
                 .take(shown)
                 .map(|j| self.tw(self.m.cells.get(self.m.cells.cell(j).name), DATA_PX) + 10. * k)
                 .fold(36. * k, f32::max);
+            // The names by the rows have a place of their own.
+            let by_row = marks.map(|m| names_at(&m.first)).unwrap_or_default();
+            let label_w = col;
+            let col = col
+                + marks.map_or(0., |m| {
+                    let widest = by_row.iter().map(|x| self.tw(&x.1, MARK_PX));
+                    let one = m.first.iter().map(|x| self.tw(&x.0, MARK_PX));
+                    widest.chain(one).fold(0., f32::max) + MARK_GAP * k
+                });
             let available = (w - col).max(1.);
             let pitch = ids
                 .clone()
@@ -1390,14 +1490,26 @@ impl Engine<'_, '_> {
                             pitch,
                             first,
                             header,
+                            columns: marks.filter(|_| j == ch.start).map(|m| m.second.as_slice()),
                         }),
                     );
-                    let label = rect(
-                        x,
-                        start + if header { 19. * k } else { 3. * k },
-                        col,
-                        18. * k,
-                    );
+                    // The names of the columns stand over the first row.
+                    let line = self.out.boxes.last().map_or(start, |b| b.rect.top) + 3. * k;
+                    let label = rect(x, line, label_w, 18. * k);
+                    let row = (j - ch.start) as usize;
+                    if let Some((_, text)) = by_row.iter().find(|m| m.0 == row) {
+                        let tw = self.tw(text, MARK_PX);
+                        self.out.marks.push(MarkLayout {
+                            cell: j,
+                            text: text.clone(),
+                            rect: rect(x + label_w, line, tw, 18. * k),
+                        })
+                    }
+                    if let Some((r, c)) = marks.and_then(|m| m.cell) {
+                        if r == row && (first..first + cells.len as usize).contains(&c) {
+                            self.out.pointed.push(cells.start + (c - first) as u32)
+                        }
+                    }
                     if first > 0 {
                         self.out.row_labels.push((j, first, label));
                         continue;
@@ -2218,6 +2330,39 @@ pub fn layout_memory(
         }
         if let Some(r) = hit {
             e.out.targets.insert(j, r);
+        }
+    }
+    // An element drawn as a row of its own has the names by its own.
+    if !opts.marks.is_empty() {
+        let marked: HashSet<u32> = e.out.marks.iter().map(|x| x.cell).collect();
+        let boxes: HashMap<u32, usize> = (0..e.out.boxes.len())
+            .map(|b| (e.out.boxes[b].cell, b))
+            .collect();
+        for mark in opts.marks {
+            let rows = kids(m.cells.cell(mark.array)).unwrap_or_default();
+            for (i, text) in names_at(&mark.first) {
+                let cell = rows.start + i as u32;
+                let Some(b) = boxes.get(&cell).map(|&b| &e.out.boxes[b]) else {
+                    continue;
+                };
+                let name = e.tw(m.cells.get(m.cells.cell(cell).name), DATA_PX);
+                let at = Rect {
+                    left: b.name_rect.left + name + px(MARK_GAP),
+                    right: b.name_rect.left + name + px(MARK_GAP) + e.tw(&text, MARK_PX),
+                    ..b.name_rect
+                };
+                let v = b.value_rect;
+                let beside = v.top < at.bottom && at.top < v.bottom;
+                if marked.contains(&cell) || b.index.is_some() || beside && at.right > v.left {
+                    continue;
+                }
+                let mark = MarkLayout {
+                    cell,
+                    text,
+                    rect: at,
+                };
+                e.out.marks.push(mark)
+            }
         }
     }
     e.out.content_size = (width.max(e.right), height);

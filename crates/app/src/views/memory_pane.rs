@@ -4,7 +4,9 @@ use crate::{
     scene::{segment, FontSpec, Line, NodeStyle, SceneRecorder},
     theme::{css_text, dots, Theme},
 };
-use eframe::egui::{self, Color32, CursorIcon, Id, Pos2, Rect as ERect, Sense, Stroke, Vec2};
+use eframe::egui::{
+    self, Color32, CursorIcon, Id, Pos2, Rect as ERect, Sense, Stroke, StrokeKind, Vec2,
+};
 use engine::model::{Addr, Kind, VisualMemory};
 use layout::{
     Border, Chip, MemoryLayout, Rect, BADGE_PX, CAPTION_PX, CHIP_PX, DATA_PX, TITLE_PX,
@@ -1037,6 +1039,39 @@ pub fn paint_with(
                 );
             }
 
+            for &j in &layout.pointed {
+                if let Some(b) = layout.targets.get(&j) {
+                    let r = at(*b);
+                    painter.rect_stroke(r, 0., Stroke::new(2., Theme::BLUE), StrokeKind::Inside);
+                    rec.node(
+                        || format!("{}/pointed", path(j)),
+                        r,
+                        NodeStyle::new().border(Line::solid(2., Theme::BLUE)),
+                    );
+                }
+            }
+            for m in &layout.marks {
+                let r = at(m.rect);
+                if !painter.clip_rect().intersects(r) {
+                    continue;
+                }
+                let font = FontSpec::new(layout::MARK_PX * k, 700);
+                css_text(
+                    &painter,
+                    r.min,
+                    &m.text,
+                    font,
+                    0.,
+                    r.height(),
+                    Theme::BLUE,
+                    None,
+                );
+                rec.node(
+                    || format!("{}/mark", path(m.cell)),
+                    r,
+                    NodeStyle::new().text(&m.text, font, Theme::BLUE),
+                );
+            }
             for &(j, first, r) in &layout.row_labels {
                 let r = at(r);
                 if !painter.clip_rect().intersects(r) {

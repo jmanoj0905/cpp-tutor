@@ -839,6 +839,7 @@ impl AppState {
         }
         match id {
             "palette" => self.act(Action::TogglePalette),
+            "index-marks" => self.settings.index_marks = !self.settings.index_marks,
             "help" => self.act(Action::ToggleHelp),
             _ => self.perform(id),
         }
