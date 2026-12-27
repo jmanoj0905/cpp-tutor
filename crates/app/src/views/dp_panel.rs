@@ -167,6 +167,8 @@ pub struct DpPaint {
     pub indices: Vec<String>,
     pub keyed: bool,
     pub dense: bool,
+    /// The variables that point at rows and at columns.
+    pub marks: [Vec<(String, usize)>; 2],
 }
 
 fn rc(c: &[i64]) -> (usize, usize) {
@@ -420,6 +422,7 @@ pub fn prepare(
         indices,
         keyed: view.keyed,
         dense,
+        marks: Default::default(),
     };
     (spec, paint)
 }
@@ -701,6 +704,25 @@ pub fn paint(
     // `position: sticky; background: var(--panel)`: the column heads keep
     // to the box's top, the row heads to its left, over the cells.
     let heads = painter.with_clip_rect(clip);
+    // `i` at the head of the row it points at.
+    let point = |rec: &mut SceneRecorder, r: ERect, k: usize, side: usize| {
+        let names: Vec<&str> = d.marks[side]
+            .iter()
+            .filter(|m| m.1 == k)
+            .map(|m| m.0.as_str())
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let text = names.join(" ");
+        let font = FontSpec::new(layout::MARK_PX, 700);
+        let w = layout::advance(&text) * layout::MARK_PX;
+        let at = ERect::from_min_size(pos2(r.left() + 1., r.top()), vec2(w, 13.));
+        heads.rect_filled(at, 0., T::PANEL);
+        css_text(&heads, at.min, &text, font, 0., 13., T::BLUE, None);
+        let id = format!("{path}/mark[{side}][{k}]");
+        rec.node(|| id, at, NodeStyle::new().text(&text, font, T::BLUE));
+    };
     for (k, h) in l.col_heads.iter().enumerate() {
         let r = at(*h).translate(vec2(-offset.x, 0.));
         if r.intersects(clip) {
@@ -714,6 +736,7 @@ pub fn paint(
                 active,
                 &format!("{path}/col[{k}]"),
             );
+            point(rec, r, k, 1);
         }
     }
     for (k, h) in l.row_heads.iter().enumerate() {
@@ -729,6 +752,7 @@ pub fn paint(
                 active,
                 &format!("{path}/row[{k}]"),
             );
+            point(rec, r, k, 0);
         }
     }
     for (k, (ir, label)) in l.indices.iter().zip(&d.indices).enumerate() {

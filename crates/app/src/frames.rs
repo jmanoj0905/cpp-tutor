@@ -303,7 +303,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             if !targets.is_empty() && targeted(&model, &targets, cell) {
                 continue;
             }
-            let (spec, paint) = crate::views::dp_panel::prepare(
+            let (spec, mut paint) = crate::views::dp_panel::prepare(
                 session,
                 &c,
                 cell,
@@ -311,6 +311,9 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
                 &view.dp_ui,
                 &dp_changed,
             );
+            if let Some(m) = marks.iter().find(|m| m.array == cell) {
+                paint.marks = [m.first.clone(), m.second.clone()]
+            }
             dp_specs.insert(cell, spec);
             dp_paint.push(paint);
         }
