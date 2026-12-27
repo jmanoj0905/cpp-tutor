@@ -1070,8 +1070,14 @@ mod traced {
         /// Frames until the scene settles (background decodes).
         fn settle(&mut self) -> Vec<Node> {
             let mut last = vec![];
-            for _ in 0..12 {
+            let mut still = 0;
+            while still < 12 {
                 last = self.frame(vec![]);
+                if self.s.frames.computing() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                } else {
+                    still += 1;
+                }
             }
             last
         }
@@ -1468,20 +1474,15 @@ mod traced {
             return;
         }
         let mut app = App::open_path(&format!(
-            "{}/tests/data/list-12.cpp",
+            "{}/tests/data/list-90.cpp",
             env!("CARGO_MANIFEST_DIR")
         ));
         let s = app.session();
-        // The step with the most list nodes drawn.
-        let count = |nodes: &[Node]| {
-            nodes
-                .iter()
-                .filter(|n| {
-                    n.id.starts_with("shapes[")
-                        && n.id.contains(".node[")
-                        && !n.id.ends_with(".outline")
-                })
-                .count()
+        // The first step seen with the longest list.
+        let count = |nodes: &[Node]| -> usize {
+            let title = |n: &&Node| n.id.starts_with("shapes[") && n.id.ends_with("].title");
+            let title = nodes.iter().find(title).and_then(|n| n.text.as_ref());
+            title.map_or(0, |t| t.rsplit('×').next().unwrap().parse().unwrap())
         };
         let mut best = (0, 0);
         for step in (0..s.rows()).step_by(3) {
@@ -1510,7 +1511,7 @@ mod traced {
             let panel = node(nodes, &panel_id).clone();
             for n in nodes {
                 if n.id.starts_with(&format!("{panel_id}.node["))
-                    && !n.id.ends_with(".outline")
+                    && n.id.ends_with(']')
                     && inside(n, &panel)
                 {
                     into.insert(n.id.clone());
@@ -2437,7 +2438,7 @@ mod traced {
         if !docker() {
             return;
         }
-        let mut app = App::open_path(&data("list-12.cpp"));
+        let mut app = App::open_path(&data("list-90.cpp"));
         let s = app.session();
         let yellow = Some(css(Theme::YELLOW));
         let panel_of = |nodes: &[Node]| {
@@ -2447,7 +2448,7 @@ mod traced {
                 .cloned()
         };
         let is_node = |n: &Node| {
-            n.id.starts_with("shapes[") && n.id.contains(".node[") && !n.id.ends_with(".outline")
+            n.id.starts_with("shapes[") && n.id.contains(".node[") && n.id.ends_with(']')
         };
         let (mut checked, mut hidden_before) = (0, false);
         let mut first_back = false;

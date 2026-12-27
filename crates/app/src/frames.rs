@@ -492,6 +492,12 @@ impl Frames {
     pub fn view_state(&self) -> &ViewState {
         &self.view
     }
+    /// Whether a slow frame is being computed in the background.
+    #[doc(hidden)]
+    pub fn computing(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// The frame for `step` and whether it is that step's: while a slow one
     /// is computed, the last one shown stays.
     pub fn show(
