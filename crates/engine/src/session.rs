@@ -94,6 +94,14 @@ impl FrameStack {
             .sum()
     }
 
+    /// How many outermost frames of both are the same callers, still in the
+    /// same calls. Neither's top frame counts.
+    pub(crate) fn same_callers(&self, other: &FrameStack) -> usize {
+        let most = self.len().min(other.len()) - 1;
+        let known = self.shared(other);
+        (known..most).find(|&i| self[i] != other[i]).unwrap_or(most)
+    }
+
     pub fn len(&self) -> usize {
         self.callers
             .split_last()
@@ -811,17 +819,15 @@ impl Session {
     /// Whether rows `i` and `j` show the same variables of the same frames,
     /// each read from its own row's step. A new frame, a snapped prologue or
     /// a lexical scope transition can expose new tables even when the
-    /// backing bytes did not change. An outer frame's scope is fixed by its
-    /// return address, which is memory.
+    /// backing bytes did not change. A caller's scope goes by where it made
+    /// its call, which memory does not always tell: a leaf function keeps
+    /// its return address in a register.
     pub(crate) fn same_scope_between(&self, i: usize, j: usize) -> bool {
         let (a, b) = (self.row(i), self.row(j));
-        let same_frame =
-            |x: &SessionFrameKey, y: &SessionFrameKey| x.frame_id == y.frame_id && x.func == y.func;
         let (x, y) = (&a.frames, &b.frames);
         if x.len() != y.len()
-            || !(x.shared(y)..x.len())
-                .rev()
-                .all(|i| same_frame(&x[i], &y[i]))
+            || (x.top.frame_id, x.top.func) != (y.top.frame_id, y.top.func)
+            || x.same_callers(y) + 1 != x.len()
         {
             return false;
         }
