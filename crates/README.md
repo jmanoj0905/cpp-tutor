@@ -43,7 +43,8 @@ the engine keeps up with a growing log, opening, jumping between far apart
 steps, each whole-trace analysis, and memory. `app/tests/long_runs.rs` times
 the window on the same programs: the first step while recording, frames in
 every view, when the call tree and the other analyses are in, and how soon
-they end once the run is left. `tests/scale/runaway.cpp` (never reaches its base case) and `tests/scale/fib22.cpp` (57,313 calls) are the two extra programs it reads.
+they end once the run is left. Two of the programs are recursions:
+`runaway.cpp` never reaches its base case, and `fib22.cpp` makes 57,313 calls.
 
 The release CLI's `bench` command also measures calls, shapes and graph
 history, DP detection, reads and cones, per-step views, and total background

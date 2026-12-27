@@ -245,7 +245,8 @@ fn stopping_midway_ends_soon() {
         });
         // Zero when the passes were done before the stop came.
         let late = ended.saturating_duration_since(set);
-        assert!(late < Duration::from_millis(100), "{ms} ms: {late:?} late");
+        // Time for a slow machine; `long_runs.rs` holds the 100 ms.
+        assert!(late < Duration::from_secs(2), "{ms} ms: {late:?} late");
         if done.is_some() {
             assert_eq!(s.analysed(), [false, true, true, true], "{ms} ms");
         }

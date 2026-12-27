@@ -849,9 +849,9 @@ impl Session {
     }
 
     /// Whether rows `i` and `j` show the same variables of the same frames, in
-    /// the same places, each read from its own row's step. A new frame, a snapped prologue or
-    /// a lexical scope transition can expose new tables even when the
-    /// backing bytes did not change. A caller's scope goes by where it made
+    /// the same places, each read from its own row's step. A new frame, a
+    /// snapped prologue or a lexical scope transition can expose new tables
+    /// even when the backing bytes did not change. A caller's scope goes by where it made
     /// its call, which memory does not always tell: a leaf function keeps
     /// its return address in a register.
     ///
