@@ -1,12 +1,13 @@
 use super::{
-    ask, code_pane, divider, editor_pane::Editor, errors, help, palette, start, topbar, vcr,
+    ask, code_pane, divider, editor_pane::Editor, errors, help, input_pane, palette, start, topbar,
+    vcr,
 };
 use crate::{
     keymap::*,
-    run::{reads_stdin, RunState},
+    run::RunState,
     scene::{self, FontSpec, Line, NodeStyle, SceneRecorder},
     state::{AppState, View},
-    theme::{css_galley, half_leading, text, Theme as T},
+    theme::{css_galley, half_leading, Theme as T},
 };
 use eframe::egui::*;
 use layout::shell;
@@ -194,21 +195,12 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 );
                 left.max.y = bar.top();
                 vcr::show(&mut pane(ui, bar, "vcr"), s)
-            } else if reads_stdin(&s.source) {
-                left.max.y -= 30.;
-                let hint = "stdin is empty when visualizing";
-                let at = text(
-                    ui.painter(),
-                    left.left_bottom() + vec2(12., 14.),
-                    hint,
-                    11.,
-                    T::INK_SOFT,
-                );
-                s.scene.node(
-                    || "code.stdin".into(),
-                    at,
-                    NodeStyle::new().text(hint, FontSpec::mono(11.), T::INK_SOFT),
-                );
+            }
+            let input = input_pane::height(s, left.height());
+            if input > 0. {
+                let bar = Rect::from_min_max(pos2(left.left(), left.bottom() - input), left.max);
+                left.max.y = bar.top();
+                input_pane::show(&mut pane(ui, bar, "input-pane"), s)
             }
             code_pane::show(&mut pane(ui, left, "source-pane"), s, editor);
             if let Some(session) = s.run.session().cloned() {

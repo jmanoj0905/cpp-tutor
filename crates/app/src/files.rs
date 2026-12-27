@@ -259,6 +259,7 @@ impl AppState {
         self.player.clear();
         self.saved = source.clone();
         self.source = source;
+        self.stdin.clear();
         self.lang = lang;
         self.path = None;
         self.suggested = None;

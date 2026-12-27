@@ -350,3 +350,33 @@ fn the_text_stays_on_its_lines_far_down() {
         }
     }
 }
+
+const READS: &str = "#include <iostream>\nint main() { int n; std::cin >> n; }\n";
+
+#[test]
+fn a_program_that_reads_gets_a_field_for_its_input() {
+    let mut h = Harness::new("int main() {}\n");
+    assert!(node(&h.frame(vec![]), "stdin").is_none());
+    let mut h = Harness::new(READS);
+    let nodes = h.frame(vec![]);
+    let field = centre(node(&nodes, "stdin.text").unwrap());
+    assert!(h.focused(), "typing goes to the program until asked");
+    h.click(field);
+    h.frame(vec![Event::Text("5 7".into())]);
+    h.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    h.frame(vec![Event::Text("9".into())]);
+    assert_eq!(h.s.stdin, "5 7\n9");
+    assert_eq!(h.s.source, READS);
+    assert_eq!(h.s.request().stdin, "5 7\n9");
+    // Cmd-Enter runs it from there too.
+    assert!(h.s.last_edit.is_some());
+}
+
+#[test]
+fn another_program_starts_without_input() {
+    let mut h = Harness::new(READS);
+    h.s.saved = h.s.source.clone();
+    h.s.stdin = "1 2".into();
+    h.s.intend(cpp_tutor_app::files::Intent::Example(0));
+    assert_eq!(h.s.stdin, "");
+}

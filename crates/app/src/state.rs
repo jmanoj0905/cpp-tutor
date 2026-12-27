@@ -263,6 +263,8 @@ pub struct AppState {
     pub settings: Settings,
     store: Store,
     pub source: String,
+    /// What the program reads while it runs.
+    pub stdin: String,
     pub lang: Lang,
     /// The program as its file has it (or as it was before any change).
     pub saved: String,
@@ -378,6 +380,7 @@ impl AppState {
             settings,
             worker,
             source: sample(lang).into(),
+            stdin: String::new(),
             lang,
             saved: sample(lang).into(),
             path: None,
@@ -480,11 +483,11 @@ impl AppState {
         !self.trace() && !self.run.busy()
     }
     /// The editor's program, as Visualize and record-ahead run it.
-    fn request(&self) -> RecordRequest {
+    pub fn request(&self) -> RecordRequest {
         RecordRequest {
             src: self.source.clone(),
             lang: self.lang,
-            stdin: String::new(),
+            stdin: self.stdin.clone(),
             limits: self.settings.limits(),
         }
     }

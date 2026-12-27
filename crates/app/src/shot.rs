@@ -54,6 +54,8 @@ struct Set {
     breakpoints: Vec<i32>,
     /// `--hover <line>:<column>`: the pointer on that character.
     hover: Option<(i32, usize)>,
+    /// `--stdin <text>`: what the program reads.
+    stdin: String,
 }
 impl Set {
     fn parse(args: &[String]) -> Self {
@@ -67,6 +69,10 @@ impl Set {
                 let (w, h) = size.split_once('x').expect("--window <w>x<h>");
                 [w, h].map(|n| n.parse().expect("--window <w>x<h>"))
             }),
+            stdin: all("--stdin")
+                .first()
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
             run: !has("--no-run"),
             ask: has("--ask"),
             breakpoints: all("--break")
@@ -391,6 +397,7 @@ impl Automation {
             if let Mode::Shot { set, .. } = &self.mode {
                 s.path = Some(path);
                 s.saved = s.source.clone();
+                s.stdin = set.stdin.clone();
                 if set.ask {
                     s.source.push('\n');
                     s.intend(cpp_tutor_app::files::Intent::Quit);

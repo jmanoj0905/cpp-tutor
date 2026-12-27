@@ -250,7 +250,7 @@ The screenshot command accepts a fixture name or source path. Steps start at
 one. Use `--view calls|log|graph` to capture the Call Tree (tree or log) or
 Graph tab instead of Memory, `--legend` to open the legend, `--window WxH`
 for the size, `--break <line>` for a breakpoint, `--hover <line>:<col>` for a
-value in the code and `--no-run` for the start screen; `shapes`, `heap` and `dp` are accepted and show
+value in the code, `--stdin <text>` for the program's input and `--no-run` for the start screen; `shapes`, `heap` and `dp` are accepted and show
 Memory, where those views now live. The review script saves seventeen PNGs under
 `~/.cache/cpp-tutor/shots`. The benchmark replays every visible step of six
 fixtures after recording each in a warm container with cache reuse disabled.

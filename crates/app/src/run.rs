@@ -330,7 +330,12 @@ pub fn reduce(s: &RunState, event: RunEvent) -> (RunState, Vec<Effect>) {
 }
 pub fn reads_stdin(src: &str) -> bool {
     src.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .any(|s| matches!(s, "cin" | "scanf" | "getchar" | "fgets" | "getline"))
+        .any(|s| {
+            matches!(
+                s,
+                "cin" | "scanf" | "getchar" | "getc" | "gets" | "fgets" | "getline" | "fread"
+            )
+        })
 }
 pub(crate) enum Job {
     Check,
