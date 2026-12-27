@@ -1154,6 +1154,45 @@ fn a_folded_caller_separates_its_name_from_its_values() {
 }
 
 #[test]
+fn folded_calls_of_one_function_say_first_what_tells_them_apart() {
+    let mut b = B::new();
+    for (n, limit, amount) in [(0, "9", "5"), (1, "9", "3"), (2, "9", "1")] {
+        let r = b.0.cells.alloc(4);
+        let vars = [
+            ("res", "0"),
+            ("best", "7"),
+            ("limit", limit),
+            ("amount", amount),
+        ];
+        for (i, (name, value)) in vars.iter().enumerate() {
+            let i = r.start + i as u32;
+            b.set(
+                i,
+                &format!("{n}-{name}"),
+                name,
+                value,
+                Some("int"),
+                Kind::Scalar,
+            );
+            b.0.cells.cell_mut(i).is_param = matches!(*name, "limit" | "amount");
+        }
+        b.frame("pay(int, int)", r);
+    }
+    let l = layout_memory(&b.0, 12., 714., &MemoryOptions::default());
+    let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
+    for (frame, amount) in [(0, 5), (1, 3)] {
+        let of =
+            |n: &Node| n.id.starts_with(&format!("frame[{frame}:")) && n.id.contains("/summary");
+        let summary: Vec<_> = nodes.iter().filter(|n| of(n)).collect();
+        let text: Vec<_> = summary.iter().filter_map(|n| n.text.as_deref()).collect();
+        assert_eq!(
+            text,
+            [&format!("amount = {amount}"), "limit = 9", "res = 0"]
+        );
+    }
+}
+
+#[test]
 fn no_pane_rule_without_a_heap() {
     let b = vector(2);
     let (nodes, _) = Pane::new().frame(&b.0, &lay(&b.0), 0, vec![]);

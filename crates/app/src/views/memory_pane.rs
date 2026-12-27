@@ -7,7 +7,7 @@ use crate::{
 use eframe::egui::{
     self, Color32, CursorIcon, Id, Pos2, Rect as ERect, Sense, Stroke, StrokeKind, Vec2,
 };
-use engine::model::{Addr, Kind, VisualMemory};
+use engine::model::{Addr, Cell, CellRange, Kind, VisualMemory};
 use layout::{
     Border, Chip, MemoryLayout, Rect, BADGE_PX, CAPTION_PX, CHIP_PX, DATA_PX, TITLE_PX,
     TITLE_SPACING, TYPE_PX,
@@ -41,6 +41,35 @@ fn pointer_hint(m: &VisualMemory, l: &MemoryLayout, i: u32) -> String {
         s.push_str("\nClick to select this pointer");
     }
     s
+}
+
+/// The variables a folded caller shows: its parameters before its locals,
+/// and of those first what tells it from the other calls of its function.
+fn summarised(m: &VisualMemory, frame: usize) -> impl Iterator<Item = &Cell> {
+    let own = m.frames[frame];
+    let text = |s| m.cells.get(s);
+    let others = m.frames.iter().enumerate();
+    let others: Vec<CellRange> = others
+        .filter(|(i, f)| *i != frame && text(f.name) == text(own.name))
+        .map(|(_, f)| f.cells)
+        .collect();
+    let differs = |c: &Cell| {
+        let (name, value) = (text(c.name), text(c.display_value));
+        let same = |o: &Cell| text(o.name) != name || text(o.display_value) == value;
+        others.iter().any(|&r| !m.cells.cells(r).iter().all(same))
+    };
+    let mut shown: Vec<&Cell> = m
+        .cells
+        .cells(own.cells)
+        .iter()
+        .filter(|c| c.internal != Some(true) && text(c.name) != "this" && !c.is_reference)
+        .collect();
+    shown.sort_by_cached_key(|c| match c.is_param {
+        true if differs(c) => 0,
+        true => 1,
+        false => 2,
+    });
+    shown.into_iter().take(3)
 }
 
 /// What a click in the memory pane asks the app to do.
@@ -347,17 +376,7 @@ pub fn paint_with(
                             "\nClick to fold this caller"
                         });
                         if f.folded {
-                            for c in mem
-                                .cells
-                                .cells(frame.cells)
-                                .iter()
-                                .filter(|c| {
-                                    c.internal != Some(true)
-                                        && mem.cells.get(c.name) != "this"
-                                        && !c.is_reference
-                                })
-                                .take(2)
-                            {
+                            for c in summarised(mem, fi) {
                                 let (v, _) = layout::value_text(mem, c);
                                 let name = mem.cells.get(c.name);
                                 let color = if pending(mem, c) {
