@@ -256,7 +256,9 @@ pub fn canvas(
     // Fitted until the user pans or zooms; again when the pane or the tree
     // changes.
     if state.fitted.is_some_and(|to| to != Some(view.size())) {
-        state.camera = Camera::open(placed.all, world(current.unwrap_or(0)), size);
+        let call = current.unwrap_or(0);
+        let callers = std::iter::successors(tree.parent(call), |&c| tree.parent(c));
+        state.camera = Camera::open(placed.all, world(call), callers.map(world), size);
         state.fitted = Some(Some(view.size()));
     }
     let response = ui.interact(view, Id::new("call-tree-canvas"), Sense::click_and_drag());

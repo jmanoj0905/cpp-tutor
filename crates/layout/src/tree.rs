@@ -157,8 +157,14 @@ impl Camera {
     }
 
     /// Where the tree opens: all of it (its root at the top, never larger
-    /// than life) when that can be read, else around the current `call`.
-    pub fn open(all: Rect, call: Rect, viewport: Size) -> Self {
+    /// than life) when that can be read, else around the current `call` and
+    /// as many of its `callers`, nearest first, as fit.
+    pub fn open(
+        all: Rect,
+        call: Rect,
+        callers: impl Iterator<Item = Rect>,
+        viewport: Size,
+    ) -> Self {
         let zoom = ((viewport.w - 2.0 * MARGIN) / all.w.max(1.0))
             .min((viewport.h - MARGIN - MARGIN_TOP) / all.h.max(1.0))
             .min(1.0);
@@ -169,14 +175,30 @@ impl Camera {
                 zoom,
             };
         }
+        let zoom = READABLE_ZOOM;
+        let (w, h) = (viewport.w / zoom, viewport.h / zoom);
+        let mut shown = call;
+        for r in callers {
+            let (x, y) = (shown.x.min(r.x), shown.y.min(r.y));
+            let with = Rect {
+                x,
+                y,
+                w: (shown.x + shown.w).max(r.x + r.w) - x,
+                h: (shown.y + shown.h).max(r.y + r.h) - y,
+            };
+            if with.w > w - 2.0 * MARGIN || with.h > h - MARGIN - MARGIN_TOP {
+                break;
+            }
+            shown = with
+        }
         let around =
             |at: f32, view: f32, from: f32, to: f32| (at - view / 2.0).min(to - view).max(from);
         let (right, bottom) = (all.x + all.w + MARGIN, all.y + all.h + MARGIN);
-        let (x, y) = (call.x + call.w / 2.0, call.y + call.h / 2.0);
+        let (x, y) = (shown.x + shown.w / 2.0, shown.y + shown.h / 2.0);
         Self {
-            x: around(x, viewport.w, all.x - MARGIN, right),
-            y: around(y, viewport.h, all.y - MARGIN_TOP, bottom),
-            zoom: 1.0,
+            x: around(x, w, all.x - MARGIN, right),
+            y: around(y, h, all.y - MARGIN_TOP, bottom),
+            zoom,
         }
     }
 

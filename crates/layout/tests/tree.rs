@@ -63,17 +63,41 @@ fn a_small_tree_opens_whole_and_a_big_one_on_the_call() {
         h: 34.,
     };
     let all = |w, h| Rect { x: 0., y: 0., w, h };
+    let alone = std::iter::empty;
     // Never drawn bigger than life, its root at the top.
-    let c = Camera::open(all(400., 162.), call, view);
+    let c = Camera::open(all(400., 162.), call, alone(), view);
     assert_eq!(c.zoom, 1.);
     assert_eq!((c.x, c.y < 0.), (-150., true));
-    let c = Camera::open(all(800., 300.), call, view);
+    let c = Camera::open(all(800., 300.), call, alone(), view);
     assert!((READABLE_ZOOM..1.).contains(&c.zoom));
     assert!((800. - c.x) * c.zoom <= 700. && -c.x * c.zoom >= 0.);
-    let c = Camera::open(all(9_000., 300.), call, view);
-    assert_eq!(c.zoom, 1.);
-    assert_eq!(c.x, 4_000. + 66. - 350.);
+    let c = Camera::open(all(9_000., 300.), call, alone(), view);
+    // As much of it as can still be read.
+    assert_eq!(c.zoom, READABLE_ZOOM);
+    assert_eq!(c.x, 4_000. + 66. - 350. / READABLE_ZOOM);
     assert!(c.y <= 0., "no empty space above a tree that fits in height");
+}
+
+#[test]
+fn a_big_tree_opens_on_the_call_with_the_callers_that_fit() {
+    let view = Size { w: 700., h: 600. };
+    let at = |x, y| Rect {
+        x,
+        y,
+        w: 100.,
+        h: 34.,
+    };
+    let all = Rect {
+        x: 0.,
+        y: 0.,
+        w: 9_000.,
+        h: 300.,
+    };
+    let callers = [at(4_500., 128.), at(4_600., 64.), at(8_000., 0.)];
+    let c = Camera::open(all, at(4_000., 192.), callers.into_iter(), view);
+    let shown = |r: &Rect| r.x >= c.x && r.x + r.w <= c.x + view.w / c.zoom;
+    assert!(shown(&at(4_000., 192.)));
+    assert_eq!(callers.each_ref().map(shown), [true, true, false]);
 }
 
 #[test]
