@@ -317,6 +317,32 @@ pub struct ShapeDetailLayout {
 pub const SHAPE_HEAD_H: f32 = 2. + 17.4 + 2. + 1.;
 /// `.shape-scroll { max-height: 340px; padding: 12px }`.
 pub const SHAPE_SCROLL_MAX: f32 = 340.;
+/// The share of the window's height it may take when that is more.
+const SHAPE_SHARE: f32 = 0.7;
+/// Around a shape in the heap pane: the gutter and margins, which scale, and
+/// the panel's border and padding, which do not.
+const SHAPE_ROUND: (f32, f32) = (36. + 20., 2. + 24.);
+/// The least of the stack pane that stays when a shape needs more than half.
+const STACK_LEAST: f32 = 0.36;
+
+/// The width a shape's canvas has in the heap pane.
+pub fn shape_room(viewport_w: f32, font_px: f32, split: f32) -> f32 {
+    let k = font_px / DATA_PX;
+    let width = viewport_w.max(450. * k + shell::DIVIDER);
+    let stack = (width * split.clamp(0.2, 0.8)).clamp(210. * k, width - 210. * k - shell::DIVIDER);
+    width - stack - shell::DIVIDER - SHAPE_ROUND.0 * k - SHAPE_ROUND.1
+}
+
+/// Where to split the panes for a canvas `need` wide when nobody has chosen:
+/// in halves, or with as much more for the heap as the shape needs.
+pub fn split_for(viewport_w: f32, font_px: f32, need: f32) -> f32 {
+    let short = need - shape_room(viewport_w, font_px, 0.5);
+    if short <= 0. {
+        0.5
+    } else {
+        (0.5 - short / viewport_w).max(STACK_LEAST)
+    }
+}
 impl Default for MemoryOptions<'_> {
     fn default() -> Self {
         MemoryOptions {
@@ -1630,7 +1656,7 @@ impl Engine<'_, '_> {
         let level = crate::shape::SNODE_H + crate::shape::S_V_GAP;
         let bottom_pad = band.max(12.);
         let height = spec.canvas.1 + 12. + bottom_pad + (spec.canvas.1 / level).floor() * extra;
-        let scroll_h = height.min(SHAPE_SCROLL_MAX);
+        let scroll_h = height.min(SHAPE_SCROLL_MAX.max(SHAPE_SHARE * self.opts.window_h));
         let scroll = r(head.left, head.bottom, w - 2., scroll_h);
         let origin = Point {
             x: scroll.left + 12.,

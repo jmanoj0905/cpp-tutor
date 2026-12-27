@@ -1,7 +1,7 @@
 //! At most one expensive decode in flight. Each repaint supplies the latest
 //! target, so dragging a slider never builds a queue of obsolete steps.
 use crate::{charview, player::StepScheduler};
-use engine::analysis::shapes::{shapes_in, ShapeKind, ShapeModel};
+use engine::analysis::shapes::{shapes_in, Role, ShapeKind, ShapeModel};
 use engine::{
     diff::{changed, ChangedSet},
     model::{CellArena, CellRange, Kind, PointerState, VisualMemory},
@@ -10,15 +10,15 @@ use engine::{
 use layout::{
     layout_memory,
     shape::{layout_shape, shape_node_width, ShapeLayoutResult, SNODE_H},
-    DpChip, MemoryLayout, MemoryOptions, Rect, ShapeDetailSpec, ShapeSpec,
+    shape_room, split_for, DpChip, MemoryLayout, MemoryOptions, Rect, ShapeDetailSpec, ShapeSpec,
 };
 
 /// A shape's title, nodes (cell, canvas box), canvas size and detail.
 type Placed = (String, Vec<(u32, Rect)>, (f32, f32), Option<(u32, String)>);
 
 /// `layoutShape` over the engine's model, nodes sized by their label.
-pub fn shape_geometry(shape: &ShapeModel) -> ShapeLayoutResult {
-    use layout::shape::{ShapeEdge, ShapeKind as K, ShapeModel as M};
+pub fn shape_geometry(shape: &ShapeModel, room: f32) -> ShapeLayoutResult {
+    use layout::shape::{Role as R, ShapeEdge, ShapeKind as K, ShapeModel as M};
     let model = M {
         kind: match shape.kind {
             ShapeKind::List => K::List,
@@ -34,10 +34,15 @@ pub fn shape_geometry(shape: &ShapeModel) -> ShapeLayoutResult {
                 to_id: e.to_id.clone(),
                 slot: e.slot,
                 cycle_back: e.cycle_back,
+                role: match e.role {
+                    Role::Next => R::Next,
+                    Role::Prev => R::Prev,
+                    Role::Down => R::Down,
+                },
             })
             .collect(),
     };
-    layout_shape(&model, |id| {
+    layout_shape(&model, room, |id| {
         shape.nodes.iter().find(|n| n.id == id).map_or(44., |n| {
             shape_node_width(&n.label).max(n.address.len() as f32 * 6. + 12.)
         })
@@ -149,7 +154,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     };
     let changed_leaf = |i: u32| changes.cells.contains(&i) || changes.headers.contains(&i);
     let mut shapes: Vec<ShapeModel> = if view.shapes {
-        shapes_in(&model, session.shape_info())
+        shapes_in(&model, session.shape_info(), key.step)
             .into_iter()
             .filter(|s| !view.shapes_off.contains(&s.type_name))
             .collect()
@@ -194,10 +199,11 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             })
         });
     }
+    let room = shape_room(key.width, key.font, view.split.unwrap_or(0.5));
     let placed: Vec<Placed> = shapes
         .iter()
         .map(|shape| {
-            let g = shape_geometry(shape);
+            let g = shape_geometry(shape, room);
             let nodes: Vec<(u32, Rect)> = shape
                 .nodes
                 .iter()
@@ -236,6 +242,10 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             )
         })
         .collect();
+    let widest = placed.iter().map(|p| p.2 .0).fold(0., f32::max);
+    let split = view
+        .split
+        .unwrap_or_else(|| split_for(key.width, key.font, widest));
     let specs: Vec<ShapeSpec> = placed
         .iter()
         .map(|(title, nodes, canvas, detail)| ShapeSpec {
@@ -303,7 +313,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
         key.font,
         key.width,
         &MemoryOptions {
-            split: view.split.unwrap_or(0.5),
+            split,
             page,
             skipped: (
                 top - end - drawn(end..top),

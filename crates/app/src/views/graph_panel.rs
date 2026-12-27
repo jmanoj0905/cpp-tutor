@@ -10,6 +10,7 @@ use crate::{
 use eframe::egui::*;
 use engine::{
     analysis::graph::{graph_as, GraphEdge, GraphKind, GraphScene},
+    analysis::shapes::Role,
     Session,
 };
 use layout::{
@@ -106,7 +107,12 @@ pub fn edge_look(on_path: bool, dangling: bool) -> EdgeLook {
     }
 }
 fn look_of(e: &GraphEdge) -> EdgeLook {
-    edge_look(e.on_path, e.dangling == Some(true))
+    let mut look = edge_look(e.on_path, e.dangling == Some(true));
+    // The way back is fainter than the way on.
+    if e.role == Role::Prev {
+        look.color = T::INK_SOFT
+    }
+    look
 }
 
 /// Something written by a node.
@@ -176,7 +182,33 @@ impl Drawing {
         let n = g.nodes.len();
         let list =
             g.kind == GraphKind::List || g.kind == GraphKind::Tree && is_doubly_linked(n, &slots);
+        // A list's own rows, and which edges pass other nodes of a row.
+        let mut row = vec![(0, 0); n];
+        let rows: Vec<Vec<usize>> = g
+            .lines
+            .iter()
+            .map(|r| r.iter().filter_map(|id| ids.get(id.as_str()).copied()))
+            .map(Iterator::collect)
+            .collect();
+        for (r, line) in rows.iter().enumerate() {
+            for (k, &i) in line.iter().enumerate() {
+                row[i] = (r, k)
+            }
+        }
+        let passes = |a: usize, b: usize| {
+            !rows.is_empty() && row[a].0 == row[b].0 && layout::shape::passes(row[a].1, row[b].1)
+        };
         let cells = match g.kind {
+            _ if !rows.is_empty() => {
+                let down: Vec<_> = ends
+                    .iter()
+                    .filter(|e| e.3.role == Role::Down)
+                    .map(|e| (e.1, e.2))
+                    .collect();
+                let at = layout::shape::place_rows(&rows, |_| 1., 0., &down);
+                let cells = at.into_iter().map(|(x, y)| (x, y as f32)).collect();
+                Some((cells, COLUMN, 60.))
+            }
             _ if list => Some((chains(n, &slots), COLUMN, 60.)),
             GraphKind::Tree | GraphKind::Trie => Some((tree(n, &slots), 28., 56.)),
             _ => None,
@@ -382,7 +414,7 @@ impl Drawing {
                 from,
                 to,
                 directed: e.directed,
-                bow: e.cycle_back,
+                bow: e.cycle_back || from != to && passes(from, to),
                 label: edge_text(e).map(|t| (t.chars().count() as f32 * cw + 4., lh)),
             })
             .collect();
@@ -772,6 +804,7 @@ mod tests {
                 on_path: false,
                 cycle_back: false,
                 label: None,
+                role: Role::Next,
             })
             .collect();
         g

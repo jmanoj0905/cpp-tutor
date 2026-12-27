@@ -32,6 +32,7 @@ record escapes "crates/engine/tests/data/escapes.cpp"
 record moves "crates/engine/tests/data/moves.cpp"
 record nested "crates/engine/tests/data/nested.cpp"
 record returned "crates/engine/tests/data/returned.cpp"
+record lists "crates/engine/tests/data/lists.cpp"
 # Budget benches (benches/decode.rs).
 record bench_10k "crates/engine/tests/data/bench_10k.cpp"
 record shortestPathDAG "tests/fixtures/graph/shortestPathDAG.cpp"

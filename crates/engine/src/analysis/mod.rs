@@ -60,6 +60,7 @@ pub mod calls;
 pub mod dp;
 pub mod graph;
 pub mod heap_tree;
+pub mod lists;
 mod run;
 pub mod shapes;
 mod stop;

@@ -256,6 +256,8 @@ pub struct Session {
     output: Output,
     revision: u64,
     is_final: bool,
+    /// Recorded at the old site's limits, to be compared with it.
+    as_site: bool,
     program: Arc<Program>,
     sites: CallSites,
     rows: Blocks<SessionRow>,
@@ -303,6 +305,7 @@ impl Session {
         label: Option<Label>,
         revision: u64,
         is_final: bool,
+        as_site: bool,
     ) -> Self {
         Self {
             source,
@@ -314,6 +317,7 @@ impl Session {
             label: label.map(Label::message),
             revision,
             is_final,
+            as_site,
             stdout: OnceLock::new(),
             returning: OnceLock::new(),
             decoder: Mutex::new(StepDecoder::default()),
@@ -321,6 +325,10 @@ impl Session {
         }
     }
 
+    /// Whether the analyses answer as the old site's did, for the gates.
+    pub fn as_site(&self) -> bool {
+        self.as_site
+    }
     pub fn is_final(&self) -> bool {
         self.is_final
     }

@@ -33,6 +33,7 @@ fn edge(from: impl Into<String>, to: impl Into<String>, directed: bool) -> Graph
         on_path: false,
         cycle_back: false,
         label: None,
+        role: Default::default(),
     }
 }
 fn containers(m: &VisualMemory) -> Vec<GCell> {
@@ -226,6 +227,9 @@ fn pointer_scene(shapes: &[super::shapes::ShapeModel]) -> Option<GraphScene> {
                 g.nodes.push(x)
             }
             g.overlays.detached.extend(s.detached.clone());
+            if kind == super::shapes::ShapeKind::List {
+                g.lines.extend(s.groups.iter().cloned())
+            }
             for x in &s.edges {
                 let mut e = edge(&x.from_id, &x.to_id, true);
                 if kind == super::shapes::ShapeKind::Tree {
@@ -233,6 +237,7 @@ fn pointer_scene(shapes: &[super::shapes::ShapeModel]) -> Option<GraphScene> {
                 }
                 e.cycle_back = x.cycle_back;
                 e.label = x.label.clone();
+                e.role = x.role;
                 g.edges.push(e)
             }
         }
@@ -353,7 +358,7 @@ pub fn graph_as(s: &Session, step: usize, mode: &str) -> Option<GraphScene> {
     let shapes = if mode == "grid" {
         vec![]
     } else {
-        super::shapes::shapes_in(&mem, s.shape_info())
+        super::shapes::shapes_in(&mem, s.shape_info(), step)
     };
     let mut scene =
         pointer_scene(&shapes).or_else(|| build_graph_scene(&mem, s.source(), mode, 100_000))?;

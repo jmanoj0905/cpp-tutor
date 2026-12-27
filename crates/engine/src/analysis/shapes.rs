@@ -1,4 +1,8 @@
 //! Linked-list, tree, and trie shape detection ported from `viz/shapes.ts`.
+//! Beyond the site: a list may also point back or down (`lists.rs`), and its
+//! nodes keep their places while it is turned around.
+pub use super::lists::Role;
+use super::lists::{arrange, LineBuilder, Lines, ListRoles};
 use crate::analysis::Stop;
 use crate::model::{Addr, Cell, CellArena, Kind, VisualMemory};
 use crate::session::Session;
@@ -19,6 +23,16 @@ pub struct ShapeInfo {
     pub confirmed: HashMap<String, ShapeKind>,
     pub first_seen: HashMap<String, usize>,
     pub self_names: HashMap<String, HashSet<String>>,
+    /// The lists that point more than one way.
+    #[serde(skip)]
+    pub roles: HashMap<String, ListRoles>,
+    /// Where the nodes of each list type stand.
+    #[serde(skip)]
+    pub lines: HashMap<String, Lines>,
+    /// Pointers to nothing do not belong to a node's label. The site's had
+    /// them.
+    #[serde(skip)]
+    pub no_nulls: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -35,6 +49,8 @@ pub struct ShapeEdge {
     pub cycle_back: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(skip)]
+    pub role: Role,
 }
 fn is_false(v: &bool) -> bool {
     !*v
@@ -118,7 +134,7 @@ pub fn candidate_kind(m: &VisualMemory, index: u32) -> Option<ShapeKind> {
 
 /// Visible candidate type groups discovered in one memory snapshot.
 pub fn collect_groups(m: &VisualMemory) -> Vec<CandidateGroup> {
-    groups(m, None)
+    groups(m, None, None)
         .into_iter()
         .map(|g| CandidateGroup {
             kind: g.kind,
@@ -132,7 +148,7 @@ pub fn collect_groups(m: &VisualMemory) -> Vec<CandidateGroup> {
 
 /// Build trie child edges for a type group in a single snapshot.
 pub fn build_trie_edges(m: &VisualMemory, type_name: &str) -> Vec<ShapeEdge> {
-    groups(m, None)
+    groups(m, None, None)
         .into_iter()
         .find(|g| g.name == type_name && g.kind == ShapeKind::Trie)
         .map(|g| edges(&g, &links(&g)))
@@ -201,6 +217,7 @@ struct Group<'a> {
     cells: Vec<MCell<'a>>,
     self_names: HashSet<String>,
     array_count: usize,
+    roles: Option<&'a ListRoles>,
 }
 
 fn base(t: &str) -> &str {
@@ -297,6 +314,7 @@ impl Evidence {
 fn groups<'a>(
     m: &'a VisualMemory,
     override_names: Option<&HashMap<String, HashSet<String>>>,
+    roles: Option<&'a HashMap<String, ListRoles>>,
 ) -> Vec<Group<'a>> {
     let mut by: HashMap<&str, Vec<MCell>> = HashMap::new();
     for c in direct_cells(m) {
@@ -334,6 +352,7 @@ fn groups<'a>(
                 cells,
                 self_names: HashSet::from([arr]),
                 array_count: count,
+                roles: None,
             });
             continue;
         }
@@ -341,9 +360,10 @@ fn groups<'a>(
             .and_then(|m| m.get(name))
             .cloned()
             .unwrap_or_else(|| self_names(name, &cells));
-        if names.len() == 1 || names.len() == 2 {
+        let roles = roles.and_then(|r| r.get(name));
+        if names.len() == 1 || names.len() == 2 || roles.is_some() {
             out.push(Group {
-                kind: if names.len() == 1 {
+                kind: if names.len() == 1 || roles.is_some() {
                     ShapeKind::List
                 } else {
                     ShapeKind::Tree
@@ -352,6 +372,7 @@ fn groups<'a>(
                 cells,
                 self_names: names,
                 array_count: 0,
+                roles,
             })
         }
     }
@@ -364,6 +385,7 @@ struct Link<'a> {
     to: usize,
     slot: usize,
     member: MCell<'a>,
+    role: Role,
 }
 fn links<'a>(g: &Group<'a>) -> Vec<Link<'a>> {
     let by: HashMap<_, _> = g
@@ -374,13 +396,14 @@ fn links<'a>(g: &Group<'a>) -> Vec<Link<'a>> {
         .collect();
     let mut out = Vec::new();
     for (from, c) in g.cells.iter().enumerate() {
-        let mut add = |slot: usize, member: MCell<'a>| {
+        let mut add = |slot: usize, member: MCell<'a>, role: Role| {
             if let Some(&to) = member.target().and_then(|a| by.get(&a)) {
                 out.push(Link {
                     from,
                     to,
                     slot,
                     member,
+                    role,
                 })
             }
         };
@@ -389,12 +412,13 @@ fn links<'a>(g: &Group<'a>) -> Vec<Link<'a>> {
                 .children()
                 .find(|x| x.c.kind == Kind::Array && g.self_names.contains(x.name()));
             for (i, e) in array.iter().flat_map(|a| a.children()).enumerate() {
-                add(i, e)
+                add(i, e, Role::Next)
             }
         } else {
             let members = c.children().filter(|m| g.self_names.contains(m.name()));
             for (slot, m) in members.enumerate() {
-                add(slot, m)
+                let role = g.roles.map_or(Role::Next, |r| r.of(m.name()));
+                add(slot, m, role)
             }
         }
     }
@@ -417,20 +441,23 @@ fn edges(g: &Group, links: &[Link]) -> Vec<ShapeEdge> {
                 member_cell_id: l.member.id.to_owned(),
                 slot: l.slot,
                 cycle_back: false,
-                label: trie.then(|| {
-                    if g.array_count == 26 {
-                        char::from(b'a' + l.slot as u8).to_string()
-                    } else {
-                        l.slot.to_string()
-                    }
-                }),
+                role: l.role,
+                label: trie
+                    .then(|| {
+                        if g.array_count == 26 {
+                            char::from(b'a' + l.slot as u8).to_string()
+                        } else {
+                            l.slot.to_string()
+                        }
+                    })
+                    .or_else(|| (l.role == Role::Down).then(|| l.member.name().to_owned())),
             }
         })
         .collect()
 }
 fn degree(n: usize, links: &[Link]) -> Vec<usize> {
     let mut d = vec![0; n];
-    for l in links {
+    for l in links.iter().filter(|l| l.role == Role::Next) {
         d[l.to] += 1
     }
     d
@@ -443,7 +470,7 @@ fn fingers(m: &VisualMemory, ids: &HashSet<String>) -> HashSet<String> {
         .filter(|id| ids.contains(id))
         .collect()
 }
-fn label_node(c: MCell, g: &Group) -> ShapeNode {
+fn label_node(c: MCell, g: &Group, no_nulls: bool) -> ShapeNode {
     let payload: Vec<_> = c
         .children()
         .filter(|m| !g.self_names.contains(m.name()))
@@ -469,6 +496,7 @@ fn label_node(c: MCell, g: &Group) -> ShapeNode {
     let parts: Vec<_> = payload
         .iter()
         .filter(|p| !trie || p.ty() != Some("bool"))
+        .filter(|p| !no_nulls || p.ty() != Some("pointer") || p.value() != "0x0")
         .map(|p| p.value())
         .collect();
     ShapeNode {
@@ -487,7 +515,8 @@ fn label_node(c: MCell, g: &Group) -> ShapeNode {
         terminal,
     }
 }
-fn build_shape(g: &Group, m: &VisualMemory) -> ShapeModel {
+fn build_shape(g: &Group, m: &VisualMemory, info: &ShapeInfo, step: usize) -> ShapeModel {
+    let lines = info.lines.get(g.name);
     let n = g.cells.len();
     let links = links(g);
     let mut es = edges(g, &links);
@@ -497,7 +526,13 @@ fn build_shape(g: &Group, m: &VisualMemory) -> ShapeModel {
     let fingered: Vec<bool> = g.cells.iter().map(|c| f.contains(c.id)).collect();
     // Starts: roots something outside points to, the other roots, then
     // whatever only a cycle reaches.
-    let roots: Vec<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+    // A list below another comes after it.
+    let mut below = vec![false; n];
+    for l in links.iter().filter(|l| l.role == Role::Down) {
+        below[l.to] = true
+    }
+    let mut roots: Vec<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+    roots.sort_by_key(|&i| below[i]);
     let starts = roots
         .iter()
         .copied()
@@ -509,7 +544,7 @@ fn build_shape(g: &Group, m: &VisualMemory) -> ShapeModel {
     if g.kind == ShapeKind::List {
         // The last member that points on wins.
         let mut next = vec![None; n];
-        for l in &links {
+        for l in links.iter().filter(|l| l.role == Role::Next) {
             next[l.from] = Some(l.to);
         }
         for h in starts {
@@ -521,7 +556,10 @@ fn build_shape(g: &Group, m: &VisualMemory) -> ShapeModel {
             while let Some(i) = cur {
                 if std::mem::replace(&mut seen[i], true) {
                     let from = *chain.last().unwrap_or(&i);
-                    if let Some(k) = links.iter().position(|l| l.from == from && l.to == i) {
+                    if let Some(k) = links
+                        .iter()
+                        .position(|l| l.from == from && l.to == i && l.role == Role::Next)
+                    {
                         es[k].cycle_back = true
                     }
                     break;
@@ -559,20 +597,59 @@ fn build_shape(g: &Group, m: &VisualMemory) -> ShapeModel {
             groups.push(order)
         }
     }
+    let attached = attached(&groups, &fingered, &links);
     let names =
         |gr: &[usize]| -> Vec<String> { gr.iter().map(|&i| g.cells[i].id.to_owned()).collect() };
     ShapeModel {
         kind: g.kind,
         type_name: g.name.to_owned(),
-        nodes: g.cells.iter().map(|c| label_node(*c, g)).collect(),
+        nodes: g
+            .cells
+            .iter()
+            .map(|c| label_node(*c, g, info.no_nulls))
+            .collect(),
         edges: es,
         detached: groups
             .iter()
-            .filter(|gr| !gr.iter().any(|&i| fingered[i]))
-            .flat_map(|gr| names(gr))
+            .zip(attached)
+            .filter(|(_, attached)| !attached)
+            .flat_map(|(gr, _)| names(gr))
             .collect(),
-        groups: groups.iter().map(|gr| names(gr)).collect(),
+        groups: match lines.filter(|_| g.kind == ShapeKind::List) {
+            Some(lines) => arrange(&groups, |i| g.cells[i].c.address, lines, step),
+            None => groups,
+        }
+        .iter()
+        .map(|gr| names(gr))
+        .collect(),
     }
+}
+
+/// Which groups a variable leads to: into them, or by way of another.
+fn attached(groups: &[Vec<usize>], fingered: &[bool], links: &[Link]) -> Vec<bool> {
+    let mut group = vec![0; fingered.len()];
+    for (k, gr) in groups.iter().enumerate() {
+        for &i in gr {
+            group[i] = k
+        }
+    }
+    let mut on: Vec<bool> = groups
+        .iter()
+        .map(|gr| gr.iter().any(|&i| fingered[i]))
+        .collect();
+    let mut leads = vec![Vec::new(); groups.len()];
+    for l in links.iter().filter(|l| l.role != Role::Next) {
+        leads[group[l.from]].push(group[l.to])
+    }
+    let mut todo: Vec<usize> = (0..on.len()).filter(|&k| on[k]).collect();
+    while let Some(k) = todo.pop() {
+        for &to in &leads[k] {
+            if !std::mem::replace(&mut on[to], true) {
+                todo.push(to)
+            }
+        }
+    }
+    on
 }
 
 fn confirm(g: &Group) -> bool {
@@ -598,7 +675,7 @@ fn confirm(g: &Group) -> bool {
         return seen == n;
     }
     let mut next = vec![None; n];
-    for l in &links {
+    for l in links.iter().filter(|l| l.role == Role::Next) {
         next[l.from] = Some(l.to);
     }
     let mut owner = vec![None; n];
@@ -630,7 +707,10 @@ pub fn confirm_shape_types(s: &Session) -> ShapeInfo {
 
 /// [`confirm_shape_types`], or `None` once stopped.
 pub fn confirm_shape_types_until(s: &Session, stop: &Stop) -> Option<ShapeInfo> {
-    let mut info = ShapeInfo::default();
+    let mut info = ShapeInfo {
+        no_nulls: !s.as_site(),
+        ..Default::default()
+    };
     let mut first_seen: HashMap<u64, usize> = HashMap::new();
     let mut all: HashMap<String, Evidence> = HashMap::new();
     let mut stream = ModelStream::new(s);
@@ -670,19 +750,40 @@ pub fn confirm_shape_types_until(s: &Session, stop: &Stop) -> Option<ShapeInfo> 
         .extend(seen.map(|(a, step)| (Place::Num(a).to_string(), step)));
     for (t, e) in all {
         let n = e.names();
-        if n.len() == 1 || n.len() == 2 {
-            info.self_names.insert(t, n);
+        let roles = (!s.as_site()).then(|| ListRoles::by_name(&n)).flatten();
+        if n.len() == 1 || n.len() == 2 || roles.is_some() {
+            info.self_names.insert(t.clone(), n);
+        }
+        if let Some(r) = roles {
+            info.roles.insert(t, r);
         }
     }
+    let mut lines: HashMap<String, LineBuilder> = HashMap::new();
     let mut stream = ModelStream::new(s);
     for step in nodes {
         stream.advance_until(step, stop)?;
-        for g in groups(stream.model(), Some(&info.self_names)) {
+        for g in groups(stream.model(), Some(&info.self_names), Some(&info.roles)) {
+            if g.kind == ShapeKind::List && !s.as_site() {
+                if !lines.contains_key(g.name) {
+                    lines.insert(g.name.to_owned(), LineBuilder::default());
+                }
+                let own = lines.get_mut(g.name).expect("just put there");
+                for l in links(&g).iter().filter(|l| l.role == Role::Next) {
+                    let at = |i: usize| match g.cells[i].c.address {
+                        Some(Addr::Num(a)) => Some(a),
+                        _ => None,
+                    };
+                    if let (Some(from), Some(to)) = (at(l.from), at(l.to)) {
+                        own.link(from, to, step)
+                    }
+                }
+            }
             if !info.confirmed.contains_key(g.name) && confirm(&g) {
                 info.confirmed.insert(g.name.to_owned(), g.kind);
             }
         }
     }
+    info.lines = lines.into_iter().map(|(t, l)| (t, l.finish())).collect();
     Some(info)
 }
 
@@ -691,12 +792,13 @@ pub fn shapes_at(s: &Session, step: usize) -> Vec<ShapeModel> {
     let info = s.shape_info();
     let mut arena = crate::model::CellArena::default();
     let m = s.model_at(step, &mut arena);
-    shapes_in(&m, info)
+    shapes_in(&m, info, step)
 }
-pub fn shapes_in(m: &VisualMemory, info: &ShapeInfo) -> Vec<ShapeModel> {
-    groups(m, Some(&info.self_names))
+/// `m` is the memory at `step`.
+pub fn shapes_in(m: &VisualMemory, info: &ShapeInfo, step: usize) -> Vec<ShapeModel> {
+    groups(m, Some(&info.self_names), Some(&info.roles))
         .into_iter()
         .filter(|g| info.confirmed.get(g.name) == Some(&g.kind))
-        .map(|g| build_shape(&g, m))
+        .map(|g| build_shape(&g, m, info, step))
         .collect()
 }

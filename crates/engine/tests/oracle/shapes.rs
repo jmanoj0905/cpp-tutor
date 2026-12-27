@@ -208,6 +208,7 @@ fn edges(g: &Group) -> Vec<ShapeEdge> {
                     member_cell_id: m.id.clone(),
                     slot,
                     cycle_back: false,
+                    role: Default::default(),
                     label: None,
                 })
             }
@@ -239,6 +240,7 @@ fn trie_edges(g: &Group) -> Vec<ShapeEdge> {
                         member_cell_id: e.id.clone(),
                         slot: i,
                         cycle_back: false,
+                        role: Default::default(),
                         label: Some(if g.array_count == 26 {
                             char::from(b'a' + i as u8).to_string()
                         } else {

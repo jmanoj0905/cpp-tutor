@@ -25,6 +25,15 @@ pub struct ShapeEdge {
     pub to_id: String,
     pub slot: usize,
     pub cycle_back: bool,
+    pub role: Role,
+}
+/// What an edge is in a list. Trees and tries have only `Next`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Role {
+    #[default]
+    Next,
+    Prev,
+    Down,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapeKind {
@@ -45,36 +54,177 @@ pub fn shape_node_width(label: &str) -> f32 {
         .max(SNODE_MIN_W)
 }
 
-pub fn layout_shape(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayoutResult {
+/// `room` is how wide it may be: the rows of a list are folded to it.
+pub fn layout_shape(
+    shape: &ShapeModel,
+    room: f32,
+    width_of: impl Fn(&str) -> f32,
+) -> ShapeLayoutResult {
     match shape.kind {
-        ShapeKind::List => layout_list(shape, width_of),
+        ShapeKind::List => layout_list(shape, room, width_of),
         ShapeKind::Tree => layout_tree(shape, width_of),
         ShapeKind::Trie => layout_trie(shape, width_of),
     }
 }
 
-fn layout_list(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayoutResult {
-    let mut pos = HashMap::new();
-    let mut y = 0.0f32;
-    let mut max_right = 0.0f32;
-    for chain in &shape.groups {
-        let mut x = 0.0;
-        for id in chain {
-            let w = width_of(id);
-            pos.insert(id.clone(), SNodePos { x, y, w });
-            x += w + S_H_GAP;
+/// Places rows of nodes, as `(x, line)` by node. A row that hangs from a node
+/// of another (`down`, from node to node) starts under it, on the first line
+/// that has room. Any other starts a line of its own.
+pub fn place_rows(
+    rows: &[Vec<usize>],
+    width: impl Fn(usize) -> f32,
+    gap: f32,
+    down: &[(usize, usize)],
+) -> Vec<(f32, usize)> {
+    let n = rows.iter().flatten().map(|i| i + 1).max().unwrap_or(0);
+    let mut row_of = vec![None; n];
+    let mut offset = vec![0f32; n];
+    let mut wide = vec![0f32; rows.len()];
+    for (r, row) in rows.iter().enumerate() {
+        let mut x = 0.;
+        for &i in row {
+            row_of[i] = Some(r);
+            offset[i] = x;
+            x += width(i) + gap;
         }
-        max_right = max_right.max(x - S_H_GAP);
-        let arc = shape
-            .edges
-            .iter()
-            .any(|e| e.cycle_back && chain.contains(&e.from_id));
-        y += SNODE_H + if arc { CYCLE_ARC_H } else { 0.0 } + S_V_GAP;
+        wide[r] = x - gap;
     }
+    // The rows under each row, with the nodes they hang between.
+    let mut under = vec![Vec::new(); rows.len()];
+    let mut hangs = vec![false; rows.len()];
+    for &(a, b) in down {
+        let of = |i: usize| row_of.get(i).copied().flatten();
+        if let (Some(ra), Some(rb)) = (of(a), of(b)) {
+            if ra != rb && !std::mem::replace(&mut hangs[rb], true) {
+                under[ra].push((a, b, rb))
+            }
+        }
+    }
+    let mut at = vec![(0., 0); n];
+    let mut lines: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut done = vec![false; rows.len()];
+    // Rows that hang from each other in a ring start anywhere.
+    let starts: Vec<usize> = (0..rows.len())
+        .filter(|&r| !hangs[r])
+        .chain(0..rows.len())
+        .collect();
+    for start in starts {
+        if done[start] {
+            continue;
+        }
+        let mut todo = vec![(start, 0f32, lines.len())];
+        while let Some((r, x, from)) = todo.pop() {
+            if std::mem::replace(&mut done[r], true) {
+                continue;
+            }
+            let (lo, hi) = (x - gap, x + wide[r] + gap);
+            let free =
+                |l: &Vec<(f32, f32)>| !l.iter().any(|&(a, b)| a < hi - 0.01 && lo + 0.01 < b);
+            let line = (from..lines.len())
+                .find(|&l| free(&lines[l]))
+                .unwrap_or(lines.len().max(from));
+            lines.resize_with(lines.len().max(line + 1), Vec::new);
+            lines[line].push((x, x + wide[r]));
+            for &i in &rows[r] {
+                at[i] = (x + offset[i], line)
+            }
+            // The last on the stack goes first: the rightmost.
+            under[r].sort_by(|a, b| offset[a.0].total_cmp(&offset[b.0]));
+            for &(a, b, child) in &under[r] {
+                let x = (at[a].0 - offset[b]).max(0.);
+                todo.push((child, x, line + 1))
+            }
+        }
+    }
+    at
+}
+
+/// Places rows under each other, each going on at the left of the next line
+/// where it has no more room.
+fn fold(rows: &[Vec<usize>], widths: &[f32], room: f32) -> Vec<(f32, usize)> {
+    let mut at = vec![(0., 0); widths.len()];
+    let mut line = 0;
+    for row in rows {
+        let mut x = 0.;
+        for &i in row {
+            if x > 0. && x + widths[i] > room {
+                x = 0.;
+                line += 1;
+            }
+            at[i] = (x, line);
+            x += widths[i] + S_H_GAP;
+        }
+        line += 1;
+    }
+    at
+}
+
+/// Whether an edge between nodes of one row passes others by, given their
+/// places in it.
+pub fn passes(from: usize, to: usize) -> bool {
+    from.abs_diff(to) != 1
+}
+
+fn layout_list(shape: &ShapeModel, room: f32, width_of: impl Fn(&str) -> f32) -> ShapeLayoutResult {
+    let ids: Vec<&String> = shape.groups.iter().flatten().collect();
+    let index: HashMap<&str, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let mut next = 0..;
+    let rows: Vec<Vec<usize>> = shape
+        .groups
+        .iter()
+        .map(|g| next.by_ref().take(g.len()).collect())
+        .collect();
+    let end = |id: &str| index.get(id).copied();
+    let down: Vec<_> = shape
+        .edges
+        .iter()
+        .filter(|e| e.role == Role::Down)
+        .filter_map(|e| Some((end(&e.from_id)?, end(&e.to_id)?)))
+        .collect();
+    let widths: Vec<f32> = ids.iter().map(|id| width_of(id)).collect();
+    let at = if down.is_empty() {
+        fold(&rows, &widths, room)
+    } else {
+        place_rows(&rows, |i| widths[i], S_H_GAP, &down)
+    };
+    let lines = at.iter().map(|p| p.1 + 1).max().unwrap_or(0);
+    // Room for the edges that run under a row.
+    let mut row_of = vec![0; ids.len()];
+    for (r, row) in rows.iter().enumerate() {
+        for &i in row {
+            row_of[i] = r
+        }
+    }
+    let mut arc = vec![false; lines];
+    for e in &shape.edges {
+        if let (Some(a), Some(b)) = (end(&e.from_id), end(&e.to_id)) {
+            arc[at[a].1] |= e.cycle_back || row_of[a] == row_of[b] && passes(a, b)
+        }
+    }
+    let mut tops = Vec::with_capacity(lines);
+    let mut y = 0.;
+    for arc in arc {
+        tops.push(y);
+        y += SNODE_H + if arc { CYCLE_ARC_H } else { 0. } + S_V_GAP;
+    }
+    let place = |i: usize| SNodePos {
+        x: at[i].0,
+        y: tops[at[i].1],
+        w: widths[i],
+    };
+    let pos: HashMap<String, SNodePos> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.to_string(), place(i)))
+        .collect();
     ShapeLayoutResult {
+        width: pos.values().map(|p| p.x + p.w).fold(0., f32::max),
         pos,
-        width: max_right,
-        height: (y - S_V_GAP).max(0.0),
+        height: (y - S_V_GAP).max(0.),
     }
 }
 

@@ -14,7 +14,7 @@ use eframe::egui::{
     Rect as ERect, Sense, Shape, Stroke, Vec2,
 };
 use engine::{
-    analysis::shapes::{ShapeKind, ShapeModel},
+    analysis::shapes::{Role, ShapeKind, ShapeModel},
     diff::ChangedSet,
     model::VisualMemory,
 };
@@ -223,6 +223,19 @@ pub fn paint(
         .zip(&l.nodes)
         .map(|(n, (_, r))| (n.id.as_str(), at(*r).translate(-offset)))
         .collect();
+    // Each node's row and place in it, in a list.
+    let place: HashMap<&str, (usize, usize)> = shape
+        .groups
+        .iter()
+        .enumerate()
+        .filter(|_| shape.kind == ShapeKind::List)
+        .flat_map(|(r, row)| {
+            row.iter()
+                .enumerate()
+                .map(move |(k, id)| (id.as_str(), (r, k)))
+        })
+        .collect();
+    let two_ways = shape.edges.iter().any(|e| e.role != Role::Next);
     for (i, e) in shape.edges.iter().enumerate() {
         let (Some(a), Some(b)) = (
             node_rect.get(e.from_id.as_str()),
@@ -231,7 +244,12 @@ pub fn paint(
             continue;
         };
         let hot = changed(&e.member_cell_id);
-        let (w, color) = if hot { (2., T::BLUE) } else { (1., T::INK) };
+        let (w, color) = match e.role {
+            _ if hot => (2., T::BLUE),
+            // The way back is fainter than the way on.
+            Role::Prev => (1., T::INK_SOFT),
+            _ => (1., T::INK),
+        };
         let stroke = Stroke::new(w, color);
         let line = |rec: &mut SceneRecorder, p1: Pos2, p2: Pos2| {
             canvas.line_segment([p1, p2], stroke);
@@ -244,7 +262,13 @@ pub fn paint(
                 );
             }
         };
-        if e.cycle_back {
+        let beside = match (place.get(e.from_id.as_str()), place.get(e.to_id.as_str())) {
+            (Some(a), Some(b)) if a.0 == b.0 => Some(!layout::shape::passes(a.1, b.1)),
+            _ => None,
+        };
+        // Into another row it goes straight there.
+        let apart = a.top() != b.top() && beside.is_none() && !place.is_empty();
+        if e.cycle_back && !apart || beside == Some(false) {
             let (x1, x2, y) = (a.center().x, b.center().x, a.bottom());
             let pts = [
                 pos2(x1, y),
@@ -267,12 +291,52 @@ pub fn paint(
                 ),
                 NodeStyle::new().border(Line::solid(w, color)),
             );
-        } else if shape.kind == ShapeKind::List && a.top() == b.top() && b.left() >= a.left() {
-            let y = a.center().y;
-            canvas.line_segment([pos2(a.right(), y), pos2(b.left(), y)], stroke);
-            arrow(&canvas, pos2(a.right(), y), pos2(b.left(), y), w, color);
+        } else if beside == Some(true) {
+            // Two between the same nodes run side by side.
+            let y = a.center().y
+                + match e.role {
+                    _ if !two_ways => 0.,
+                    Role::Next => -5.,
+                    _ => 5.,
+                };
+            let onward = place[e.from_id.as_str()].1 < place[e.to_id.as_str()].1;
+            let (from, to) = if onward {
+                (pos2(a.right(), y), pos2(b.left(), y - a.top() + b.top()))
+            } else {
+                (pos2(a.left(), y), pos2(b.right(), y - a.top() + b.top()))
+            };
+            if a.top() == b.top() {
+                canvas.line_segment([from, to], stroke);
+                arrow(&canvas, from, to, w, color);
+            } else {
+                // The list goes on in the next line: around the end of one
+                // and the start of the other.
+                let side = if onward { 9. } else { -9. };
+                let between = a.top().max(b.top()) - 9. - (y - a.center().y);
+                let corners = [
+                    from,
+                    pos2(from.x + side, from.y),
+                    pos2(from.x + side, between),
+                    pos2(to.x - side, between),
+                    pos2(to.x - side, to.y),
+                    to,
+                ];
+                canvas.add(Shape::line(corners.to_vec(), stroke));
+                arrow(&canvas, corners[4], to, w, color);
+            }
         } else {
-            let (p1, p2) = (pos2(a.center().x, a.bottom()), pos2(b.center().x, b.top()));
+            // Two between the same nodes run side by side.
+            let off = match e.role {
+                _ if !two_ways || e.role == Role::Down => 0.,
+                Role::Next => -8.,
+                _ => 8.,
+            };
+            let (y1, y2) = if apart && b.top() < a.top() {
+                (a.top(), b.bottom())
+            } else {
+                (a.bottom(), b.top())
+            };
+            let (p1, p2) = (pos2(a.center().x + off, y1), pos2(b.center().x + off, y2));
             line(rec, p1, p2);
             if let Some(label) = &e.label {
                 // `<text x=mid y=mid dx=4 dy=-2>`: the baseline sits 2 above

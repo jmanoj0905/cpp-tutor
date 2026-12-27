@@ -1,3 +1,4 @@
+use crate::analysis::shapes::Role;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -53,6 +54,9 @@ pub struct GraphEdge {
     pub cycle_back: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// What it is in a list.
+    #[serde(skip)]
+    pub role: Role,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct GraphOverlays {
@@ -81,6 +85,9 @@ pub struct GraphScene {
     /// What the program calls the list `dist` is read from.
     #[serde(skip)]
     pub dist_name: Option<String>,
+    /// The rows a list is drawn in, by node id.
+    #[serde(skip)]
+    pub lines: Vec<Vec<String>>,
 }
 impl GraphScene {
     pub fn empty(kind: GraphKind) -> Self {
@@ -94,6 +101,7 @@ impl GraphScene {
             implicit_node_count: None,
             dist: vec![],
             dist_name: None,
+            lines: vec![],
         }
     }
 }

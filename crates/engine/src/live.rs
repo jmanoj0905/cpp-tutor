@@ -200,6 +200,7 @@ impl LiveSession {
             None,
             self.revision,
             false,
+            self.steps.limits() == Limits::legacy(),
         );
         self.calls.lock().unwrap().extend(&session);
         let _ = session.analyses().steps.set(self.calls.clone());
@@ -245,6 +246,7 @@ impl LiveSession {
             label,
             self.revision + 1,
             true,
+            rec.limits == Limits::legacy(),
         ))
     }
 }
