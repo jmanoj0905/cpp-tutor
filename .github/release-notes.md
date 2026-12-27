@@ -1,25 +1,34 @@
 Step through C17 and C++17 programs on your Mac and see the stack, heap, pointers, output and memory errors.
 
-## What's new in 0.2.1
+## What's new in 0.3.0
 
-This release is about speed. Your programs show up sooner, and long ones are ready much faster. Times are from an M1 Mac.
+This release makes arrays, containers, lists, graphs and calls much easier to read, and records programs that 0.2.1 could not.
 
-**Faster**
-- Endless recursion is ready in about 1.2 seconds instead of 19.
-- A long recursion such as `fib(22)` is ready in about 1.6 seconds instead of 6.4.
-- A short program shows its first step in about 350 milliseconds instead of 430.
+**See where your variables point**
+- Arrays show the names of the variables that point into them, such as `l`, `r`, `mid` or `i`. The rows and columns of tables do too.
+- An array used as a stack shows its `top` in every function.
+- To turn the names off, choose *Mark indices on arrays* in the command palette.
 
-**While you wait**
-- The call tree opens as soon as your program has been recorded. You can use it while the app still looks for linked shapes, graphs and tables.
-- `Analysing…` stands after the tabs until everything has been found.
-- When you edit or run again, the app stops working on the old run.
+**More programs work**
+- Programs that read input get an input field. The app says when a program read past the end of what you typed.
+- Programs that start threads finish recording.
 
-**Crash messages**
-- Calls inside the C library now name the library instead of a line in its source code, which you don't have. Your own code still shows its file and line.
+**Clearer memory**
+- Containers inside containers show all they hold, also while a loop goes through them.
+- When a set, map or heap changes, only the new item lights up, not everything that moved.
+- The variable a function returns shows while the function runs. A variable whose line has not run yet says "not set yet".
+- `auto [a, b]` shows `a` and `b` as variables.
 
-**Known problem:** programs that use pthreads do not finish recording. This is not new in 0.2.1.
+**Clearer lists, graphs and calls**
+- Doubly linked and multilevel lists are drawn as lists, in rows that fit the pane. Trie nodes show their letters.
+- The Graph tab keeps to one subject for the whole run and marks the node, cell or edge your program is at.
+- Calls are labelled with the values they were given instead of addresses.
+- A big call tree opens on the current call, at a size you can read.
+- The table view is offered only where a program works a table out.
 
-**Updating from 0.2.0:** quit the app, run the `docker rmi` command under Remove to free the old recorder (about 650 MB), then replace the app. The new version downloads its own recorder on the first run. Run the command before you open the new version: it removes every version of the recorder, the new one too.
+**Faster:** many long programs with large containers are ready sooner. Near the limit of 200,000 steps they can still take 10 to 30 seconds. You can step through the program meanwhile.
+
+**Updating from an older version:** quit the app, run the `docker rmi` command under Remove to free the old recorder (about 650 MB), then replace the app. The new version downloads its own recorder on the first run. Run the command before you open the new version: it removes every version of the recorder, the new one too.
 
 ## Install
 
