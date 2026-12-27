@@ -1,8 +1,10 @@
 //! Step-to-step changes in the visible memory tree.
 
 use crate::decode::CellId;
+use crate::fxhash::FxHasher;
 use crate::model::{CellRange, VisualMemory};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 /// Changed leaf values and composite headers whose summaries changed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -16,66 +18,183 @@ pub struct ChangedSet {
 /// Children own their changes: a changed leaf highlights that leaf only.
 /// Composite cells with changed summaries are reported separately so a view
 /// can tint just their header.
+///
+/// Sets, maps and heaps put a new item among the old ones, which only move:
+/// their items are found by what they hold. A string that is replaced has
+/// changed as a whole, also where the old and new letters agree.
 pub fn changed(prev: Option<&VisualMemory>, cur: &VisualMemory) -> ChangedSet {
     let Some(prev) = prev else {
         return ChangedSet::default();
     };
-
-    let mut previous = HashMap::with_capacity(prev.cells.len());
-    collect(prev, &mut previous);
-    let mut out = ChangedSet::default();
-    visit_memory(
+    let mut ids = HashMap::with_capacity(prev.cells.len());
+    each_root(prev, |i| collect(prev, i, &mut ids));
+    let mut diff = Diff {
+        prev,
         cur,
-        |cell_id, stable_id, has_children, value| match previous.get(stable_id) {
-            Some((old_children, old_value)) if *old_value != value => {
-                if has_children || *old_children {
-                    out.headers.insert(cell_id);
-                } else {
-                    out.cells.insert(cell_id);
-                }
-            }
-            None if !has_children => {
-                out.cells.insert(cell_id);
-            }
-            _ => {}
-        },
-    );
-    out
+        ids,
+        out: ChangedSet::default(),
+    };
+    each_root(cur, |i| diff.cell(i, Old::SameId));
+    diff.out
 }
 
-fn collect<'a>(memory: &'a VisualMemory, out: &mut HashMap<&'a str, (bool, &'a str)>) {
-    visit_memory(memory, |_, stable_id, has_children, value| {
-        out.insert(stable_id, (has_children, value));
-    });
-}
-
-fn visit_memory<'a>(
-    memory: &'a VisualMemory,
-    mut visit: impl FnMut(CellId, &'a str, bool, &'a str),
-) {
-    visit_range(memory, memory.globals, &mut visit);
-    for frame in &memory.frames {
-        visit_range(memory, frame.cells, &mut visit);
+fn each_root(m: &VisualMemory, mut visit: impl FnMut(u32)) {
+    let frames = m.frames.iter().map(|f| f.cells);
+    for range in std::iter::once(m.globals).chain(frames).chain([m.heap]) {
+        range.indices().for_each(|i| visit(i as u32))
     }
-    visit_range(memory, memory.heap, &mut visit);
+}
+fn collect<'a>(m: &'a VisualMemory, i: u32, ids: &mut HashMap<&'a str, u32>) {
+    ids.insert(m.cells.get(m.cells.cell(i).id), i);
+    for k in children(m, i).indices() {
+        collect(m, k as u32, ids)
+    }
+}
+fn children(m: &VisualMemory, i: u32) -> CellRange {
+    m.cells.cell(i).children.unwrap_or_default()
+}
+fn value(m: &VisualMemory, i: u32) -> &str {
+    m.cells.get(m.cells.cell(i).display_value)
+}
+/// What a cell and everything in it holds.
+fn hash_of(m: &VisualMemory, i: u32) -> u64 {
+    fn feed(m: &VisualMemory, i: u32, h: &mut FxHasher) {
+        value(m, i).hash(h);
+        let c = children(m, i);
+        c.len.hash(h);
+        c.indices().for_each(|k| feed(m, k as u32, h))
+    }
+    let mut h = FxHasher::default();
+    feed(m, i, &mut h);
+    h.finish()
 }
 
-fn visit_range<'a>(
-    memory: &'a VisualMemory,
-    range: CellRange,
-    visit: &mut impl FnMut(CellId, &'a str, bool, &'a str),
-) {
-    for index in range.indices() {
-        let cell = &memory.cells.all_cells()[index];
-        let has_children = cell.children.is_some_and(|children| children.len > 0);
-        visit(
-            index as CellId,
-            memory.cells.get(cell.id),
-            has_children,
-            memory.cells.get(cell.display_value),
-        );
-        if let Some(children) = cell.children {
-            visit_range(memory, children, visit);
+/// Where a cell was a step ago.
+#[derive(Clone, Copy)]
+enum Old {
+    /// Under the same id, if there.
+    SameId,
+    Cell(u32),
+    New,
+    /// There, but all of it was written.
+    Rewritten,
+}
+/// How the items of a container are told apart.
+#[derive(Clone, Copy)]
+enum By {
+    Value,
+    Key,
+}
+
+struct Diff<'a> {
+    prev: &'a VisualMemory,
+    cur: &'a VisualMemory,
+    ids: HashMap<&'a str, u32>,
+    out: ChangedSet,
+}
+impl Diff<'_> {
+    fn cell(&mut self, i: u32, old: Old) {
+        let (prev, cur) = (self.prev, self.cur);
+        let now = children(cur, i);
+        let was = match old {
+            Old::SameId => self.ids.get(cur.cells.get(cur.cells.cell(i).id)).copied(),
+            Old::Cell(o) => Some(o),
+            Old::New | Old::Rewritten => None,
+        };
+        let Some(o) = was else {
+            if now.len == 0 {
+                self.out.cells.insert(i);
+            }
+            let under = match old {
+                Old::Rewritten => old,
+                Old::SameId => Old::SameId,
+                _ => Old::New,
+            };
+            return now.indices().for_each(|k| self.cell(k as u32, under));
+        };
+        let then = children(prev, o);
+        let differs = value(prev, o) != value(cur, i);
+        if differs {
+            if now.len > 0 || then.len > 0 {
+                self.out.headers.insert(i);
+            } else {
+                self.out.cells.insert(i);
+            }
+        }
+        let kind = cur.cells.cell(i).container_kind;
+        let by = match kind.map_or("", |k| cur.cells.get(k)) {
+            "string" if differs && self.replaced(then, now) => {
+                return now
+                    .indices()
+                    .for_each(|k| self.cell(k as u32, Old::Rewritten));
+            }
+            "set" | "multiset" | "unordered_set" | "unordered_multiset" | "priority_queue" => {
+                Some(By::Value)
+            }
+            "map" | "multimap" | "unordered_map" | "unordered_multimap" => Some(By::Key),
+            _ => None,
+        };
+        if let Some(by) = by.filter(|_| then.len > 0) {
+            return self.items(then, now, by);
+        }
+        for (n, k) in now.indices().enumerate() {
+            let old = match old {
+                Old::SameId => Old::SameId,
+                _ if n < then.len as usize => Old::Cell(then.start + n as u32),
+                _ => Old::New,
+            };
+            self.cell(k as u32, old)
+        }
+    }
+
+    /// Whether other text was put in, and not a letter set or swapped, or
+    /// the end moved.
+    fn replaced(&self, then: CellRange, now: CellRange) -> bool {
+        let old = |n: u32| value(self.prev, then.start + n);
+        let new = |n: u32| value(self.cur, now.start + n);
+        let mut differ = (0..then.len.min(now.len)).filter(|&n| old(n) != new(n));
+        let (a, b, c) = (differ.next(), differ.next(), differ.next());
+        match (a, b, c) {
+            (None, ..) => false,
+            _ if then.len != now.len => true,
+            (_, None, _) => false,
+            (Some(a), Some(b), None) => (old(a), old(b)) != (new(b), new(a)),
+            _ => true,
+        }
+    }
+
+    /// The items of a set, map or heap: those that were there before, at any
+    /// place, are the same ones.
+    fn items(&mut self, then: CellRange, now: CellRange, by: By) {
+        let (prev, cur) = (self.prev, self.cur);
+        let is = |m: &VisualMemory, i: u32| match by {
+            By::Key if children(m, i).len > 0 => hash_of(m, children(m, i).start),
+            _ => hash_of(m, i),
+        };
+        // Most of them stay in place, at one end or the other.
+        let same = |o: u32, i: u32| is(prev, o) == is(cur, i);
+        let least = then.len.min(now.len);
+        let head = (0..least)
+            .take_while(|n| same(then.start + n, now.start + n))
+            .count() as u32;
+        let tail = (0..least - head)
+            .take_while(|n| same(then.start + then.len - 1 - n, now.start + now.len - 1 - n))
+            .count() as u32;
+        let mut moved: HashMap<u64, Vec<u32>> = HashMap::new();
+        for n in (head..then.len - tail).rev() {
+            let o = then.start + n;
+            moved.entry(is(prev, o)).or_default().push(o)
+        }
+        for n in 0..now.len {
+            let i = now.start + n;
+            let old = if n < head {
+                Some(then.start + n)
+            } else if n >= now.len - tail {
+                Some(then.start + then.len - (now.len - n))
+            } else {
+                moved.get_mut(&is(cur, i)).and_then(Vec::pop)
+            };
+            self.cell(i, old.map_or(Old::New, Old::Cell))
         }
     }
 }

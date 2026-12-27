@@ -38,6 +38,7 @@ record subject_heap "crates/engine/tests/data/subject_heap.cpp"
 record subject_objects "crates/engine/tests/data/subject_objects.cpp"
 record subject_topo "crates/engine/tests/data/subject_topo.cpp"
 record subject_grid "crates/engine/tests/data/subject_grid.cpp"
+record readable "crates/engine/tests/data/readable.cpp"
 # Budget benches (benches/decode.rs).
 record bench_10k "crates/engine/tests/data/bench_10k.cpp"
 record shortestPathDAG "tests/fixtures/graph/shortestPathDAG.cpp"
