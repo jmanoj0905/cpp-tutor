@@ -327,3 +327,47 @@ fn a_runaway_recursion_ends_the_trace_with_its_reason() {
     assert!(!capped);
     assert_eq!((rows.len(), label), (2000, Some(Label::TooLong)));
 }
+
+#[test]
+fn a_run_that_ends_at_an_error_is_not_called_too_long() {
+    let mut w = LogWriter::new(Vec::new(), Arch::Arm64, 0, "x").unwrap();
+    let main = |line| FrameKey {
+        location: Default::default(),
+        func: None,
+        name: "main",
+        line,
+        frame_id: FrameId { depth: 0, fp: 1 },
+    };
+    for line in 1..=3 {
+        w.step(&StepRec {
+            ip: 1,
+            fp: 1,
+            sp: 1,
+            line,
+            ret_reg: 0,
+            saved: None,
+            flags: 0,
+            lines: vec![],
+        })
+        .unwrap();
+        if line == 2 {
+            w.error(4, 0, 0, "uninitialised").unwrap();
+        }
+    }
+    w.max_steps().unwrap();
+    let log = w.into_inner();
+    let t = Trace::index(&log).unwrap();
+    for (limits, label) in [
+        (Limits::raised(), None),
+        (Limits::legacy(), Some(Label::TooLong)),
+    ] {
+        let mut b = StepBuilder::new("", limits);
+        for i in 0..2 {
+            b.push(RawPoint::new(&t, i, (&[main(i as i32 + 1)], 0)));
+        }
+        let end = EndFacts::new(&t, None, false);
+        let (rows, got) = b.finish_with(end, |_| 0, |_, _| false);
+        assert_eq!(rows[rows.len() - 1].event, Event::Exception);
+        assert_eq!(got, label);
+    }
+}

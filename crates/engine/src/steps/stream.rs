@@ -364,6 +364,10 @@ impl StepBuilder {
         if end.stopped {
             return (self.rows, Some(Label::Stopped));
         }
+        // The trace ends at the error, however much longer the program ran.
+        if self.error && self.limits != Limits::legacy() {
+            return (self.rows, None);
+        }
         if self.cut_deep() && !self.overflow {
             return (self.rows, Some(Label::TooDeep));
         }
