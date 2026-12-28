@@ -199,6 +199,27 @@ test('what a beat is about stays on the screen, whatever its shape', () => {
       }
 })
 
+test('the pointer that is read through is whole, and so is the way to where it points', () => {
+  // As far down as the words and the report reach on a laptop.
+  const words = BEATS.map((): Block => [0.46, 0.56])
+  for (const a of [1.12, 1.33, 1.6, 2.3]) {
+    const s = worldAt(BEATS.indexOf('error'), a, undefined, undefined, words)
+    const best = s.tiles.find((t) => t.top?.text === 'best')!
+    const [w, h, d] = best.half!
+    for (const [dx, dy, dz] of [[-w, h, d], [-w, h, -d], [w, h, d], [-w, -h, d]] as const) {
+      const [x, y] = project(s.shot, a, [best.at[0] + dx, best.at[1] + dy, best.at[2] + dz])
+      expect(Math.abs(x), `its edge at ${a}`).toBeLessThan(1)
+      expect((1 - y) / 2, `its edge at ${a}`).toBeGreaterThan(0.56)
+    }
+    for (const t of s.threads)
+      for (let k = 0; k <= 20; k++) {
+        const [x, y] = project(s.shot, a, bezier(t.curve, k / 20))
+        // The report is 24 % of a wide screen, and more of a narrower one.
+        if (x > -1 && (x + 1) / 2 < 0.46 / Math.max(a, 1)) expect((1 - y) / 2, `a thread at ${a}`).toBeGreaterThan(0.56)
+      }
+  }
+})
+
 test('what a beat is about makes room for its words', () => {
   // A small phone, where they take up two thirds of the screen.
   const words = BEATS.map((): Block => [0.94, 0.66])

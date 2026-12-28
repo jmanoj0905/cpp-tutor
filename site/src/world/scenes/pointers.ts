@@ -48,7 +48,8 @@ export function pointerShots(cut: Cut, aspect: number): Shot[] {
         // The threads come in from the left.
         shoot({ box: one(2, 1.1), rect: [0.62, 0.45, 0.88, 0.88], keep: [0, 0.4, 0.88, 0.9], yaw: -0.34, pitch: 0.42, fov: 27, lens: 0.12 }),
         shoot({ box: all, rect: [0.1, 0.42, 0.95, 0.92], yaw: 0.36, pitch: 0.44, fov: 28, lens: 0.06 }),
-        shoot({ box: [[cx + 1.2, -0.5, cz - 0.7], [cx + 2.7, 1.3, cz + 0.6]], rect: [0.55, 0.42, 0.93, 0.86], yaw: -0.36, pitch: 0.46, fov: 28, lens: 0.1 }),
+        // As close as it gets with the pointer whole that is read through.
+        shoot({ box: [[best[0] - 0.5, 0, best[1] - 0.6], [cx + 2.6, 1.3, cz + 0.6]], rect: [0.01, 0.46, 0.9, 1.03], keep: [0, 0.57, 0.97, 0.96], yaw: -0.36, pitch: 0.46, fov: 28, lens: 0.1 }),
       ]
     : [
         landingAt(aspect),
