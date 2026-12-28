@@ -437,6 +437,7 @@ details p {
 
 /* The film, its button and the sound belong to the live page. */
 html:not(.live) :is(.world, .reel, .sound, .replay, .moving),
+:has(canvas[data-light]) .moving,
 .live .watch {
   display: none;
 }
