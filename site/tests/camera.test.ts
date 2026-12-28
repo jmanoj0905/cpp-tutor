@@ -1,0 +1,117 @@
+import { describe, expect, test } from 'vitest'
+import { type Shot, coverShot, eye, frameShot, project, shotPath } from '../src/world/camera'
+import type { V3 } from '../src/gl/math'
+import { Follow, ease, seg } from '../src/world/clock'
+
+const shot: Shot = { at: [1, 0.5, -2], yaw: 0.4, pitch: 0.35, dist: 14, fov: 25, shift: [0.2, -0.1], lens: 0.09, focus: 0 }
+const points: V3[] = [
+  [0, 0, 0],
+  [3, 0.7, -1],
+  [-4, 0, 2],
+  [6, 1, -9],
+]
+
+describe('coverShot shows the film as object-fit: cover does', () => {
+  const film = 16 / 9
+  test.each([0.46, 0.75, 1, 1.5, 16 / 9, 2, 2.4])('aspect %s', (view) => {
+    const c = coverShot(shot, film, view)
+    // The video keeps its shape and fills the box; the rest is cut off.
+    const kx = view < film ? film / view : 1
+    const ky = view > film ? view / film : 1
+    for (const p of points) {
+      const a = project(shot, film, p)
+      const b = project(c, view, p)
+      expect(b[0]).toBeCloseTo(a[0] * kx, 6)
+      expect(b[1]).toBeCloseTo(a[1] * ky, 6)
+    }
+  })
+})
+
+describe('frameShot puts the box in its part of the screen', () => {
+  const box: [V3, V3] = [
+    [1.5, 0, -1.5],
+    [4.5, 0.8, -0.5],
+  ]
+  test.each([0.46, 0.75, 1.33, 1.78, 2.4])('aspect %s', (aspect) => {
+    const rect = [0.4, 0.3, 0.95, 0.8] as const
+    const s = frameShot({ box, rect, yaw: -0.3, pitch: 0.4, fov: 24, lens: 0.1 }, aspect)
+    let [x0, y0, x1, y1] = [9, 9, -9, -9]
+    for (let i = 0; i < 8; i++) {
+      const p = project(s, aspect, [box[i & 1]![0], box[(i >> 1) & 1]![1], box[(i >> 2) & 1]![2]])
+      const x = (p[0] + 1) / 2
+      const y = (1 - p[1]) / 2
+      x0 = Math.min(x0, x)
+      x1 = Math.max(x1, x)
+      y0 = Math.min(y0, y)
+      y1 = Math.max(y1, y)
+    }
+    expect(x0).toBeGreaterThan(rect[0] - 0.01)
+    expect(y0).toBeGreaterThan(rect[1] - 0.01)
+    expect(x1).toBeLessThan(rect[2] + 0.01)
+    expect(y1).toBeLessThan(rect[3] + 0.01)
+    // And fills it one way or the other.
+    expect(Math.max((x1 - x0) / (rect[2] - rect[0]), (y1 - y0) / (rect[3] - rect[1]))).toBeGreaterThan(0.98)
+  })
+})
+
+describe('shotPath', () => {
+  const keys = [0, 1, 1.4, 3].map((u, i) => ({
+    u,
+    shot: { ...shot, at: [i * 20, i % 2, -i * 7] as V3, yaw: i % 2, dist: [14, 5, 5, 40][i]! },
+  }))
+  const path = shotPath(keys)
+  const flat = (s: Shot) => [...eye(s), ...s.at, s.fov, ...s.shift, s.lens]
+
+  test('passes through its keys', () => {
+    for (const k of keys) flat(path(k.u)).forEach((x, i) => expect(x).toBeCloseTo(flat(k.shot)[i]!, 5))
+  })
+
+  test('has no jump in place or speed', () => {
+    const h = 1 / 600
+    let last = flat(path(-0.1))
+    let speed: number[] | null = null
+    for (let u = -0.1 + h; u < 3.1; u += h) {
+      const now = flat(path(u))
+      const v = now.map((x, i) => (x - last[i]!) / h)
+      if (speed) v.forEach((x, i) => expect(Math.abs(x - speed![i]!)).toBeLessThan(2.5))
+      speed = v
+      last = now
+    }
+  })
+
+  test('stays put beyond its ends', () => {
+    expect(flat(path(-5))).toEqual(flat(path(0)))
+    expect(flat(path(9))).toEqual(flat(path(3)))
+  })
+})
+
+test('Follow is the same at any frame rate', () => {
+  const run = (hz: number) => {
+    const f = new Follow(0, 11)
+    f.target = 10
+    for (let i = 0; i < hz / 2; i++) f.step(1 / hz)
+    return f.value
+  }
+  expect(run(30)).toBeCloseTo(run(120), 3)
+  expect(run(60)).toBeCloseTo(run(120), 3)
+  expect(run(60)).toBeGreaterThan(9.9)
+})
+
+test('Follow comes to rest', () => {
+  const f = new Follow(0, 11)
+  f.target = 1
+  for (let i = 0; i < 200; i++) f.step(1 / 60)
+  expect(f.value).toBe(1)
+  expect(f.moving).toBe(false)
+})
+
+test('eases start at 0, end at 1 and do not leave the range', () => {
+  for (const f of Object.values(ease)) {
+    expect(f(0)).toBeCloseTo(0, 6)
+    expect(f(1)).toBeCloseTo(1, 6)
+    for (let t = 0; t <= 1; t += 0.01) expect(f(t)).toBeGreaterThanOrEqual(-1e-9)
+  }
+  expect(seg(5, 4, 6)).toBe(0.5)
+  expect(seg(3, 4, 6)).toBe(0)
+  expect(seg(9, 4, 6)).toBe(1)
+})
