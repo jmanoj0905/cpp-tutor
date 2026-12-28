@@ -177,6 +177,7 @@ test('what a beat is about stays on the screen, whatever its shape', () => {
     ['copy', (s) => s.tiles],
     ['move', (s) => STORY.cells.map((c) => marked(s, c)!)],
     ['write', (s) => [marked(s, STORY.cells[2])!]],
+    ['nodes', (s) => LIST.nodes.map((n) => marked(s, n)!)],
     ['list', (s) => s.tiles],
     ['reverse', (s) => s.tiles],
     ['calls', callsIn],

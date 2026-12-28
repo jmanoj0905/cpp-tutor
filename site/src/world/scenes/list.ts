@@ -112,7 +112,8 @@ export function listShots(cut: Cut, aspect: number): Shot[] {
         frameShot({ box, rect: [0.05, 0.46, 0.95, 0.95], yaw: 0.3, pitch: 0.38, fov: 28, lens: 0.05 }, aspect),
       ]
     : [
-        frameShot({ box: [[x - 0.6, 0, z - 0.6], [x + LIST.apart + 6, 3, z + 0.6]], rect: [0.06, 0.42, 0.9, 0.92], yaw: -1.3, pitch: 0.24, fov: 34, lens: 0.05 }, aspect),
+        // Up the screen, from right behind the first: all four are in it.
+        frameShot({ box: [[x - 0.6, 0, z - 0.6], [x + LIST.apart + 6, 2.6, z + 0.6]], rect: [0.12, 0.46, 0.78, 0.95], yaw: -1.36, pitch: 0.38, fov: 56, lens: 0.04 }, aspect),
         frameShot({ box, rect: [0.08, 0.44, 0.92, 0.96], yaw: 0.26, pitch: 0.5, fov: 30, lens: 0.05 }, aspect),
         frameShot({ box, rect: [0.08, 0.44, 0.92, 0.96], yaw: -0.16, pitch: 0.52, fov: 30, lens: 0.05 }, aspect),
       ]
