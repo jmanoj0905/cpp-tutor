@@ -82,9 +82,41 @@ export class Program {
   }
 }
 
-export function texture(gl: GL, unit: number, t: WebGLTexture | null): void {
+export function texture(gl: GL, unit: number, t: WebGLTexture | null, kind: number = gl.TEXTURE_2D): void {
   gl.activeTexture(gl.TEXTURE0 + unit)
-  gl.bindTexture(gl.TEXTURE_2D, t)
+  gl.bindTexture(kind, t)
+}
+
+/** A stack of small pictures that reads as one volume, smooth in all directions. */
+export class Layers {
+  readonly color: WebGLTexture
+  private readonly fbos: WebGLFramebuffer[]
+
+  constructor(
+    private readonly gl: GL,
+    private readonly width: number,
+    private readonly height: number,
+    count: number,
+  ) {
+    this.color = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_3D, this.color)
+    gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA16F, width, height, count)
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, side, gl.CLAMP_TO_EDGE)
+    this.fbos = Array.from({ length: count }, (_, layer) => {
+      const fbo = gl.createFramebuffer()!
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.color, 0, layer)
+      return fbo
+    })
+  }
+
+  bind(layer: number): void {
+    const { gl } = this
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbos[layer]!)
+    gl.viewport(0, 0, this.width, this.height)
+  }
 }
 
 /** Somewhere to draw. With `samples` it is drawn multisampled and `resolve`

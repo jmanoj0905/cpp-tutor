@@ -1,6 +1,9 @@
 /** Every shader. All of them share the `Frame` block, filled by the renderer. */
 
-export const MAX_LINES = 28
+export const MAX_LINES = 32
+/** So many pieces of a thread share a ball around them. */
+export const PER_BALL = 4
+export const MAX_BALLS = MAX_LINES / PER_BALL
 export const MAX_GLOWS = 12
 export const MAX_OCCLUDERS = 16
 
@@ -28,12 +31,22 @@ layout(std140) uniform Frame {
   vec4 uCounts;      // lines, glows, occluders, texel of the shadow map
   vec4 uFace[8];     // rgb of a tile's side
   vec4 uLine[${MAX_LINES}];   // points along the threads, light of the piece after each
+  vec4 uBall[${MAX_BALLS}];    // around every ${PER_BALL} pieces, and its radius
+  vec4 uSpread;      // middle and size of the threads over the field, x and z
   vec4 uGlow[${MAX_GLOWS}];   // live cells, light
   vec4 uOcc[${MAX_OCCLUDERS}];    // things above the field, radius squared
 };
 `
 
+/** The volume of light over the field: how many layers, the height of the
+ * lowest, and from one to the next. */
+export const LAYERS = 6
+const HEIGHTS = /* glsl */ `
+const float LAYERS = ${LAYERS}., LOWEST = -.36, BETWEEN = .4;
+`
+
 const LIGHT = /* glsl */ `
+${HEIGHTS}
 uniform sampler2DShadow uShadowMap;
 
 vec3 sky(float y) {
@@ -91,22 +104,38 @@ float covered(vec3 p, vec3 n) {
   return k;
 }
 
-/** Light of the threads and live cells, and the two mirrored in the coat: what
- * falls on the surface, and what it shows. */
-void glowing(vec3 p, vec3 n, vec3 r, float blur, out vec3 falls, out vec3 shows) {
-  falls = shows = vec3(0.);
-  int lines = int(uCounts.x), cells = int(uCounts.y);
-  if (lines > 0) {
-    float sum = 0., best = 1e6, wide = 1.;
-    for (int i = 0; i + 1 < lines; i++) {
-      float power = uLine[i].w;
-      if (power <= 0.) continue;
+#ifdef VOLUME
+/** Light of the threads near the ground: where it comes from, and how much. */
+uniform highp sampler3D uVolume;
+vec3 threadlight(vec3 p, vec3 n) {
+  vec2 q = (p.xz - uSpread.xy) / uSpread.zw;
+  vec4 v = texture(uVolume, vec3(q / (1. + abs(q)) * .5 + .5, ((p.y - LOWEST) / BETWEEN + .5) / LAYERS));
+  return max(dot(n, v.xyz) + .1 * v.w, 0.) * uThreadColor.rgb;
+}
+#else
+vec3 threadlight(vec3 p, vec3 n) {
+  float sum = 0.;
+  for (int i = 0; i + 1 < int(uCounts.x); i++) {
+    vec3 m = (uLine[i].xyz + uLine[i + 1].xyz) * .5 - p;
+    float l = dot(m, m);
+    sum += uLine[i].w * max(dot(n, m) * inversesqrt(l) + .1, 0.) / (l + .12);
+  }
+  return sum * uThreadColor.rgb;
+}
+#endif
+/** The threads as the coat mirrors them. */
+vec3 threadshine(vec3 p, vec3 r, float blur) {
+  float best = 1e6, wide = 1.;
+  for (int g = 0; g * ${PER_BALL} + 1 < int(uCounts.x); g++) {
+    // Most rays pass far from most pieces.
+    vec3 c = uBall[g].xyz - p;
+    float far = max(dot(c, r), 0.), reach = uBall[g].w;
+    if (dot(c, c) - far * far > sq(reach + 2.4 * (.035 + (far + reach) * blur))) continue;
+    for (int i = g * ${PER_BALL}; i < (g + 1) * ${PER_BALL}; i++) {
+      if (uLine[i].w <= 0.) continue;
+      // Where the ray and this piece come closest.
       vec3 a = uLine[i].xyz - p;
       vec3 u = uLine[i + 1].xyz - uLine[i].xyz;
-      vec3 m = a + u * .5;
-      float l = dot(m, m);
-      sum += power * max(dot(n, m) * inversesqrt(l) + .1, 0.) / (l + .12);
-      // Where the mirrored ray and this piece come closest.
       float b = dot(r, u), c = dot(u, u), d = dot(r, a);
       float k = clamp((b * d - dot(u, a)) / max(c - b * b, 1e-4), 0., 1.);
       vec3 q = a + u * k;
@@ -115,8 +144,18 @@ void glowing(vec3 p, vec3 n, vec3 r, float blur, out vec3 falls, out vec3 shows)
       float near = (dot(q, q) - t * t) / (w * w);
       if (near < best) { best = near; wide = w; }
     }
-    falls += sum * uThreadColor.rgb;
-    shows += exp(-best) * .1 / wide * uThreadColor.w * uThreadColor.rgb;
+  }
+  return exp(-best) * .1 / wide * uThreadColor.w * uThreadColor.rgb;
+}
+
+/** Light of the threads and live cells, and the two mirrored in the coat: what
+ * falls on the surface, and what it shows. */
+void glowing(vec3 p, vec3 n, vec3 r, float blur, out vec3 falls, out vec3 shows) {
+  falls = shows = vec3(0.);
+  int cells = int(uCounts.y);
+  if (uCounts.x > 0.) {
+    falls += threadlight(p, n);
+    shows += threadshine(p, r, blur);
   }
   if (cells > 0) {
     float sum = 0., best = 1e6, share = 0.;
@@ -576,6 +615,28 @@ void main() {
   s.rough = .32;
   s.coat = 1. - min(vColor.w, 1.);
   outColor = finish(shade(s), vWorld);
+}
+`
+
+/** One layer of the light of the threads. Every pixel of the field looks it up
+ * instead of asking each piece of each thread. */
+export const VOLUME_FRAGMENT = /* glsl */ `
+${FRAME}
+${HEIGHTS}
+uniform float uLayer;
+in vec2 vUv;
+out vec4 outColor;
+void main() {
+  vec2 q = vUv * 2. - 1.;
+  q /= 1. - abs(q);
+  vec3 p = vec3(uSpread.x + q.x * uSpread.z, LOWEST + uLayer * BETWEEN, uSpread.y + q.y * uSpread.w);
+  vec4 sum = vec4(0.);
+  for (int i = 0; i + 1 < int(uCounts.x); i++) {
+    vec3 m = (uLine[i].xyz + uLine[i + 1].xyz) * .5 - p;
+    float l = max(dot(m, m), 1e-6);
+    sum += uLine[i].w / (l + .12) * vec4(m * inversesqrt(l), 1.);
+  }
+  outColor = sum;
 }
 `
 

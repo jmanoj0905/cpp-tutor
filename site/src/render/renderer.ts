@@ -1,11 +1,12 @@
 /** Draws a world state: live, refined while nothing moves, or film quality. */
 
-import { type GL, Instances, Program, Target, texture } from '../gl/gl'
+import { type GL, Instances, Layers, Program, Target, texture } from '../gl/gl'
 import { type Mat4, type V3, add, bezier, cross, frustum, hex, multiply, norm, orthographic, scale, view } from '../gl/math'
 import {
   BACKDROP_FRAGMENT, BACKDROP_VERTEX, BLOOM_DOWN_FRAGMENT, BLOOM_UP_FRAGMENT, COPY_FRAGMENT, DEPTH_FRAGMENT,
-  FIELD_FRAGMENT, FIELD_VERTEX, FINAL_FRAGMENT, FLOOR_FRAGMENT, FLOOR_VERTEX, HALVE_FRAGMENT, LENS_FRAGMENT,
-  MAX_GLOWS, MAX_LINES, MAX_OCCLUDERS, SCREEN_VERTEX, THREAD_FRAGMENT, THREAD_VERTEX, TILE_FRAGMENT, TILE_VERTEX,
+  FIELD_FRAGMENT, FIELD_VERTEX, FINAL_FRAGMENT, FLOOR_FRAGMENT, FLOOR_VERTEX, HALVE_FRAGMENT, LAYERS, LENS_FRAGMENT,
+  MAX_BALLS, MAX_GLOWS, MAX_LINES, MAX_OCCLUDERS, PER_BALL, SCREEN_VERTEX, THREAD_FRAGMENT, THREAD_VERTEX,
+  TILE_FRAGMENT, TILE_VERTEX, VOLUME_FRAGMENT,
 } from '../gl/shaders'
 import { roundedBox, tube } from '../gl/shapes'
 import { basis, eye, halfHeight } from '../world/camera'
@@ -28,7 +29,7 @@ export const FULL: Quality = { samples: 4, lens: true, bloom: true, shadow: 2048
 export const BEST: Quality = { ...FULL, shadow: 4096, room: 40000 }
 export const LIGHT: Quality = { samples: 4, lens: false, bloom: false, shadow: 1024, room: 5000, still: 0 }
 
-const FRAME_VECTORS = 26 + 8 + MAX_LINES + MAX_GLOWS + MAX_OCCLUDERS
+const FRAME_VECTORS = 27 + 8 + MAX_LINES + MAX_BALLS + MAX_GLOWS + MAX_OCCLUDERS
 const TILE_FLOATS = 48
 const THREAD_FLOATS = 20
 const MAX_TILES = 160
@@ -75,6 +76,10 @@ export class Renderer {
   private readonly slab: Instances
   private readonly threads: Instances
   private readonly shadow: Target
+  /** The light of the threads over the field. Null when the graphics card
+   * cannot draw into one: then every pixel works it out. */
+  private readonly volume: Layers | null
+  private volumeOld = true
   private readonly tileData = new Float32Array(MAX_TILES * TILE_FLOATS)
   private readonly tileText = new Uint32Array(this.tileData.buffer)
   private readonly threadData = new Float32Array(MAX_THREADS * THREAD_FLOATS)
@@ -84,6 +89,8 @@ export class Renderer {
   private readonly paper: WebGLTexture
   private tileCount = 0
   private threadCount = 0
+  /** Points of glowing threads. */
+  private lines = 0
 
   private width = 1
   private height = 1
@@ -114,7 +121,9 @@ export class Renderer {
     const make = (name: string, v: string, f: string, samplers: string[] = []) => {
       this.programs[name] = new Program(gl, name, v, f, samplers)
     }
-    make('field', FIELD_VERTEX, FIELD_FRAGMENT, ['uShadowMap'])
+    this.volume = this.hdr === gl.RGBA16F ? new Layers(gl, 160, 128, LAYERS) : null
+    make('field', FIELD_VERTEX, `${this.volume ? '#define VOLUME\n' : ''}${FIELD_FRAGMENT}`, ['uShadowMap', 'uVolume'])
+    if (this.volume) make('volume', SCREEN_VERTEX, VOLUME_FRAGMENT)
     make('tile', TILE_VERTEX, TILE_FRAGMENT, ['uShadowMap', 'uGlyphs'])
     make('thread', THREAD_VERTEX, THREAD_FRAGMENT, ['uShadowMap'])
     make('backdrop', BACKDROP_VERTEX, BACKDROP_FRAGMENT)
@@ -254,6 +263,7 @@ export class Renderer {
       const [i, k, wide, deep = 1] = t.cell
       for (let n = 0; n < wide * deep; n++) holes.set(Field.key(i + (n % wide), k + Math.floor(n / wide)), t.at[1] + (t.half?.[1] ?? TOP))
     }
+    this.volumeOld = true
     this.field.collect(s, s.shot, this.aspect, mist(s)[1] + 1, holes)
     const { near, far, casting } = this.field
     this.near.upload(near.data, near.count * FIELD_FLOATS)
@@ -376,19 +386,30 @@ export class Renderer {
     for (let i = 0; i < 8; i++) put(FACES[i] ?? [0, 0, 0], 0)
 
     const lines = o
+    const balls = o + MAX_LINES * 4
     let count = 0
     const bright = s.threads.filter((t) => t.glow > 0 && t.to > t.from).slice(0, 4)
-    const each = bright.length ? Math.min(16, Math.floor(MAX_LINES / bright.length)) : 0
+    // Each begins with a ball of its own.
+    const each = bright.length > 2 ? 8 : 16
+    let [x0, x1, z0, z1] = [Infinity, -Infinity, Infinity, -Infinity]
     for (const t of bright) {
-      let last: V3 | null = null
-      for (let i = 0; i < each; i++) {
-        const p = bezier(t.curve, t.from + ((t.to - t.from) * i) / (each - 1))
-        if (last) f[lines + (count - 1) * 4 + 3] = t.glow * Math.hypot(p[0] - last[0], p[1] - last[1], p[2] - last[2])
-        f.set([...p, 0], lines + count++ * 4)
-        last = p
+      const points = Array.from({ length: each }, (_, i) => bezier(t.curve, t.from + ((t.to - t.from) * i) / (each - 1)))
+      points.forEach((p, i) => {
+        const next = points[i + 1]
+        f.set([...p, next ? t.glow * Math.hypot(next[0] - p[0], next[1] - p[1], next[2] - p[2]) : 0], lines + count++ * 4)
+        ;[x0, x1, z0, z1] = [Math.min(x0, p[0]), Math.max(x1, p[0]), Math.min(z0, p[2]), Math.max(z1, p[2])]
+      })
+      for (let i = 0; i < each; i += PER_BALL) {
+        const some = points.slice(i, i + PER_BALL + 1)
+        const [a, b] = [some[0]!, some.at(-1)!]
+        const middle: V3 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
+        const reach = Math.max(...some.map((p) => Math.hypot(p[0] - middle[0], p[1] - middle[1], p[2] - middle[2])))
+        f.set([...middle, reach], balls + ((count - each + i) / PER_BALL) * 4)
       }
     }
-    o = lines + MAX_LINES * 4
+    o = balls + MAX_BALLS * 4
+    if (count) put([(x0 + x1) / 2, (z0 + z1) / 2, (x1 - x0) / 2 + 1.5], (z1 - z0) / 2 + 1.5)
+    else put([0, 0, 1], 1)
     const glows = o
     let glowing = 0
     for (const t of s.tiles) {
@@ -413,6 +434,7 @@ export class Renderer {
       for (let i = 0; i < 5; i++) cover([p[0] + (((i + 0.5) / 5) * 2 - 1) * half[0], Math.max(p[1] - half[1] * 0.55, 0.9), p[2]], half[0] * half[1] * 0.06)
     }
     f.set([count, glowing, covering, 1 / this.quality.shadow], counts)
+    this.lines = count
 
     const { gl } = this
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.frameBuffer)
@@ -438,8 +460,25 @@ export class Renderer {
     gl.disable(gl.POLYGON_OFFSET_FILL)
   }
 
+  /** The light of the threads, one layer after the other. */
+  private light(): void {
+    const { gl, volume } = this
+    if (!volume || !this.volumeOld || !this.lines) return
+    this.volumeOld = false
+    gl.disable(gl.DEPTH_TEST)
+    gl.disable(gl.CULL_FACE)
+    gl.bindVertexArray(this.empty)
+    const program = this.programs.volume!.use()
+    for (let i = 0; i < LAYERS; i++) {
+      volume.bind(i)
+      program.set('uLayer', i)
+      this.go()
+    }
+  }
+
   private drawScene(s: WorldState, to: Target): void {
     const { gl, programs } = this
+    this.light()
     this.drawShadow(s)
     to.bind()
     gl.enable(gl.DEPTH_TEST)
@@ -460,6 +499,7 @@ export class Renderer {
       this.slab.draw(1)
     }
     this.extra?.(s)
+    if (this.volume) texture(gl, 1, this.volume.color, gl.TEXTURE_3D)
     programs.field!.use()
     this.near.draw(this.field.near.count)
     this.far.draw(this.field.far.count)
