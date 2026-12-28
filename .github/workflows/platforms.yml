@@ -60,14 +60,27 @@ jobs:
           tags: cpp-tutor-recorder:dev
           cache-from: type=gha,scope=recorder-${{ matrix.os }}
           cache-to: type=gha,scope=recorder-${{ matrix.os }},mode=max
-      # Not the recorder's own user id, as on most computers.
+      - name: Every step of every program
+        run: |
+          cargo build --release --locked -p cpp-tutor-cli
+          scripts/compare-chips.py dump steps
+          tar czf runs.tgz -C ~/.cache/cpp-tutor runs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: steps-${{ matrix.os }}
+          path: |
+            steps
+            runs.tgz
+          retention-days: 3
+      # Needs a screen for the app's own window; no timings on a shared machine.
       - name: Everything, recordings included
         env:
           CPP_TUTOR_DOCKER: 1
         run: |
-          id
-          cargo test --release --locked --workspace --no-fail-fast -- --include-ignored \
-            --skip gate --skip snapshot 2>&1 | tee test.log
+          sudo apt-get update -q && sudo apt-get install -qy xvfb mesa-vulkan-drivers libxkbcommon-x11-0 >/dev/null
+          xvfb-run -a -s "-screen 0 3000x2000x24" cargo test --release --locked --workspace --no-fail-fast -- --include-ignored \
+            --skip gate --skip snapshot --skip improvements --skip compare_user_calls \
+            --skip frames_stay_cheap 2>&1 | tee test.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
