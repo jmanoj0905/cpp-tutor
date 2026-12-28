@@ -36,7 +36,7 @@ export class Stage {
   /** Samples of the better picture for each frame, and how much of it shows. */
   private pace = 1
   private shown = 0
-  private resized = 0
+  private resized = -Infinity
   private shots = false
   /** Where on the screen the page's own player is, for the window to go to. */
   panel: () => Panel | undefined = () => undefined
@@ -221,7 +221,7 @@ export class Stage {
     this.renderer = next
     next.resize(this.canvas.width, this.canvas.height)
     this.canvas.toggleAttribute('data-light', quality === LIGHT)
-    this.resized = 0
+    this.resized = -Infinity
     if (this.shots) void this.dress()
     this.redraw()
   }

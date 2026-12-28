@@ -480,6 +480,24 @@ check('still pictures when the script does not come', { film: true, quiet: /ERR_
   equal(await page.locator('.sound, .replay').evaluateAll((all) => all.filter((b) => b.getClientRects().length).length), 0, 'Buttons that do nothing')
 })
 
+check('graphics: the first picture is a sharp one, however soon it comes', {
+  before: (page) =>
+    page.addInitScript(() => {
+      // The page believes that it opened at once.
+      const now = performance.now.bind(performance)
+      performance.now = () => now() / 50
+      new MutationObserver((_, watch) => {
+        const world = document.querySelector('.world')
+        if (world?.dataset.world !== 'ready') return
+        window.first = world.querySelector('canvas').width
+        watch.disconnect()
+      }).observe(document, { subtree: true, attributeFilter: ['data-world'] })
+    }),
+}, async (page) => {
+  await live(page)
+  equal(await page.evaluate(() => window.first >= innerWidth || window.first), true, 'Its width in pixels')
+})
+
 check('graphics that are too slow get less to do, and still draw', {
   before: (page) =>
     page.addInitScript(() => {
