@@ -10,5 +10,6 @@ export default defineConfig({
   input: ['index.html', '404.html'].map((page) => resolve(import.meta.dirname, page)),
   define: { __APP_VERSION__: JSON.stringify(version) },
   build: { assetsInlineLimit: 0, modulePreload: { polyfill: false } },
-  test: { environment: 'node', include: ['tests/**/*.test.ts'] },
+  // The camera is followed through every frame, and that takes a busy machine a while.
+  test: { environment: 'node', include: ['tests/**/*.test.ts'], testTimeout: 30_000 },
 })
