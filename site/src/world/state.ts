@@ -63,7 +63,7 @@ export interface TileSpec {
   /** How deep the writing is cut. */
   engrave?: number
   /** The first field cell it stands in and how many it takes: they stay empty. */
-  cell?: [i: number, k: number, wide: number]
+  cell?: [i: number, k: number, wide: number, deep?: number]
 }
 
 export interface ThreadSpec {
@@ -94,8 +94,8 @@ export interface WorldState {
   shot: Shot
   /** Nothing closer than this is drawn. */
   near?: number
-  /** How many times clearer than usual the air is. */
-  air?: number
+  /** How many times further off than usual the mist begins, and is complete. */
+  air?: [number, number]
   mood: Mood
   /** The side up where no wave has been. */
   face: number

@@ -37,26 +37,28 @@ export interface PieceOptions {
   /** How far over it is: 1 shows the other side, 2 is once round. */
   turned?: number
   front?: string
+  frontEm?: number
   em?: number
   /** Size of the writing on the other side. */
   underEm?: number
-  /** Cells it takes. */
+  /** Cells it takes, across and towards you. */
   wide?: number
+  deep?: number
 }
 
 /** One value: what it is on top, where it is on the edge that faces you.
- * `i` is the left of its cells. */
+ * `i` and `k` are its far left cell. */
 export function piece(i: number, k: number, o: PieceOptions): TileSpec {
-  const wide = o.wide ?? 1
+  const [wide, deep] = [o.wide ?? 1, o.deep ?? 1]
   const rise = o.rise ?? 1
   const turned = o.turned ?? 0
   const shown = clamp(rise * 2.2)
   const color = mix3(o.field, o.color ?? PORCELAIN, shown)
   const seen = rise > 0.12
   return {
-    at: [i + (wide - 1) / 2, ease.inOut(clamp(rise)) * RAISED + leap(turned) * 0.55, k],
+    at: [i + (wide - 1) / 2, ease.inOut(clamp(rise)) * RAISED + leap(turned) * 0.55 * deep, k + (deep - 1) / 2],
     turn: -Math.PI * turned,
-    half: [wide / 2 - 0.025, TOP, 0.475],
+    half: [wide / 2 - 0.025, TOP, deep / 2 - 0.025],
     up: color,
     down: o.underneath ? mix3(o.field, o.underneath, shown) : color,
     // Thin enough to leave room for the writing on the edge.
@@ -66,8 +68,8 @@ export function piece(i: number, k: number, o: PieceOptions): TileSpec {
     glow: (o.glow ?? 0) * shown,
     top: seen ? text(o.up, o.em ?? 0.4) : undefined,
     bottom: seen ? text(o.under, o.underEm ?? o.em ?? 0.4) : undefined,
-    front: seen ? text(o.front, 0.148) : undefined,
-    cell: [i, k, wide],
+    front: seen ? text(o.front, o.frontEm ?? 0.148) : undefined,
+    cell: deep > 1 ? [i, k, wide, deep] : [i, k, wide],
   }
 }
 

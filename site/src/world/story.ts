@@ -7,8 +7,10 @@ import { ease, seg } from './clock'
 import { type Cut, cutFor, layoutOf, litBy } from './landing'
 import { type Mood, dark, mixMood, pink } from './moods'
 import { type Part, together } from './part'
+import { CALLS_AT, calls, callsShot } from './scenes/calls'
 import { LIST_AT, list, listShots } from './scenes/list'
 import { lostAt, pointerShots, pointers } from './scenes/pointers'
+import { TABLE_AT, table, tableShot } from './scenes/table'
 import { FACE, FACES, TOP, type Wave, type WorldState } from './state'
 
 /** The blocks of words in index.html, in order. Beat `n` is at `n` on the clock. */
@@ -71,7 +73,7 @@ function path(aspect: number): (u: number) => Shot {
   const known = paths.get(aspect)
   if (known) return known
   const cut = cutFor(aspect)
-  const shots = [...pointerShots(cut, aspect), ...listShots(cut, aspect)]
+  const shots = [...pointerShots(cut, aspect), ...listShots(cut, aspect), callsShot(cut, aspect), tableShot(cut, aspect)]
   const keys: Key[] = [{ u: 0.06, shot: shots[0]! }]
   shots.forEach((shot, i) => {
     if (i) keys.push({ u: i - 0.16, shot }, { u: i + 0.24, shot: { ...shot, dist: shot.dist * 0.965, yaw: shot.yaw + 0.025 } })
@@ -88,10 +90,16 @@ function path(aspect: number): (u: number) => Shot {
 
 /** What the shadows cover follows what the camera looks at. */
 function lit(u: number, cut: Cut): WorldState['lit'] {
+  const wide = cut === 'wide'
+  const [[lx, lz], [cx, cz], [tx, tz]] = [LIST_AT, CALLS_AT, TABLE_AT]
   const stops: [number, WorldState['lit']][] = [
     [6.3, litBy(layoutOf(cut))],
-    [6.7, { at: [LIST_AT[0] + 12, 0, LIST_AT[1]], size: 17 }],
-    [7.7, { at: [LIST_AT[0] + (cut === 'wide' ? 10 : 2), 0, LIST_AT[1] + (cut === 'wide' ? 0 : 5)], size: cut === 'wide' ? 13 : 9 }],
+    [6.7, { at: [lx + 12, 0, lz], size: 17 }],
+    [7.7, { at: [lx + (wide ? 10 : 2), 0, lz + (wide ? 0 : 5)], size: wide ? 13 : 9 }],
+    [9.4, { at: [lx + (wide ? 10 : 2), 0, lz + (wide ? 0 : 5)], size: wide ? 13 : 9 }],
+    [9.7, { at: [cx + (wide ? 8.5 : 4), 0, cz + (wide ? 6 : 8)], size: 12 }],
+    [10.45, { at: [cx + (wide ? 8.5 : 4), 0, cz + (wide ? 6 : 8)], size: 12 }],
+    [10.75, { at: [tx + 1, 0, tz + 2], size: 7 }],
   ]
   let now = stops[0]!
   for (const s of stops.slice(1)) {
@@ -108,7 +116,9 @@ export function worldAt(u: number, aspect: number, touch?: Touch): WorldState {
   const { night, field, ...light } = day(u, shot)
   const parts: Part[] = []
   if (u < 6.9) parts.push(pointers(u, cut, field, night))
-  if (u > 6.45) parts.push(list(u, cut, field))
+  if (u > 6.45 && u < 10.3) parts.push(list(u, cut, field))
+  if (u > 9.5 && u < 10.9) parts.push(calls(u, cut, field))
+  if (u > 10.4) parts.push(table(u, field))
   const { bumps, ...things } = together(parts)
   const lost = lostAt(u)
   if (lost > 0 && night > 0) light.mood = { ...light.mood, thread: mix3(light.mood.thread, scale(RED, 5), lost) }
@@ -119,8 +129,10 @@ export function worldAt(u: number, aspect: number, touch?: Touch): WorldState {
     if (at) bumps.push({ x: at[0], z: at[2], radius: 2.3, height: 0.24 * touch.force })
     shot = { ...shot, yaw: shot.yaw + touch.x * 0.016 * touch.force, pitch: shot.pitch - touch.y * 0.008 * touch.force }
   }
-  // Clear enough to see the far end of the list, and thick enough behind the
-  // words where the camera looks down.
-  const air = 1 + 0.4 * seg(u, 6.5, 6.8) * (1 - seg(u, 7.5, 7.9)) - (cut === 'tall' ? 0.2 * seg(u, 7.5, 7.9) : 0)
+  // Clear enough to see the far end of the list. Where the camera looks down,
+  // it closes behind the words.
+  const row = seg(u, 6.5, 6.8) * (1 - seg(u, 7.5, 7.9))
+  const down = cut === 'tall' ? seg(u, 7.5, 7.9) : seg(u, 9.4, 9.8)
+  const air: [number, number] = [1 + 0.4 * row + 0.1 * down, 1 + 0.4 * row - 0.37 * down]
   return { shot, air, ...light, ...things, bumps, lit: lit(u, cut) }
 }

@@ -1,15 +1,18 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { bezier } from '../src/gl/math'
-import { type Packed, expand } from '../src/player/trace'
+import { type Cell, type Packed, expand, walk } from '../src/player/trace'
 import { eye, project } from '../src/world/camera'
 import { landing } from '../src/world/landing'
 import { STORY } from '../src/world/memory'
+import { CALLS, stepAt } from '../src/world/scenes/calls'
 import { LIST } from '../src/world/scenes/list'
+import { ORDER, TABLE_AT, VALUES, sources } from '../src/world/scenes/table'
 import { FACE, type TileSpec, type WorldState } from '../src/world/state'
 import { BEATS, type Beat, worldAt } from '../src/world/story'
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
+const recorded = (id: string) => expand(JSON.parse(readFileSync(new URL(`../src/data/${id}.json`, import.meta.url), 'utf8')) as Packed)
 const aspects = [0.46, 0.75, 1.33, 1.6, 2.3]
 const at = (beat: Beat, aspect = 1.6, more = 0) => worldAt(BEATS.indexOf(beat) + more, aspect)
 
@@ -17,6 +20,7 @@ const at = (beat: Beat, aspect = 1.6, more = 0) => worldAt(BEATS.indexOf(beat) +
 const shown = (t: TileSpec) => (Math.cos(t.turn as number) > 0 ? t.top : t.bottom)?.text
 const tops = (s: WorldState) => s.tiles.map(shown)
 const marked = (s: WorldState, address: string) => s.tiles.find((t) => t.front?.text === address)
+const callsIn = (s: WorldState) => s.tiles.filter((t) => /^fib/.test((t.top ?? t.front)?.text ?? ''))
 
 test('the page has the beats the world has', () => {
   expect([...html.matchAll(/data-beat="(\w+)"/g)].map((m) => m[1])).toEqual([...BEATS])
@@ -41,6 +45,35 @@ test('the camera never jumps', () => {
       expect(moved / Math.max(shot.dist, 8), `at ${u.toFixed(3)}, ${a}`).toBeLessThan(0.09)
       expect(now[1], `height at ${u.toFixed(3)}, ${a}`).toBeGreaterThan(1)
       last = now
+    }
+  }
+})
+
+test('nothing comes or goes while it can be seen', () => {
+  const seen = (s: WorldState, a: number, t: TileSpec) => {
+    const [x, y, far] = project(s.shot, a, t.at)
+    const room = 1 + (t.half![0] * 3) / Math.max(far, 1)
+    return far > 0 && Math.abs(x) < room && Math.abs(y) < room
+  }
+  const place = (t: TileSpec) => t.cell?.join() ?? ''
+  const find = (u: number, a: number, at: string) => worldAt(u, a).tiles.find((t) => place(t) === at)
+  for (const a of [0.46, 1.6, 2.3]) {
+    let before = new Set(worldAt(0, a).tiles.map(place))
+    for (let u = 0.005; u <= BEATS.length - 1; u += 0.005) {
+      const now = new Set(worldAt(u, a).tiles.map(place))
+      for (const at of new Set([...before, ...now])) {
+        // One in the air has no place of its own.
+        if (!at || before.has(at) === now.has(at) || before.has('') || now.has('')) continue
+        let [there, gone] = now.has(at) ? [u, u - 0.005] : [u - 0.005, u]
+        for (let i = 0; i < 20; i++) {
+          const m = (there + gone) / 2
+          if (find(m, a, at)) there = m
+          else gone = m
+        }
+        const t = find(there, a, at)!
+        if (seen(worldAt(there, a), a, t)) expect(t.at[1], `${t.top?.text ?? t.bottom?.text} at ${there.toFixed(3)}, ${a}`).toBeLessThan(0.05)
+      }
+      before = now
     }
   }
 })
@@ -88,6 +121,10 @@ test('what a beat is about stays on the screen, whatever its shape', () => {
     ['copy', (s) => s.tiles],
     ['move', (s) => STORY.cells.map((c) => marked(s, c)!)],
     ['write', (s) => [marked(s, STORY.cells[2])!]],
+    ['list', (s) => s.tiles],
+    ['reverse', (s) => s.tiles],
+    ['calls', callsIn],
+    ['table', (s) => s.tiles.filter((t) => t.cell && Math.hypot(t.cell[0] - TABLE_AT[0], t.cell[1] - TABLE_AT[1]) < 9)],
   ]
   for (const [beat, pick] of about)
     for (const a of aspects)
@@ -102,7 +139,7 @@ test('what a beat is about stays on the screen, whatever its shape', () => {
 })
 
 describe('the list', () => {
-  const run = expand(JSON.parse(readFileSync(new URL('../src/data/reverse-list.json', import.meta.url), 'utf8')) as Packed)
+  const run = recorded('reverse-list')
   /** Node -> the address in its `next`, at a recorded step. */
   const links = (step: number) =>
     run.steps[step]!.heap.map((h) => {
@@ -140,5 +177,91 @@ describe('the list', () => {
     const says = (beat: Beat) => LIST.next.map((n) => shown(marked(at(beat), n)!))
     expect(says('list')).toEqual(['next', 'next', 'next', 'null'])
     expect(says('reverse')).toEqual(['null', 'next', 'next', 'next'])
+  })
+})
+
+describe('the calls of fib(4)', () => {
+  const run = recorded('recursion')
+  // main is the first call there is, and not drawn.
+  const calls = run.calls.slice(1)
+  /** The state of every call at a step: a tile says it in its colour, or in
+   * the value it has turned over to. */
+  const told = (step: number) => {
+    const alive = calls.filter((c) => c.enter <= step && step <= c.exit)
+    return calls.filter((c) => c.enter <= step).map((c) => [c.label, c.exit < step ? c.done.split(' → ')[1] : c === alive.at(-1) ? 'runs' : 'waits'])
+  }
+  const drawn = (s: WorldState) =>
+    callsIn(s).map((t) => {
+      const label = t.top!.text
+      if (Math.cos(t.turn as number) < 0) return [label, t.bottom!.text]
+      // Porcelain is as blue as it is red. Yellow is not.
+      return [label, t.up[2] < t.up[0] * 0.5 ? 'runs' : 'waits']
+    })
+
+  test('are the calls that were recorded', () => {
+    expect(CALLS.map((c) => ({ label: `fib(${c.n})`, parent: c.parent + 1, enter: c.enter, exit: c.exit, done: `fib(${c.n}) → ${c.gives}` }))).toEqual(calls)
+  })
+
+  test('stand as they did at the step it has come to', () => {
+    for (const a of [1.6, 0.46]) {
+      expect(drawn(at('calls', a))).toEqual(told(stepAt(BEATS.indexOf('calls'))))
+      const over = drawn(at('calls', a, 0.45))
+      expect(over).toEqual(calls.map((c) => c.done.split(' → ')))
+      expect(over[0]).toEqual(['fib(4)', '3'])
+    }
+    // At the beat itself one runs, some wait and some are done.
+    expect(new Set(told(stepAt(BEATS.indexOf('calls'))).map((c) => c[1]))).toEqual(new Set(['runs', 'waits', '1', '0', '2']))
+  })
+
+  test('hang on the call that made them', () => {
+    for (const a of [1.6, 0.46]) {
+      const s = at('calls', a, 0.45)
+      const all = callsIn(s)
+      const inside = (t: TileSpec, x: number, z: number) => Math.abs(x - t.at[0]) <= t.half![0] && Math.abs(z - t.at[2]) <= t.half![2]
+      const links = s.threads
+        .filter((t) => all.some((c) => inside(c, t.curve[0][0], t.curve[0][2])))
+        .map((t) => [t.curve[0], bezier(t.curve, 1)].map(([x, , z]) => all.findIndex((c) => inside(c, x!, z!))))
+      expect(links).toEqual(CALLS.flatMap((c, i) => (c.parent < 0 ? [] : [[c.parent, i]])))
+    }
+  })
+})
+
+describe('the table of horse and ros', () => {
+  const run = recorded('edit-distance')
+  const table = run.table!
+  const entry = (s: WorldState, [i, j]: readonly [number, number]) => s.tiles.find((t) => t.cell?.[0] === TABLE_AT[0] + j && t.cell[1] === TABLE_AT[1] + i)!
+  const high = (t: TileSpec) => t.at[1] + t.half![1]
+
+  test('is the one that was recorded', () => {
+    expect(ORDER).toEqual(table.writes.map((w) => w[1]))
+    for (const [i, j] of ORDER) expect(new Set(sources(i, j).map(String)), `${i},${j}`).toEqual(new Set(table.from[`${i},${j}`]!.map(String)))
+    let last: Cell | undefined
+    for (const f of run.steps[table.writes.at(-1)![0]]!.frames) for (const c of f.cells) walk(c, (x) => (last = x.id === table.id ? x : last))
+    expect(VALUES.map((row) => row.map(String))).toEqual(last!.children!.map((row) => row.children!.map((x) => x.value)))
+  })
+
+  test('stands as high as its values', () => {
+    for (const a of [1.6, 0.46]) {
+      const s = at('table', a)
+      const heights = new Map<number, number>()
+      VALUES.forEach((row, i) =>
+        row.forEach((v, j) => {
+          const t = entry(s, [i, j])
+          expect(shown(t)).toBe(String(v))
+          if (heights.has(v)) expect(high(t)).toBeCloseTo(heights.get(v)!)
+          heights.set(v, high(t))
+        }),
+      )
+      const [...sorted] = [...heights].sort((x, y) => x[0] - y[0]).map((x) => x[1])
+      sorted.slice(1).forEach((h, i) => expect(h - sorted[i]!).toBeCloseTo(sorted[1]! - sorted[0]!))
+    }
+  })
+
+  test('marks the last entry, and those it was worked out from', () => {
+    const s = at('table')
+    const colour = ([r, g, b]: readonly number[]) => (b! > r! * 2 ? 'blue' : b! < r! * 0.5 && g! > 0.3 ? 'yellow' : '')
+    const marked = (c: string) => VALUES.flatMap((row, i) => row.flatMap((_, j) => (colour(entry(s, [i, j]).up) === c ? [`${i},${j}`] : [])))
+    expect(marked('yellow')).toEqual(['5,3'])
+    expect(new Set(marked('blue'))).toEqual(new Set(table.from['5,3']!.map(String)))
   })
 })

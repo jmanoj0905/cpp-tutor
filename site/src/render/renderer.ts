@@ -247,10 +247,10 @@ export class Renderer {
     const holes = new Map<number, number>()
     for (const t of s.tiles) {
       if (!t.cell) continue
-      const [i, k, wide] = t.cell
-      for (let n = 0; n < wide; n++) holes.set(Field.key(i + n, k), t.at[1] + (t.half?.[1] ?? TOP))
+      const [i, k, wide, deep = 1] = t.cell
+      for (let n = 0; n < wide * deep; n++) holes.set(Field.key(i + (n % wide), k + Math.floor(n / wide)), t.at[1] + (t.half?.[1] ?? TOP))
     }
-    this.field.collect(s, s.shot, this.aspect, s.mood.fogFar * haze(s) + 1, holes)
+    this.field.collect(s, s.shot, this.aspect, mist(s)[1] + 1, holes)
     const { near, far, casting } = this.field
     this.near.upload(near.data, near.count * FIELD_FLOATS)
     this.far.upload(far.data, far.count * FIELD_FLOATS)
@@ -287,9 +287,9 @@ export class Renderer {
     d.set([...t.at, t.glow ?? 0, ...q, ...half, t.round ?? 0.075], o)
     d.set([...t.up, t.coat ?? s.mood.coat, ...(t.down ?? t.up), t.seam ?? -9, ...(t.ink ?? [0, 0, 0]), t.ink ? 1 + (t.shine ?? 0) : 0], o + 12)
     if (t.cell) {
-      const [i, k, wide] = t.cell
+      const [i, k, wide, deep = 1] = t.cell
       const top = (a: number, b: number) => Field.top(s, a, b, holes)
-      d.set([top(i - 1, k), top(i + wide, k), top(i, k - 1), top(i, k + 1)], o + 24)
+      d.set([top(i - 1, k), top(i + wide, k), top(i, k - 1), top(i, k + deep)], o + 24)
     } else d.set([-9, -9, -9, -9], o + 24)
     const lines: (Line | undefined)[] = [t.top, t.bottom, t.front]
     d.set([...lines.map((l) => l?.em ?? 0), 0, ...lines.map((l) => Math.min(l?.text.length ?? 0, 16)), t.engrave ?? 0.6], o + 28)
@@ -355,7 +355,7 @@ export class Renderer {
     put([-back[0] - right[0] * sx - up[0] * sy, -back[1] - right[1] * sx - up[1] * sy, -back[2] - right[2] * sx - up[2] * sy], -back[2])
     put(mood.skyLow, mood.exposure)
     put(mood.skyHigh, mood.vignette)
-    put([mood.fogNear * haze(s), mood.fogFar * haze(s), mood.overhead], 0)
+    put([...mist(s), mood.overhead], 0)
     put(mood.domeLow, 0)
     put(mood.domeHigh, 0)
     put(key, mood.keySoft * soft * (12 / size))
@@ -611,8 +611,13 @@ export class Renderer {
  * lot. This share of the blur, once more, closes the gaps. */
 const gap = (samples: number): number => 2.2 / Math.sqrt(samples)
 
-/** The air is as clear from far away as it is from the landing. */
-const haze = (s: WorldState): number => (s.air ?? 1) * Math.max(1, s.shot.dist / 17)
+/** Where the mist begins and is complete. It keeps its distance from what the
+ * camera looks at. */
+const mist = (s: WorldState): [number, number] => {
+  const far = Math.max(1, s.shot.dist / 17)
+  const [a, b] = s.air ?? [1, 1]
+  return [s.mood.fogNear * far * a, s.mood.fogFar * far * b]
+}
 
 const slabTile = (s: SlabSpec): TileSpec => ({
   at: s.at,
