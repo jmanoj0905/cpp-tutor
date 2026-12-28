@@ -4,16 +4,18 @@
  *     node tools/film.mjs                    both cuts, into public/film
  *     node tools/film.mjs --draft wide       a quick look, into .film
  *     node tools/film.mjs --encode           only encodes the masters again
+ *     node tools/film.mjs --first            only the first picture of each
  */
 
 import { spawn } from 'node:child_process'
-import { mkdirSync, statSync } from 'node:fs'
+import { mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { bench, site } from './bench.mjs'
 
 const args = process.argv.slice(2)
 const draft = args.includes('--draft')
 const again = args.includes('--encode')
+const only = args.includes('--first')
 const cuts = args.filter((a) => !a.startsWith('--'))
 if (!cuts.length) cuts.push('wide', 'tall')
 
@@ -21,6 +23,7 @@ const SIZE = { wide: [1920, 1080], tall: [1080, 1920] }
 // Half the time a frame lasts, as in a film camera.
 const SHUTTER = 0.5
 const GRAIN = 0.012
+const SAMPLES = 72
 // The same transfer curve as the page's canvas, so that the last frame of the
 // film and the first of the page are the same colours.
 const COLOR = 'setparams=color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709:range=tv'
@@ -65,7 +68,7 @@ async function sound() {
 
 async function render(cut) {
   const [width, height] = SIZE[cut].map((n) => (draft ? n / 3 : n))
-  const samples = draft ? 6 : 72
+  const samples = draft ? 6 : SAMPLES
   // Frames come in here one at a time and go out to ffmpeg.
   let take
   const { page, url, close } = await lab('?quality=best', (frame) => take(frame))
@@ -100,6 +103,25 @@ async function render(cut) {
   }
 }
 
+/** The film's first picture, for while the rest is on its way. */
+async function first(cut) {
+  const [width, height] = SIZE[cut]
+  const { page, close } = await lab('?quality=best')
+  try {
+    const picture = await page.evaluate(
+      ([cut, w, h, samples, shutter, grain]) => {
+        window.lab.size(w, h)
+        window.lab.frame(0, cut, samples, shutter, grain)
+        return document.querySelector('canvas').toDataURL('image/webp', 0.9)
+      },
+      [cut, width, height, SAMPLES, SHUTTER / 60, GRAIN],
+    )
+    writeFileSync(`${out}/${cut}.webp`, Buffer.from(picture.split(',')[1], 'base64'))
+  } finally {
+    await close()
+  }
+}
+
 async function encode(cut) {
   const master = `${work}/${cut}.mkv`
   const inputs = ['-i', master, '-i', `${work}/sound.wav`, '-map', '0:v', '-map', '1:a']
@@ -113,12 +135,13 @@ async function encode(cut) {
     ...common,
     `${out}/${cut}-av1.mp4`,
   ])
-  await ffmpeg(['-i', master, '-frames:v', '1', '-c:v', 'libwebp', '-quality', '90', `${out}/${cut}.webp`])
   for (const f of [`${cut}.mp4`, `${cut}-av1.mp4`, `${cut}.webp`]) console.log(f, `${(statSync(`${out}/${f}`).size / 1e6).toFixed(2)} MB`)
 }
 
-if (!draft) await sound()
+if (!draft && !only) await sound()
 for (const cut of cuts) {
+  if (!draft) await first(cut)
+  if (only) continue
   if (!again) await render(cut)
   if (!draft) await encode(cut)
 }

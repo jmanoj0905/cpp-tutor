@@ -186,6 +186,20 @@ export class Renderer {
     for (const p of Object.values(this.programs)) p.use()
   }
 
+  /** Draws `s` in every way there is, too small to see. The driver finishes a
+   * program when it first draws, and until then the whole screen stands still. */
+  async warm(s: WorldState): Promise<void> {
+    const { gl } = this
+    this.resize(16, 16)
+    this.live(s)
+    this.refine(s, 1)
+    this.develop(s, 0.5)
+    const done = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+    gl.flush()
+    while (done && !this.lost && gl.clientWaitSync(done, 0, 0) === gl.TIMEOUT_EXPIRED) await new Promise((r) => setTimeout(r, 16))
+    gl.deleteSync(done)
+  }
+
   private upload(source: TexImageSource, mips: boolean): WebGLTexture {
     const { gl } = this
     const t = gl.createTexture()!

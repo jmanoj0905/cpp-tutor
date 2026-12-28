@@ -313,11 +313,72 @@ button {
   transition: none;
 }
 .film .world {
-  background: #eceae9;
+  background: #f2eeea;
+}
+/* The film's first picture, where the film is going to be. It is held until the
+ * live world is out of the film's way, and its caret blinks: a patch of paper
+ * that comes and goes. */
+.world {
+  container-type: size;
+}
+.first {
+  --wide: max(100cqw, var(--screen) * 16 / 9);
+  --high: calc(var(--wide) * 9 / 16);
+  position: absolute;
+  top: calc((var(--screen) - var(--high)) * 0.88);
+  left: calc((100cqw - var(--wide)) * 0.55);
+  width: var(--wide);
+  height: var(--high);
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.45s,
+    visibility 0s 0.45s;
+}
+.film .world[data-held] .first {
+  background: url(/film/wide.webp) 0 0 / 100% 100%;
+  opacity: 1;
+  visibility: visible;
+  transition: none;
+}
+.film .world[data-held] video {
+  opacity: 0;
+}
+.caret {
+  position: absolute;
+  top: 44.6%;
+  left: 78.75%;
+  width: 1.2%;
+  height: 11.2%;
+  background: #f2eeea;
+  animation: blink 1.1s steps(1) infinite;
+}
+@keyframes blink {
+  0% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 @media (max-aspect-ratio: 1099/1000) {
   .world video {
     object-position: 50% 85%;
+  }
+  .first {
+    --wide: max(100cqw, var(--screen) * 9 / 16);
+    --high: calc(var(--wide) * 16 / 9);
+    top: calc((var(--screen) - var(--high)) * 0.85);
+    left: calc((100cqw - var(--wide)) * 0.5);
+  }
+  .film .world[data-held] .first {
+    background-image: url(/film/tall.webp);
+  }
+  .caret {
+    top: 51.2%;
+    left: 80.4%;
+    width: 2.6%;
+    height: 7.4%;
   }
 }
 .scene {

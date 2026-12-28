@@ -16,7 +16,14 @@ async function source(cut: string): Promise<string> {
   return url(info?.supported && info.powerEfficient ? `${cut}-av1.mp4` : `${cut}.mp4`)
 }
 
+/** Seconds that the first picture is held, at most. */
+const HOLD = 2.5
+
 export class Film {
+  /** It plays now, and nothing may make it stutter. */
+  running = false
+  /** Which showing this is, for whatever still waits from an earlier one. */
+  private turn = 0
   private timer = 0
   private frame = 0
   private last = 0
@@ -27,7 +34,9 @@ export class Film {
     private readonly tell: (s: Signal) => void,
     /** Called as the page's own words are due. */
     private readonly words: () => void,
-  ) {}
+  ) {
+    video.addEventListener('playing', () => video.parentElement!.removeAttribute('data-held'))
+  }
 
   /** How far it is, for the sound. */
   get at(): number {
@@ -39,17 +48,22 @@ export class Film {
     this.video.muted = !on
   }
 
-  async play(): Promise<void> {
+  /** Holds its first picture until `clear`, though not for ever. */
+  async play(clear: Promise<unknown> = Promise.resolve()): Promise<void> {
     const { video } = this
-    this.watch()
-    if (!video.src) {
-      const cut = matchMedia(TALL).matches ? 'tall' : 'wide'
-      video.poster = url(`${cut}.webp`)
-      video.src = await source(cut)
-    }
-    video.preload = 'auto'
-    video.volume = 1
+    const turn = ++this.turn
     video.currentTime = 0
+    this.watch()
+    const held = new Promise((r) => setTimeout(r, HOLD * 1000))
+    if (!video.src) {
+      const from = await source(matchMedia(TALL).matches ? 'tall' : 'wide')
+      video.preload = 'auto'
+      video.src = from
+    }
+    await Promise.race([clear, held])
+    if (turn !== this.turn) return
+    video.volume = 1
+    this.running = true
     try {
       await video.play()
     } catch {
@@ -61,6 +75,8 @@ export class Film {
   /** Fades out, and stands on its last picture. */
   leave(): void {
     const { video } = this
+    this.turn++
+    this.running = false
     clearInterval(this.timer)
     this.say('')
     const from = performance.now()

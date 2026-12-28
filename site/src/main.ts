@@ -21,6 +21,17 @@ const tall = matchMedia(TALL)
  * phone's toolbar, for when that goes away. */
 const screenBox = $('.world video')
 
+/** Something that happens once, for others to wait for. */
+function once(): { done: Promise<void>; settle: () => void } {
+  let settle = () => {}
+  return { done: new Promise<void>((r) => (settle = r)), settle }
+}
+/** The film is over, however that came. */
+const over = once()
+/** The visitor goes on, by skipping it or by scrolling, and is not kept waiting. */
+const hurry = once()
+let raised = false
+
 let state = opening({ still: html.classList.contains('still'), seen: !html.classList.contains('film'), elsewhere: scrollY > 2 })
 let stage: Stage | null = null
 let rests: Rest[] = [[0, 0]]
@@ -45,7 +56,8 @@ function tell(signal: Signal): void {
   world.dataset.world = state.world
   if (before.phase === 'film' && !playing) {
     film.leave()
-    left()
+    over.settle()
+    if (signal.type !== 'ended') hurry.settle()
     try {
       sessionStorage.setItem('film', 'seen')
     } catch {}
@@ -143,16 +155,16 @@ function listen(): void {
   html.addEventListener('pointerleave', () => stage?.touch(null))
 }
 
-let raised = false
-let left = () => {}
-const leaving = new Promise<void>((done) => (left = done))
-/** Brings up the live world, once. */
+/** Brings up the live world, once. When this is done it is out of the film's
+ * way, with a picture as good as the film's last one. */
 async function raise(): Promise<void> {
   if (raised || state.world === 'none') return
   raised = true
+  const after = state.phase === 'film'
+  const quiet = () => (film.running ? over.done : undefined)
   try {
     const { Stage } = await import('./page/stage')
-    stage = await Stage.open($('.world canvas'))
+    stage = await Stage.open($('.world canvas'), quiet)
   } catch (e) {
     console.warn('The page goes on with still pictures.', e)
     tell({ type: 'lost' })
@@ -171,9 +183,10 @@ async function raise(): Promise<void> {
     place.classList.toggle('behind', !tall.matches && u < HANDED_OVER && u > 12)
     if (loud) sound?.drawn(world)
   }
-  stage.cut(clockAt(rests, scrollY))
-  // The film hands over to a finished picture. Whoever skips it is not kept waiting.
-  if (state.phase === 'film') await Promise.race([stage.rest(), leaving])
+  stage.busy = () => film.running
+  await quiet()
+  stage?.cut(clockAt(rests, scrollY))
+  if (after) await Promise.race([stage?.rest(), hurry.done])
   tell({ type: 'ready' })
 }
 
@@ -257,7 +270,10 @@ void document.fonts.ready.then(layout)
 addEventListener(
   'scroll',
   () => {
-    if (state.phase === 'film' && scrollY > 3) tell({ type: 'skip' })
+    if (scrollY > 3) {
+      if (state.phase === 'film') tell({ type: 'skip' })
+      hurry.settle()
+    }
     update()
   },
   { passive: true },
@@ -284,9 +300,8 @@ html.classList.add('ready')
 if (import.meta.env.DEV) Object.assign(window, { site: { go: (u: number) => scrollTo({ top: scrollFor(rests, u), behavior: 'instant' }) } })
 
 if (state.phase === 'film') {
-  // The film's first pictures go first.
-  $('.world video').addEventListener('playing', () => void raise(), { once: true })
-  void film.play()
+  // The live world stops the graphics card for a moment. Better before than in it.
+  void film.play(raise())
 } else {
   listen()
   void raise()

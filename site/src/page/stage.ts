@@ -47,6 +47,8 @@ export class Stage {
   share: () => number = () => 1
   /** Called whenever a new picture is up: where the clock is, and what it shows. */
   drawn: (u: number, state: WorldState) => void = () => {}
+  /** Whether something else needs the graphics card. A better picture can wait. */
+  busy: () => boolean = () => false
   /** Called when there is nothing to draw with any more. */
   gone: () => void = () => {}
   private readonly rested: (() => void)[] = []
@@ -83,12 +85,15 @@ export class Stage {
     )
   }
 
-  /** Fails without WebGL 2. */
-  static async open(canvas: HTMLCanvasElement): Promise<Stage> {
+  /** Fails without WebGL 2. Once it is `quiet` it stops the screen for a moment. */
+  static async open(canvas: HTMLCanvasElement, quiet: () => Promise<void> | undefined): Promise<Stage> {
     const blob = await (await fetch(glyphsUrl)).blob()
     const glyphs = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
     const renderer = new Renderer(canvas, FULL, glyphs)
     await renderer.ready()
+    await quiet()
+    // A dark beat, where threads glow, with the window in it.
+    await renderer.warm({ ...worldAt(5, 1), slab: worldAt(12, 1).slab })
     return new Stage(canvas, renderer, glyphs)
   }
 
@@ -209,6 +214,8 @@ export class Stage {
       this.shown = 0
       // Too slow even at the lowest resolution.
       if (this.governor.beaten && this.renderer.quality !== LIGHT) void this.change(LIGHT)
+    } else if (this.busy()) {
+      return
     } else if (!this.renderer.refine(this.state!, this.pace)) {
       this.pace = gone < 19 ? Math.min(4, this.pace + 1) : Math.max(1, this.pace - 1)
     } else if (this.shown < 1 && this.renderer.quality.still) {

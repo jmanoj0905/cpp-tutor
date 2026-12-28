@@ -203,6 +203,91 @@ for (const [how, skip] of [
     equal((await now(page)).film, false, 'The film again')
   })
 
+/** Notes when the film really starts, and lets the live world come `late` ms late. */
+const late = (ms) => async (page) => {
+  await page.route(/page\/stage\.ts|assets\/stage/, async (route) => {
+    await new Promise((r) => setTimeout(r, ms))
+    await route.continue().catch(() => {})
+  })
+  await page.addInitScript(() => document.addEventListener('playing', () => (window.started ??= performance.now()), { capture: true }))
+}
+const started = (page) => page.waitForFunction(() => window.started, null, { timeout: 6000 }).then((h) => h.jsonValue())
+
+check('film: it holds its first picture until the live world is out of its way', { film: true, before: late(1200) }, async (page) => {
+  yes((await now(page)).film, 'No film')
+  const at = await started(page)
+  yes(at > 1200, `It started after ${Math.round(at)} ms`)
+})
+
+for (const [when, ms] of [['in time', 0], ['in the middle of it', 3000]])
+  check(`film: the graphics card has nothing else to do while it plays, when the live world comes ${when}`, {
+    film: true,
+    until: 'commit',
+    before: async (page) => {
+      await late(ms)(page)
+      await page.addInitScript(() => {
+        window.draws = []
+        for (const name of ['drawArrays', 'drawElementsInstanced']) {
+          const real = WebGL2RenderingContext.prototype[name]
+          WebGL2RenderingContext.prototype[name] = function (...a) {
+            const film = document.querySelector('.world video')
+            if (!film.paused) window.draws.push(film.currentTime)
+            return real.apply(this, a)
+          }
+        }
+      })
+    },
+  }, async (page) => {
+    await started(page)
+    await filmOver(page)
+    const draws = await page.evaluate(() => window.draws.filter((t) => t > 0.02 && t < 9.9))
+    yes(!draws.length, `It drew ${draws.length} times, first at ${draws[0]}`)
+    await live(page)
+  })
+
+check('film: it does not wait for the live world for ever', { film: true, before: late(60000), until: 'commit' }, async (page) => {
+  const at = await started(page)
+  yes(at < 3500, `It started after ${Math.round(at)} ms`)
+})
+
+for (const [shape, options] of [['wide', {}], ['a wide window', { size: [1700, 700] }], ['tall', { size: [390, 844], isMobile: true, hasTouch: true, deviceScaleFactor: 3 }]])
+  check(`film, ${shape}: the caret blinks while the first picture is held`, { film: true, before: late(60000), until: 'commit', ...options }, async (page) => {
+    const caret = page.locator('.caret')
+    await caret.waitFor({ state: 'visible', timeout: 2000 })
+    await page.waitForLoadState('load')
+    await page.waitForTimeout(200)
+    const shot = async (opacity) => {
+      const style = await page.addStyleTag({ content: `.caret { animation: none !important; opacity: ${opacity} !important }` })
+      const picture = await page.screenshot({ scale: 'css' })
+      await style.evaluate((e) => e.remove())
+      return picture.toString('base64')
+    }
+    const both = [await shot(0), await shot(1)]
+    const box = await caret.boundingBox()
+    const dark = await page.evaluate(
+      async ([both, { x, y, width, height }]) =>
+        Promise.all(
+          both.map(async (data) => {
+            const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob())
+            const paper = new OffscreenCanvas(image.width, image.height).getContext('2d')
+            paper.drawImage(image, 0, 0)
+            const at = [Math.round(x) - 1, Math.round(y) - 1, Math.round(width) + 2, Math.round(height) + 2]
+            const { data: p } = paper.getImageData(...at)
+            const rows = new Set()
+            for (let i = 0; i < p.length; i += 4) if (p[i] < 190) rows.add(Math.floor(i / 4 / at[2]))
+            return rows.size / at[3]
+          }),
+        ),
+      [both, box],
+    )
+    yes(dark[0] > 0.75, `Under the patch is no caret: ${dark[0].toFixed(2)} of its height`)
+    equal(dark[1], 0, 'What is left of the caret')
+    equal(await caret.evaluate((e) => getComputedStyle(e).animationIterationCount), 'infinite', 'It blinks')
+    await started(page)
+    await page.waitForTimeout(700)
+    equal(await caret.isVisible(), false, 'It still blinks in the film')
+  })
+
 check('film: the keyboard reaches the sound without ending it', { film: true }, async (page) => {
   await filmAt(page, 0.3)
   for (let i = 0; i < 12 && !(await page.evaluate(() => document.activeElement.matches('.sound'))); i++) await page.keyboard.press('Tab')
