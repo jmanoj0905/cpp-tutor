@@ -95,6 +95,9 @@ export interface WorldState {
   near?: number
   /** How many times further off than usual the mist begins, and is complete. */
   air?: [number, number]
+  /** Over the field behind the page's words the mist is thicker: their right
+   * and lower edge, 0 to 1, and how much. */
+  veil?: [right: number, bottom: number, thick: number]
   mood: Mood
   /** The side up where no wave has been. */
   face: number

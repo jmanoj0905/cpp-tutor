@@ -15,6 +15,7 @@ layout(std140) uniform Frame {
   vec4 uSkyLow;      // rgb, exposure
   vec4 uSkyHigh;     // rgb, vignette
   vec4 uFog;         // starts, ends, strength of the light overhead
+  vec4 uVeil;        // the words' right and lower edge, thicker air there, aspect
   vec4 uDomeLow;     // rgb
   vec4 uDomeHigh;    // rgb
   vec4 uKeyDir;      // towards the light, width of its shadow's edge
@@ -180,6 +181,10 @@ vec4 finish(vec3 color, vec3 p) {
   vec3 d = p - uEye.xyz;
   float dist = length(d);
   float f = smoothstep(uFog.x, uFog.y, dist);
+  // Behind the words, close to the ground: what stands out of it stays clear.
+  vec2 at = vec2(gl_FragCoord.x / uVeil.w, uLens.w - gl_FragCoord.y) / uLens.w;
+  vec2 under = 1. - smoothstep(uVeil.xy - vec2(.08, .05), uVeil.xy + vec2(.15, .08), at);
+  f = 1. - (1. - f) * (1. - uVeil.z * under.x * under.y * (1. - smoothstep(.45, .7, p.y)));
   color = mix(color, sky(d.y / dist), f);
   float z = max(dot(d, vec3(uRayX.w, uRayY.w, uRayZ.w)), .05);
   float blur = uLens.x * (1. / z - 1. / uLens.y) / uLens.z * uLens.w * .5;

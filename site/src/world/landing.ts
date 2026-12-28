@@ -6,15 +6,19 @@ import { pink } from './moods'
 import { FACE, type WorldState } from './state'
 
 /** The film is made in two shapes. Each fills the screen like `object-fit:
- * cover`, held at `place` (`object-position` in styles/page.css). */
+ * cover`, held at `place` (`object-position` in styles/page.css). `words`: how
+ * far the page's words reach at its end. */
 export const CUTS = {
-  wide: { aspect: 16 / 9, place: [0.55, 0.88] },
-  tall: { aspect: 9 / 16, place: [0.5, 0.85] },
+  wide: { aspect: 16 / 9, place: [0.55, 0.88], words: [0.58, 0.57] },
+  tall: { aspect: 9 / 16, place: [0.5, 0.85], words: [0.94, 0.44] },
 } as const
+
+/** How much thicker the air is behind words. */
+export const MIST = 0.55
 
 export type Cut = keyof typeof CUTS
 /** The same rule as the media query in styles/page.css. */
-export const cutFor = (aspect: number): Cut => (aspect < 1.1 ? 'tall' : 'wide')
+export const cutFor = (aspect: number): Cut => (aspect <= 1.099 ? 'tall' : 'wide')
 export const layoutOf = (cut: Cut): Layout => (cut === 'tall' ? TALL : WIDE)
 
 /** As the film ends. */
@@ -36,10 +40,18 @@ export function landingAt(aspect: number): Shot {
   return coverShot(landingShot(cut), CUTS[cut].aspect, aspect, CUTS[cut].place)
 }
 
+/** What is `words` in the film is there on a screen of this shape. */
+export function landingVeil(aspect: number): [number, number, number] {
+  const { aspect: film, place: [ox, oy], words: [right, bottom] } = CUTS[cutFor(aspect)]
+  const [across, down] = [Math.min(1, aspect / film), Math.min(1, film / aspect)]
+  return [(right - (1 - across) * ox) / across, (bottom - (1 - down) * oy) / down, MIST]
+}
+
 export function landing(aspect: number): WorldState {
   const layout = layoutOf(cutFor(aspect))
   return {
     shot: landingAt(aspect),
+    veil: landingVeil(aspect),
     mood: pink,
     face: FACE.pink,
     waves: [],

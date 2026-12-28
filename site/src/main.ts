@@ -7,8 +7,9 @@ import { bringPlayer } from './page/player'
 import { type Rest, clockAt, measure, scrollFor } from './page/scroll'
 import type { Sound } from './page/sound'
 import type { Stage } from './page/stage'
-import { Words } from './page/words'
+import { Words, blocks } from './page/words'
 import type { Tone } from './sound/voices'
+import type { Block } from './world/camera'
 import { HANDED_OVER, type Panel } from './world/scenes/window'
 
 const html = document.documentElement
@@ -16,6 +17,9 @@ const $ = <T extends Element = HTMLElement>(s: string): T => document.querySelec
 const beats = [...document.querySelectorAll<HTMLElement>('.beat')]
 const world = $('.world')
 const tall = matchMedia(TALL)
+/** The film is as large as what can be seen; the live picture goes on under a
+ * phone's toolbar, for when that goes away. */
+const screenBox = $('.world video')
 
 let state = opening({ still: html.classList.contains('still'), seen: !html.classList.contains('film'), elsewhere: scrollY > 2 })
 let stage: Stage | null = null
@@ -99,8 +103,25 @@ button.addEventListener('click', () => {
 })
 document.addEventListener('visibilitychange', () => loud && sound?.turn(!document.hidden))
 
+/** The words' room on the screen; the camera keeps clear of it. */
+let room: Block[] | undefined
 function layout(): void {
+  if (html.classList.contains('live')) {
+    const { clientWidth: w, clientHeight: h } = screenBox
+    // A phone's toolbar comes and goes: that changes nothing here, and must not
+    // make the camera find its way again.
+    const now = blocks(beats, w, h)
+    if (String(now) !== String(room)) room = now
+    for (const b of beats) {
+      const words = b.querySelector<HTMLElement>('.words')!
+      b.style.setProperty('--over', `${Math.max(0, words.offsetTop + words.offsetHeight + 24 - h)}px`)
+    }
+  }
   rests = measure(beats, innerHeight)
+  if (stage) {
+    stage.words = room
+    stage.redraw()
+  }
   update()
 }
 
@@ -130,6 +151,8 @@ async function raise(): Promise<void> {
     return
   }
   stage.panel = panel
+  stage.words = room
+  stage.share = () => screenBox.clientHeight / $('.world canvas').clientHeight
   stage.drawn = (u, world) => {
     place.classList.toggle('behind', !tall.matches && u < HANDED_OVER && u > 12)
     if (loud) sound?.drawn(world)
@@ -143,8 +166,9 @@ async function raise(): Promise<void> {
 const place = $('[data-player]')
 /** Where on the screen the player is: the app's window lands on it. */
 function panel(): Panel {
-  const [b, w] = [place.getBoundingClientRect(), $('.world').getBoundingClientRect()]
-  return [b.left / w.width, b.top / w.height, b.right / w.width, b.bottom / w.height]
+  const b = place.getBoundingClientRect()
+  const [w, h] = [screenBox.clientWidth, screenBox.clientHeight]
+  return [b.left / w, b.top / h, b.right / w, b.bottom / h]
 }
 let brought = false
 function bring(): void {
@@ -211,7 +235,11 @@ for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-dmg]')) {
 world.dataset.screen = screen(state)
 world.dataset.world = state.world
 layout()
-new ResizeObserver(layout).observe(document.body)
+// Only what the layout does not change itself: the words, and the player's section.
+const sizes = new ResizeObserver(layout)
+for (const e of document.querySelectorAll('.words, [data-beat=try] .held')) sizes.observe(e)
+addEventListener('resize', layout)
+void document.fonts.ready.then(layout)
 addEventListener(
   'scroll',
   () => {

@@ -177,6 +177,7 @@ export function filmState(t: number, cut: Cut): FilmState {
     bumps: [],
     ...m,
     lit: litBy(layout),
+    veil: [page.veil![0], page.veil![1], page.veil![2] * ease.inOut(seg(t, FILM.words - 0.2, FILM.words + 1))],
   }
   if (falling) {
     const from = eye(shot)

@@ -19,7 +19,11 @@ export function pointers(u: number, cut: Cut, field: V3, night: number): Part {
       { rise: 1, up: STORY.values[2], under: STORY.last, mark: 1, turned: ease.inOut(seg(u, 3.42, 3.8)) },
     ],
     // One int, and nothing that points at it, for the length of a beat.
-    p: { rise: 1, thread: 1 - ease.inOut(seg(u, 0.16, 0.5)) + ease.inOut(seg(u, 1.34, 1.72)), bright: 1 - 0.75 * seg(u, 5.4, 5.8) },
+    p: {
+      rise: 1 - ease.inOut(seg(u, 0.38, 0.68)) + ease.out(seg(u, 1.24, 1.54)),
+      thread: 1 - ease.inOut(seg(u, 0.16, 0.5)) + ease.inOut(seg(u, 1.38, 1.76)),
+      bright: 1 - 0.75 * seg(u, 5.4, 5.8),
+    },
     best: { rise: ease.out(seg(u, 1.36, 1.7)), thread: ease.inOut(seg(u, 1.6, 1.92)), at: seg(u, 2.4, 2.66) + seg(u, 2.68, 2.94) },
     night,
     field,
@@ -41,7 +45,8 @@ export function pointerShots(cut: Cut, aspect: number): Shot[] {
         shoot({ box: one(0), rect: [0.5, 0.46, 0.78, 0.92], yaw: 0.14, pitch: 0.5, fov: 27, lens: 0.13 }),
         shoot({ box: all, rect: [0.09, 0.42, 0.95, 0.94], yaw: -0.3, pitch: 0.36, fov: 28, lens: 0.06 }),
         shoot({ box: all, rect: [0.03, 0.46, 0.96, 0.98], yaw: -0.08, pitch: 0.36, fov: 28, lens: 0.07 }),
-        shoot({ box: one(2, 1.1), rect: [0.62, 0.45, 0.88, 0.88], yaw: -0.34, pitch: 0.42, fov: 27, lens: 0.12 }),
+        // The threads come in from the left.
+        shoot({ box: one(2, 1.1), rect: [0.62, 0.45, 0.88, 0.88], keep: [0, 0.4, 0.88, 0.9], yaw: -0.34, pitch: 0.42, fov: 27, lens: 0.12 }),
         shoot({ box: all, rect: [0.1, 0.42, 0.95, 0.92], yaw: 0.36, pitch: 0.44, fov: 28, lens: 0.06 }),
         shoot({ box: [[cx + 1.2, -0.5, cz - 0.7], [cx + 2.7, 1.3, cz + 0.6]], rect: [0.55, 0.42, 0.93, 0.86], yaw: -0.36, pitch: 0.46, fov: 28, lens: 0.1 }),
       ]
@@ -52,6 +57,6 @@ export function pointerShots(cut: Cut, aspect: number): Shot[] {
         shoot({ box: [[cx - 0.6, 0, p[1] - 0.5], [best[0] + 1.6, 1.6, cz + 0.6]], rect: [0.05, 0.46, 0.96, 0.92], yaw: 0.06, pitch: 0.48, fov: 30, lens: 0.05 }),
         shoot({ box: one(2, 1.1), rect: [0.34, 0.6, 0.84, 0.9], yaw: -0.2, pitch: 0.4, fov: 30, lens: 0.1 }),
         shoot({ box: [[cx - 0.6, 0, p[1] - 0.5], [best[0] + 1.6, 1.6, cz + 0.6]], rect: [0.05, 0.46, 0.96, 0.9], yaw: 0.2, pitch: 0.54, fov: 30, lens: 0.05 }),
-        shoot({ box: [[cx + 1, -0.5, cz - 0.7], [cx + 2.7, 1.1, cz + 0.6]], rect: [0.16, 0.66, 0.84, 0.95], yaw: -0.24, pitch: 0.46, fov: 30, lens: 0.08 }),
+        shoot({ box: [[cx + 0.8, -0.4, p[1] - 0.5], [best[0] + 1.6, 1, cz + 0.6]], rect: [0.05, 0.6, 0.95, 0.96], yaw: -0.05, pitch: 0.5, fov: 30, lens: 0.07 }),
       ]
 }

@@ -18,6 +18,8 @@ export interface Shot {
   lens: number
   /** How far behind `at` it is sharp. */
   focus: number
+  /** The part of the screen that counts, 0 to 1 from the upper left. */
+  rect?: Framing['rect']
 }
 
 export function basis(s: Shot): { right: V3; up: V3; back: V3 } {
@@ -56,7 +58,7 @@ export function ground(s: Shot, aspect: number, px: number, py: number, y: numbe
 
 /** The shot that shows, at `view`, what `object-fit: cover` and this
  * `object-position` show of a film. */
-export function coverShot(s: Shot, film: number, view: number, [ox, oy]: readonly [number, number] = [0.5, 0.5]): Shot {
+export function coverShot({ rect: _, ...s }: Shot, film: number, view: number, [ox, oy]: readonly [number, number] = [0.5, 0.5]): Shot {
   if (view <= film) {
     const seen = view / film
     return { ...s, shift: [(s.shift[0] + (1 - seen) * (1 - 2 * ox)) / seen, s.shift[1]] }
@@ -76,6 +78,8 @@ export interface Framing {
   fov: number
   lens?: number
   focus?: number
+  /** The part that words must not lie on, where that is more than `rect`. */
+  keep?: Framing['rect']
 }
 
 /** The closest shot that keeps the box inside its part of the screen. */
@@ -108,7 +112,38 @@ export function frameShot(f: Framing, aspect: number): Shot {
   s.dist = far
   const r = bounds()!
   s.shift = [f.rect[0] + f.rect[2] - 1 - (r[0] + r[2]) / 2, 1 - f.rect[1] - f.rect[3] - (r[1] + r[3]) / 2]
+  s.rect = f.keep ?? f.rect
   return s
+}
+
+/** Words at the upper left of the screen: their right and lower edge, 0 to 1. */
+export type Block = readonly [right: number, bottom: number]
+
+/** The same picture, smaller, so that what it was framed for is clear of the
+ * words: below them, or beside them where that leaves it larger. */
+export function clear(s: Shot, [right, bottom]: Block): Shot {
+  if (!s.rect || s.rect[0] >= right || s.rect[1] >= bottom) return s
+  const [l, t, r, b] = s.rect
+  const edge = Math.max(r, 0.96)
+  const [below, beside] = [(b - bottom) / (b - t), (edge - right) / (r - l)]
+  const size = Math.max(0.42, below, beside)
+  // The point that stays where it is, or goes to the edge of the screen.
+  const [fx, fy] = beside > below ? [r, (t + b) / 2] : [(l + r) / 2, b]
+  const x = beside > below ? edge : fx
+  const from = [2 * fx - 1, 1 - 2 * fy] as const
+  return {
+    ...s,
+    fov: (Math.atan(halfHeight(s.fov) / size) * 360) / Math.PI,
+    shift: [2 * x - 1 + (s.shift[0] - from[0]) * size, from[1] + (s.shift[1] - from[1]) * size],
+    rect: [x - (fx - l) * size, fy - (fy - t) * size, x + (r - fx) * size, fy + (b - fy) * size],
+  }
+}
+
+/** For a picture that goes on below the screen, as under a phone's toolbar:
+ * the shot is for the upper `share` of it. */
+export function taller(s: Shot, share: number): Shot {
+  if (share >= 1) return s
+  return { ...s, fov: (Math.atan(halfHeight(s.fov) / share) * 360) / Math.PI, shift: [s.shift[0], 1 - (1 - s.shift[1]) * share] }
 }
 
 const flat = (s: Shot): number[] => [...s.at, s.yaw, s.pitch, Math.log(s.dist), s.fov, ...s.shift, s.lens, s.focus]

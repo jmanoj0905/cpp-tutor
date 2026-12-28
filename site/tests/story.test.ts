@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { add, bezier, dot, rotate, sub } from '../src/gl/math'
 import { type Cell, type Packed, expand, walk } from '../src/player/trace'
-import { eye, project } from '../src/world/camera'
+import { eye, ground, project } from '../src/world/camera'
 import { facts } from '../src/facts'
-import { landing } from '../src/world/landing'
+import { CUTS, cutFor, landing } from '../src/world/landing'
 import { STORY } from '../src/world/memory'
 import { dark } from '../src/world/moods'
 import { CALLS, stepAt } from '../src/world/scenes/calls'
@@ -13,7 +13,7 @@ import { LIST } from '../src/world/scenes/list'
 import { ORDER, TABLE_AT, VALUES, sources } from '../src/world/scenes/table'
 import { HANDED_OVER, type Panel } from '../src/world/scenes/window'
 import { FACE, type TileSpec, type WorldState } from '../src/world/state'
-import { BEATS, type Beat, worldAt } from '../src/world/story'
+import { BEATS, type Beat, type Block, worldAt } from '../src/world/story'
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 const recorded = (id: string) => expand(JSON.parse(readFileSync(new URL(`../src/data/${id}.json`, import.meta.url), 'utf8')) as Packed)
@@ -38,8 +38,8 @@ test("the report on the page is in the app's own words", () => {
 
 test('it begins with the picture the film ends on', () => {
   // All that can be seen of it: the undersides are the page's own business.
-  const picture = ({ shot, mood, face, waves, bumps, tiles, threads, lit }: WorldState) => ({
-    ...{ shot, mood, face, waves, bumps, threads, lit },
+  const picture = ({ shot, mood, face, waves, bumps, tiles, threads, lit, veil }: WorldState) => ({
+    ...{ shot, mood, face, waves, bumps, threads, lit, veil },
     tiles: tiles.map(({ at, turn, half, up, ink, shine, glow, top, front, cell }) => ({ at, turn: Math.abs(turn as number), half, up, ink, shine, glow, top, front, cell })),
   })
   for (const a of aspects) expect(picture(worldAt(0, a))).toEqual(picture(landing(a)))
@@ -92,10 +92,56 @@ test('the same moment is the same picture', () => {
   expect(worldAt(3.37, 1.6)).toEqual(worldAt(3.37, 1.6))
 })
 
+describe('the air behind the words', () => {
+  const words = BEATS.map((_, i): Block => [0.3 + i / 100, 0.5])
+  const veil = (u: number, a = 1.6) => worldAt(u, a, undefined, undefined, words).veil!
+  test('is thicker while they are up', () => {
+    BEATS.forEach((beat, i) => {
+      if (!i) return
+      const [right, bottom, thick] = veil(i)
+      expect([right, bottom], beat).toEqual(words[i])
+      expect(thick, beat).toBeGreaterThan(0.4)
+    })
+  })
+  test('comes and goes without a jump', () => {
+    let last = veil(0)[2]
+    for (let u = 0.01; u <= BEATS.length - 1; u += 0.01) {
+      const [right, , thick] = veil(u)
+      expect(Math.abs(thick - last), `at ${u.toFixed(2)}`).toBeLessThan(0.08)
+      // Where it is changes while it is not there.
+      if (right !== veil(u - 0.01)[0]) expect(thick, `at ${u.toFixed(2)}`).toBeLessThan(0.01)
+      last = thick
+    }
+  })
+  test('is over the same part of the landing as in the film', () => {
+    for (const a of aspects) {
+      const cut = CUTS[cutFor(a)]
+      const page = landing(a)
+      const film = landing(cut.aspect)
+      const spot = ground(film.shot, cut.aspect, film.veil![0] * 2 - 1, 1 - film.veil![1] * 2, 0)!
+      const [x, y] = project(page.shot, a, spot)
+      expect((x + 1) / 2).toBeCloseTo(page.veil![0], 6)
+      expect((1 - y) / 2).toBeCloseTo(page.veil![1], 6)
+    }
+  })
+})
+
 describe('the story of three ints', () => {
   test('an int turned over is its four bytes', () => {
     expect(shown(marked(at('int'), STORY.cells[0])!)).toBe(STORY.bytes)
     expect(shown(marked(at('copy'), STORY.cells[0])!)).toBe('10')
+  })
+
+  test('one int is all there is until something points at it', () => {
+    for (const a of [1.6, 0.46]) {
+      const s = at('int', a)
+      expect(tops(s)).toEqual([STORY.bytes, '20', '30'])
+      expect(s.threads.filter((t) => t.to > 0)).toEqual([])
+      // Both are back before the next beat has its words.
+      const next = at('copy', a, -0.05)
+      expect(tops(next).slice(3)).toEqual(['p', 'best'])
+      expect(next.threads.map((t) => t.to)).toEqual([1, 1])
+    }
   })
 
   test('best lands on the int p points at, then on the next but one', () => {
@@ -150,6 +196,37 @@ test('what a beat is about stays on the screen, whatever its shape', () => {
           expect(Math.abs(y), `${beat} ${t.front?.text} at ${a}`).toBeLessThan(0.97)
         }
       }
+})
+
+test('what a beat is about makes room for its words', () => {
+  // A small phone, where they take up two thirds of the screen.
+  const words = BEATS.map((): Block => [0.94, 0.66])
+  for (const beat of ['list', 'calls', 'table', 'made', 'maker', 'download'] as const) {
+    const s = worldAt(BEATS.indexOf(beat), 0.68, undefined, undefined, words)
+    for (const t of beat === 'calls' ? callsIn(s) : s.tiles) {
+      const [x, y] = project(s.shot, 0.68, t.at)
+      expect((1 - y) / 2, `${beat} ${t.front?.text}`).toBeGreaterThan(0.64)
+      expect(Math.max(Math.abs(x), -y), `${beat} ${t.front?.text}`).toBeLessThan(0.97)
+    }
+  }
+  // Both pointers are whole below the report, and so is the place they point at.
+  const under = worldAt(BEATS.indexOf('error'), 0.56, undefined, undefined, BEATS.map((): Block => [0.94, 0.58]))
+  for (const t of under.tiles) {
+    // Of the ints only the holes are left, level with the ground.
+    if (!t.top && t.cell?.[0] !== 3) continue
+    const [x, y] = project(under.shot, 0.56, t.top ? [t.at[0], t.at[1] + t.half![1], t.at[2] - t.half![2]] : [t.at[0], 0, t.at[2]])
+    expect([(1 - y) / 2 > 0.58, y > -0.97, Math.abs(x) < 0.97], t.top?.text ?? 'the hole').toEqual([true, true, true])
+  }
+  // The threads that come in from the side pass below them too.
+  const low = BEATS.map((): Block => [0.4, 0.46])
+  const write = worldAt(BEATS.indexOf('write'), 2.16, undefined, undefined, low)
+  for (const t of write.threads)
+    for (let k = 0; k <= 20; k++) {
+      const [x, y] = project(write.shot, 2.16, bezier(t.curve, k / 20))
+      if (Math.abs(x) < 1 && (x + 1) / 2 < 0.42) expect((1 - y) / 2).toBeGreaterThan(0.45)
+    }
+  // The landing is where the film ends, whatever the words do.
+  expect(worldAt(0, 0.68, undefined, undefined, words).shot).toEqual(worldAt(0, 0.68).shot)
 })
 
 describe('the list', () => {

@@ -26,9 +26,17 @@ describe.each(cuts)('the %s film', (cut) => {
       expect(s.threads).toEqual(page.threads)
       expect(s.calm).toEqual(page.calm)
       expect(s.lit).toEqual(page.lit)
+      expect(s.veil).toEqual(page.veil)
       const numbers = (x: typeof s.shot) => [...x.at, x.yaw, x.pitch, x.dist, x.fov, ...x.shift, x.lens, x.focus]
       numbers(s.shot).forEach((v, i) => expect(v).toBeCloseTo(numbers(page.shot)[i]!, 6))
     }
+  })
+
+  test("the air thickens as the page's words come in", () => {
+    const thick = (t: number) => filmState(t, cut).veil?.[2] ?? 0
+    expect(thick(FILM.words - 0.3)).toBe(0)
+    expect(thick(FILM.words + 0.4)).toBeGreaterThan(0.1)
+    expect(thick(FILM.join - 0.02)).toBeCloseTo(landing(aspect).veil![2], 6)
   })
 
   test('the thread comes down on the first cell', () => {

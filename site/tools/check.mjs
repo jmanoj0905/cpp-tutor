@@ -185,6 +185,142 @@ check('sound: a step in the player is a tile', { path: '#try', before: counting 
   yes((await page.evaluate(() => window.played)) > before, 'Nothing was heard')
 })
 
+// The words
+
+const STORY = ['landing', 'int', 'copy', 'move', 'write', 'free', 'error', 'nodes', 'list', 'reverse', 'calls', 'table', 'window', 'try', 'made', 'film', 'maker', 'download']
+/** Scrolls to where a beat is in place. */
+const to = (page, beat) =>
+  page.evaluate((b) => {
+    const e = document.querySelector(`[data-beat=${b}]`)
+    const room = e.offsetHeight - e.firstElementChild.offsetHeight
+    scrollTo({ top: e.offsetTop + Math.max(0, room) / 2, behavior: 'instant' })
+  }, beat)
+
+/** Every line of text that is up now: where it is, its colour, and how much
+ * contrast it needs. */
+const lines = (page) =>
+  page.evaluate(() => {
+    const found = []
+    for (const root of document.querySelectorAll('.bar, .beat.up .words, .reel')) {
+      const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+      while (texts.nextNode()) {
+        const e = texts.currentNode.parentElement
+        if (!texts.currentNode.data.trim() || !e.checkVisibility({ visibilityProperty: true })) continue
+        const { color, fontSize, fontWeight } = getComputedStyle(e)
+        // The other side of a tile.
+        if (e.matches('.tile > span + span')) continue
+        let seen = 1
+        for (let p = e; p !== root.parentElement; p = p.parentElement) seen *= +getComputedStyle(p).opacity
+        const range = document.createRange()
+        range.selectNodeContents(texts.currentNode)
+        for (const r of range.getClientRects()) {
+          const large = parseFloat(fontSize) >= 24 || (parseFloat(fontSize) >= 18.6 && +fontWeight >= 700)
+          if (r.width > 2) found.push({ text: texts.currentNode.data.trim().slice(0, 40), at: [r.left, r.top, r.right, r.bottom].map(Math.round), color: color.match(/[\d.]+/g).map(Number), seen, need: large ? 3 : 4.5 })
+        }
+      }
+    }
+    return found
+  })
+/** For each line, the share of what is behind it that it does not stand out from. */
+const unreadable = async (page, all) => {
+  const style = await page.addStyleTag({
+    content: '*, *::before, *::after, ::marker { color: transparent !important; text-decoration-color: transparent !important; border-color: transparent !important; transition: none !important } .bar svg { fill: transparent !important }',
+  })
+  const picture = (await page.screenshot({ scale: 'css' })).toString('base64')
+  await style.evaluate((s) => s.remove())
+  return page.evaluate(
+    async ([picture, all]) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${picture}`)).blob())
+      const paper = new OffscreenCanvas(image.width, image.height).getContext('2d', { willReadFrequently: true })
+      paper.drawImage(image, 0, 0)
+      const linear = (v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+      const light = ([r, g, b]) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+      return all.map(({ text, at: [l, t, r, b], color, seen, need }) => {
+        const [x, y] = [Math.max(0, l), Math.max(0, t)]
+        const [w, h] = [Math.min(image.width, r) - x, Math.min(image.height, b) - y]
+        if (w < 1 || h < 1) return { text, bad: 0 }
+        const { data } = paper.getImageData(x, y, w, h)
+        let bad = 0
+        for (let i = 0; i < data.length; i += 4) {
+          const back = [data[i], data[i + 1], data[i + 2]]
+          const front = back.map((v, c) => v + (color[c] - v) * seen * (color[3] ?? 1))
+          const [p, q] = [light(back), light(front)]
+          if ((Math.max(p, q) + 0.05) / (Math.min(p, q) + 0.05) < need) bad++
+        }
+        return { text, bad: bad / (data.length / 4) }
+      })
+    },
+    [picture, all],
+  )
+}
+
+for (const size of [[1440, 900], [1280, 633], [2560, 1080], [1024, 768], [768, 1024], [390, 844], [375, 553], [844, 390]])
+  check(`words can be read on the picture, ${size.join(' by ')}`, { size, ...(size[0] < 900 && { isMobile: true, hasTouch: true }) }, async (page) => {
+    await live(page)
+    const poor = []
+    for (const beat of STORY) {
+      await to(page, beat)
+      await upOn(page, beat)
+      await page.waitForTimeout(1700)
+      for (const { text, bad } of await unreadable(page, await lines(page))) if (bad > LOST) poor.push(`${beat}: ${Math.round(bad * 100)}% behind "${text}"`)
+    }
+    if (poor.length) throw new Wrong(poor.join('\n    '))
+  })
+/** This much may be behind a line that it does not stand out from: a seam of
+ * the field, or a thread that passes. */
+const LOST = 0.05
+
+// The smallest is a laptop's window, four times as large as normal.
+for (const size of [[1280, 633], [844, 340], [640, 360], [375, 553], [320, 480], [320, 180]])
+  check(`words can all be reached, ${size.join(' by ')}`, { size }, async (page) => {
+    await live(page)
+    const missed = await page.evaluate(async () => {
+      const missed = []
+      const frame = () => new Promise((done) => requestAnimationFrame(done))
+      for (const beat of document.querySelectorAll('.beat')) {
+        const texts = document.createTreeWalker(beat.querySelector('.words'), NodeFilter.SHOW_TEXT)
+        const all = []
+        while (texts.nextNode()) if (texts.currentNode.data.trim() && texts.currentNode.parentElement.checkVisibility()) all.push(texts.currentNode)
+        const seen = new Set()
+        const range = document.createRange()
+        const end = beat.offsetTop + beat.offsetHeight
+        for (let y = Math.max(0, beat.offsetTop - innerHeight / 2); y < end; y += 30) {
+          scrollTo({ top: y, behavior: 'instant' })
+          await frame()
+          if (!beat.matches('.up')) continue
+          const under = document.querySelector('.bar').getBoundingClientRect().bottom
+          for (const t of all) {
+            range.selectNodeContents(t)
+            // A line's box is higher than its letters.
+            ;[...range.getClientRects()].forEach((r, i) => r.top + r.height * 0.15 >= under && r.bottom - r.height * 0.15 <= innerHeight && seen.add(`${all.indexOf(t)} ${i}`))
+          }
+        }
+        for (const t of all) {
+          range.selectNodeContents(t)
+          for (let i = 0; i < range.getClientRects().length; i++) if (!seen.has(`${all.indexOf(t)} ${i}`)) missed.push(`${beat.dataset.beat}: line ${i + 1} of "${t.data.trim().slice(0, 40)}"`)
+        }
+      }
+      return missed
+    })
+    if (missed.length) throw new Wrong(missed.join('\n    '))
+  })
+
+for (const reducedMotion of ['no-preference', 'reduce'])
+  check(`words and all else fit the width of the screen${reducedMotion === 'reduce' ? ', with still pictures' : ''}`, { reducedMotion }, async (page) => {
+    for (const width of [320, 360, 390, 481, 768, 821, 989, 1024, 1440, 2560]) {
+      await page.setViewportSize({ width, height: 800 })
+      await page.waitForTimeout(250)
+      const wide = await page.evaluate(() => {
+        const over = [...document.querySelectorAll('.bar *, .words, .words *, .player-place, .reel *')].filter((e) => {
+          const r = e.getBoundingClientRect()
+          return r.width && e.checkVisibility() && (r.right > innerWidth + 1 || r.left < -1)
+        })
+        return [document.documentElement.scrollWidth, ...over.map((e) => `${e.tagName}.${e.className}: ${e.textContent.trim().slice(0, 30)}`)]
+      })
+      equal(wide, [width], `At ${width} pixels`)
+    }
+  })
+
 // The run
 
 let failed = 0

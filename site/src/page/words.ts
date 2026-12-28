@@ -1,5 +1,6 @@
 /** The blocks of words: each comes up when its beat is in place. */
 
+import type { Block } from '../world/camera'
 import { spoken } from './scroll'
 
 /** Numbers everything in a block in the order it is read, headings word by
@@ -36,6 +37,33 @@ export function prepare(words: HTMLElement): void {
       ]),
     )
   }
+}
+
+/** How much of the screen the words of each beat take: their right and lower
+ * edge, 0 to 1. */
+export function blocks(beats: readonly HTMLElement[], width: number, height: number): Block[] {
+  const range = document.createRange()
+  return beats.map((beat) => {
+    const words = beat.querySelector<HTMLElement>('.words')!
+    const { top } = words.parentElement!.getBoundingClientRect()
+    let [right, bottom] = [0, 0]
+    const add = (r: DOMRect) => {
+      if (!r.width) return
+      right = Math.max(right, r.right)
+      bottom = Math.max(bottom, r.bottom - top)
+    }
+    // Lines of text are often shorter than the box they are in.
+    const texts = document.createTreeWalker(words, NodeFilter.SHOW_TEXT)
+    while (texts.nextNode()) {
+      // What opens lies over the picture: nothing moves for it.
+      if (texts.currentNode.parentElement!.matches('details p')) continue
+      range.selectNodeContents(texts.currentNode)
+      for (const r of range.getClientRects()) add(r)
+    }
+    for (const e of words.querySelectorAll('.tile, .report')) add(e.getBoundingClientRect())
+    // And a little air.
+    return [right / width, bottom / height + 0.015]
+  })
 }
 
 export class Words {

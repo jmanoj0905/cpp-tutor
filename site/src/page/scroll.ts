@@ -26,10 +26,12 @@ export function spoken(i: number, u: number, n: number, tall: boolean): boolean 
   return (d > (tall ? -0.24 : -0.3) || i === 0) && (d < (tall ? 0.26 : 0.36) || i === n - 1)
 }
 
-/** Where each beat rests. What is held stays in view while its beat goes by. */
+/** Where each beat rests: in the middle of the time it is held. What is higher
+ * than the screen goes by first. */
 export function measure(beats: readonly HTMLElement[], screen: number): Rest[] {
   return beats.map((b) => {
-    const [top, room] = [b.offsetTop, b.offsetHeight - (b.firstElementChild as HTMLElement).offsetHeight]
-    return room > 1 ? [top + room / 2, top + room / 2] : [top, top + Math.max(0, b.offsetHeight - screen)]
+    const [top, held] = [b.offsetTop, (b.firstElementChild as HTMLElement).offsetHeight]
+    const [over, wait] = [held - screen, (b.offsetHeight - held) / 2]
+    return over > 1 ? [top, top + over + wait] : [top + wait, top + wait]
   })
 }

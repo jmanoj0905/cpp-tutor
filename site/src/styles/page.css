@@ -10,7 +10,16 @@
   --settle: cubic-bezier(0.16, 1, 0.3, 1);
   --screen: 100vh;
   --screen: 100svh;
+  /* The words share the screen with the picture: a low window has less room
+   * for them. Down from the top, and sizes. */
+  --down: clamp(76px, 22vh - 68px, 190px);
+  --h1: clamp(44px, min(6.1vw, 11vh), 118px);
+  --h2: clamp(34px, min(4.5vw, 8.6vh), 84px);
+  --text: clamp(17px, 1.32vw, 23px);
+  --gap: clamp(16px, min(1.9vw, 3.2vh), 34px);
 }
+/* `--back` is the sky of the live world, so that nothing shows where the page
+ * ends and the browser begins. */
 html {
   background: var(--back);
   color: var(--on);
@@ -69,15 +78,15 @@ h2 {
   margin-left: -0.04em;
 }
 h1 {
-  font-size: clamp(44px, 6.1vw, 118px);
+  font-size: var(--h1);
 }
 h2 {
-  font-size: clamp(36px, 4.5vw, 84px);
+  font-size: var(--h2);
 }
 .words p,
 .words li,
 summary {
-  font-size: clamp(17px, 1.32vw, 23px);
+  font-size: var(--text);
   line-height: 1.45;
   letter-spacing: -0.01em;
   text-wrap: pretty;
@@ -89,7 +98,7 @@ summary {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: clamp(18px, 1.9vw, 34px);
+  gap: var(--gap);
 }
 
 /* The line of the program that runs, as the app marks it. */
@@ -105,7 +114,6 @@ summary {
 }
 .line b {
   font-weight: 400;
-  opacity: 0.72;
   padding-right: 0.9em;
   border-right: 1px dotted;
 }
@@ -215,6 +223,15 @@ button {
   width: 22px;
   fill: currentColor;
 }
+.brand span {
+  white-space: nowrap;
+}
+@media (max-width: 359px) {
+  .brand span {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
 .bar nav {
   display: flex;
   gap: inherit;
@@ -282,6 +299,7 @@ button {
 }
 /* The film fills the screen like the live world does: src/world/landing.ts. */
 .world video {
+  height: var(--screen);
   object-fit: cover;
   object-position: 55% 88%;
   transition:
@@ -325,7 +343,7 @@ button {
   display: flex;
   align-items: flex-start;
   min-height: var(--screen);
-  padding: clamp(92px, 14.5vh, 190px) var(--edge) 40px;
+  padding: var(--down) var(--edge) 40px;
 }
 .held > .words {
   position: relative;
@@ -333,7 +351,7 @@ button {
 }
 #top .words {
   width: min(64%, 1080px);
-  gap: clamp(20px, 2.2vw, 40px);
+  gap: calc(var(--gap) * 1.16);
 }
 .links {
   list-style: none;
@@ -358,16 +376,16 @@ details p {
 
 .live .beat {
   background: none;
-  height: calc(var(--screen) * var(--long, 1.65));
+  height: calc(var(--screen) * 1.65 + var(--over, 0px));
 }
-/* A link from elsewhere ends where the words are up. */
+/* A link from elsewhere ends where the words are up, or where they begin. */
 .live .beat:not([data-beat='try']) {
-  scroll-margin-top: calc(var(--screen) * (1 - var(--long, 1.65)) / 2);
+  scroll-margin-top: min(0px, var(--screen) * -0.325 + var(--over, 0px) * 99);
 }
 .live .held {
   position: sticky;
-  top: 0;
-  height: var(--screen);
+  top: calc(var(--over, 0px) * -1);
+  height: calc(var(--screen) + var(--over, 0px));
 }
 .live .still {
   display: none;
@@ -489,7 +507,7 @@ details p {
   display: flex;
   justify-content: center;
   align-items: flex-end;
-  padding: 0 var(--edge) max(26px, env(safe-area-inset-bottom));
+  padding: 0 var(--edge) max(clamp(10px, 4vh - 10px, 26px), env(safe-area-inset-bottom));
   color: var(--on);
   transition: color 0.5s;
   pointer-events: none;
@@ -556,17 +574,59 @@ html:not(.film) .skip,
 
 /* Tall screens: the words are above the picture. */
 @media (max-aspect-ratio: 1099/1000) {
-  .held {
-    padding-top: max(82px, 11svh);
+  :root {
+    --down: max(82px, 11vh);
+    --down: max(82px, 11svh);
+    --h1: clamp(30px, min(10vw, 9vh), 104px);
+    --h2: clamp(30px, min(9.3vw, 7vh), 80px);
+    --text: clamp(17px, 2.3vw, 23px);
   }
   .held > .words,
   #top .words {
-    width: min(100%, 720px);
+    width: min(100%, 44em);
+  }
+  /* What opens lies over the picture. */
+  details p {
+    padding: 12px 14px;
+    border-radius: 8px;
+    background: var(--back);
   }
 }
-@media (max-aspect-ratio: 1099/1000) {
-  h1 br {
+/* The smallest phones have no room for more than the headline and what to do. */
+@media (max-aspect-ratio: 1099/1000) and (max-height: 600px) {
+  .live #top p:not(.do) {
     display: none;
+  }
+}
+/* A phone on its side, or a page made much larger: the words are beside the
+ * picture. */
+@media (min-aspect-ratio: 1100/1000) and (max-height: 480px) {
+  :root {
+    --down: 62px;
+    --h1: 36px;
+    --h2: 28px;
+    --text: 15px;
+    --gap: 12px;
+  }
+  .live .beat:not([data-beat='try']) .words {
+    width: 40%;
+  }
+  .live #top p:not(.do) {
+    display: none;
+  }
+  .do {
+    gap: 10px 20px;
+  }
+  .tile > span {
+    padding: 0.75em 1.1em;
+  }
+  .reel .replay {
+    padding: 5px 12px;
+    font-size: 13px;
+  }
+  .words .report {
+    padding: 9px 12px 10px;
+    font-size: 11px;
   }
 }
 @media (min-width: 990px) {

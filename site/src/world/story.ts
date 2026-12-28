@@ -2,9 +2,9 @@
 
 import { type V3, clamp, lerp, mix3, scale } from '../gl/math'
 import { RED } from './cast'
-import { type Key, type Shot, eye, ground, mixShot, shotPath } from './camera'
+import { type Block, type Key, type Shot, clear, eye, ground, mixShot, shotPath } from './camera'
 import { ease, seg } from './clock'
-import { type Cut, cutFor, layoutOf, litBy } from './landing'
+import { type Cut, MIST, cutFor, landingVeil, layoutOf, litBy } from './landing'
 import { type Mood, dark, mixMood, pink, white } from './moods'
 import { type Part, together } from './part'
 import { CALLS_AT, calls, callsShot } from './scenes/calls'
@@ -23,6 +23,7 @@ export const BEATS = [
   'made', 'film', 'maker', 'download',
 ] as const
 export type Beat = (typeof BEATS)[number]
+export type { Block }
 
 /** The visitor's pointer: where on the screen, -1 to 1, and how much it counts. */
 export interface Touch {
@@ -72,12 +73,12 @@ function day(u: number, shot: Shot): Pick<WorldState, 'face' | 'waves' | 'mood'>
   return { face, mood, waves, night, field }
 }
 
-const paths = new Map<number, (u: number) => Shot>()
+const paths = new Map<number, { words: readonly Block[] | undefined; at: (u: number) => Shot }>()
 
 /** The camera stops at each beat, and is never quite still there. */
-function path(aspect: number): (u: number) => Shot {
+function path(aspect: number, words?: readonly Block[]): (u: number) => Shot {
   const known = paths.get(aspect)
-  if (known) return known
+  if (known && known.words === words) return known.at
   const cut = cutFor(aspect)
   const shots = [
     ...pointerShots(cut, aspect),
@@ -87,7 +88,7 @@ function path(aspect: number): (u: number) => Shot {
     ...windowShots(cut, aspect),
     ...madeShots(cut, aspect),
     grinShot(cut, aspect),
-  ]
+  ].map((shot, i) => (words?.[i] ? clear(shot, words[i]) : shot))
   const keys: Key[] = [{ u: 0.06, shot: shots[0]! }]
   shots.forEach((shot, i) => {
     if (i) keys.push({ u: i - 0.16, shot }, { u: i + 0.24, shot: { ...shot, dist: shot.dist * 0.965, yaw: shot.yaw + 0.025 } })
@@ -98,8 +99,22 @@ function path(aspect: number): (u: number) => Shot {
   keys.sort((p, q) => p.u - q.u)
   const p = shotPath(keys)
   if (paths.size > 8) paths.clear()
-  paths.set(aspect, p)
+  paths.set(aspect, { words, at: p })
   return p
+}
+
+/** Where the words are when nobody has measured them. */
+const SPACE: Record<Cut, Block> = { wide: [0.44, 0.48], tall: [0.94, 0.36] }
+
+/** The air is thicker behind the words while they are up. */
+function veil(u: number, aspect: number, words?: readonly Block[]): WorldState['veil'] {
+  const i = Math.round(u)
+  const up = seg(u, i - 0.46, i - 0.16) * (1 - seg(u, i + 0.3, i + 0.48))
+  if (!i) {
+    const [right, bottom, thick] = landingVeil(aspect)
+    return [right, bottom, thick * ease.inOut(1 - seg(u, 0.3, 0.48))]
+  }
+  return [...(words?.[i] ?? SPACE[cutFor(aspect)]), MIST * ease.inOut(up)]
 }
 
 /** What the shadows cover follows what the camera looks at. */
@@ -129,10 +144,11 @@ function lit(u: number, cut: Cut): WorldState['lit'] {
   return now[1]
 }
 
-/** `panel`: where on the screen the page's own player is. */
-export function worldAt(u: number, aspect: number, touch?: Touch, panel?: Panel): WorldState {
+/** `panel`: where on the screen the page's own player is. `words`: how much of
+ * it the words of each beat take. */
+export function worldAt(u: number, aspect: number, touch?: Touch, panel?: Panel, words?: readonly Block[]): WorldState {
   const cut = cutFor(aspect)
-  let shot = path(aspect)(u)
+  let shot = path(aspect, words)(u)
   const { night, field, ...light } = day(u, shot)
   const parts: Part[] = []
   if (u < 6.9) parts.push(pointers(u, cut, field, night))
@@ -169,5 +185,5 @@ export function worldAt(u: number, aspect: number, touch?: Touch, panel?: Panel)
     lerp(1 + 0.4 * row + 0.1 * down, near, paper),
     lerp(1 + 0.4 * row - 0.37 * down, far, paper),
   ]
-  return { shot, air, ...light, ...things, bumps, lit: lit(u, cut), slab: appWindow(u, shot, aspect, cut, panel) }
+  return { shot, air, veil: veil(u, aspect, words), ...light, ...things, bumps, lit: lit(u, cut), slab: appWindow(u, shot, aspect, cut, panel) }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { type Shot, coverShot, eye, frameShot, ground, project, shotPath } from '../src/world/camera'
+import { type Shot, clear, coverShot, eye, frameShot, ground, project, shotPath, taller } from '../src/world/camera'
 import type { V3 } from '../src/gl/math'
 import { Follow, ease, seg } from '../src/world/clock'
 
@@ -60,6 +60,59 @@ describe('frameShot puts the box in its part of the screen', () => {
     // And fills it one way or the other.
     expect(Math.max((x1 - x0) / (rect[2] - rect[0]), (y1 - y0) / (rect[3] - rect[1]))).toBeGreaterThan(0.98)
   })
+})
+
+describe('clear moves a framed box below the words that would lie on it', () => {
+  const box: [V3, V3] = [[1.5, 0, -1.5], [4.5, 0.8, -0.5]]
+  const rect = [0.1, 0.4, 0.95, 0.9] as const
+  const within = (s: Shot, aspect: number) => {
+    const at = Array.from({ length: 8 }, (_, i) => project(s, aspect, [box[i & 1]![0], box[(i >> 1) & 1]![1], box[(i >> 2) & 1]![2]]))
+    return [Math.min(...at.map((p) => (p[0] + 1) / 2)), Math.min(...at.map((p) => (1 - p[1]) / 2)), Math.max(...at.map((p) => (p[0] + 1) / 2)), Math.max(...at.map((p) => (1 - p[1]) / 2))] as const
+  }
+  test.each([0.46, 0.6, 1.33, 2.4])('aspect %s', (aspect) => {
+    const s = frameShot({ box, rect, yaw: 0.2, pitch: 0.5, fov: 30 }, aspect)
+    const [l, t, r, b] = within(clear(s, [0.6, 0.6]), aspect)
+    expect(t).toBeGreaterThan(0.6 - 0.001)
+    expect(l).toBeGreaterThan(rect[0] - 0.01)
+    expect(r).toBeLessThan(rect[2] + 0.01)
+    expect(b).toBeLessThan(rect[3] + 0.01)
+    // Still as large as it can be, and from the same place.
+    expect(eye(clear(s, [0.6, 0.6]))).toEqual(eye(s))
+  })
+  test('goes beside them instead where that leaves it larger', () => {
+    // A phone on its side: the words are as high as the screen.
+    const s = frameShot({ box, rect, yaw: 0.2, pitch: 0.5, fov: 30 }, 2.16)
+    const [l0, , r0] = within(s, 2.16)
+    const [l, t, r, b] = within(clear(s, [0.4, 0.97]), 2.16)
+    expect(l).toBeGreaterThan(0.4)
+    expect(r).toBeLessThan(0.98)
+    expect(t).toBeGreaterThan(rect[1] - 0.01)
+    expect(b).toBeLessThan(rect[3] + 0.01)
+    expect((r - l) / (r0 - l0)).toBeGreaterThan(0.6)
+  })
+  test('leaves it alone when they are beside it, or above', () => {
+    const s = frameShot({ box, rect, yaw: 0.2, pitch: 0.5, fov: 30 }, 1.6)
+    expect(clear(s, [0.09, 0.9])).toBe(s)
+    expect(clear(s, [0.8, 0.39])).toBe(s)
+    expect(clear(shot, [0.8, 0.9])).toBe(shot)
+  })
+  test('keeps it large enough to see', () => {
+    const s = frameShot({ box, rect, yaw: 0.2, pitch: 0.5, fov: 30 }, 0.6)
+    const [, t, , b] = within(clear(s, [0.9, 0.99]), 0.6)
+    const [, t0, , b0] = within(s, 0.6)
+    expect((b - t) / (b0 - t0)).toBeGreaterThan(0.35)
+  })
+})
+
+test('taller shows the same picture in the upper part of a taller one', () => {
+  for (const share of [0.88, 0.95, 1]) {
+    const t = taller(shot, share)
+    for (const p of points) {
+      const [a, b] = [project(shot, 0.59, p), project(t, 0.59 * share, p)]
+      expect(b[0]).toBeCloseTo(a[0], 6)
+      expect((1 - b[1]) / 2).toBeCloseTo(((1 - a[1]) / 2) * share, 6)
+    }
+  }
 })
 
 describe('shotPath', () => {

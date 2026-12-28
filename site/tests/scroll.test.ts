@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { clockAt, scrollFor, spoken } from '../src/page/scroll'
+import { clockAt, measure, scrollFor, spoken } from '../src/page/scroll'
 
 /** Where each beat rests: the third is longer than the screen. */
 const rests = [[0, 0], [900, 900], [2100, 2500], [3100, 3100]] as const
@@ -52,5 +52,22 @@ describe('which words are up', () => {
   test('the first and the last stay to the ends of the page', () => {
     expect(spoken(0, 0, 17, true)).toBe(true)
     expect(spoken(16, 16, 17, true)).toBe(true)
+  })
+})
+
+describe('where the beats rest', () => {
+  const beat = (offsetTop: number, offsetHeight: number, held: number) =>
+    ({ offsetTop, offsetHeight, firstElementChild: { offsetHeight: held } }) as unknown as HTMLElement
+  test('in the middle of the time they are held', () => {
+    expect(measure([beat(0, 1650, 1000), beat(1650, 1650, 1000)], 1000)).toEqual([[325, 325], [1975, 1975]])
+    // A phone whose toolbar is away has more screen than the words were given.
+    expect(measure([beat(0, 1650, 1000)], 1080)).toEqual([[325, 325]])
+  })
+  test('for as long as it takes to read words that are higher than the screen', () => {
+    expect(measure([beat(1000, 1950, 1300)], 1000)).toEqual([[1000, 1625]])
+  })
+  test('all the while a section goes by that nothing holds', () => {
+    expect(measure([beat(1000, 2400, 2400)], 1000)).toEqual([[1000, 2400]])
+    expect(measure([beat(1000, 1000, 1000)], 1000)).toEqual([[1000, 1000]])
   })
 })

@@ -28,7 +28,7 @@ export const FULL: Quality = { samples: 4, lens: true, bloom: true, shadow: 2048
 export const BEST: Quality = { ...FULL, shadow: 4096, room: 40000 }
 export const LIGHT: Quality = { samples: 4, lens: false, bloom: false, shadow: 1024, room: 5000, still: 0 }
 
-const FRAME_VECTORS = 25 + 8 + MAX_LINES + MAX_GLOWS + MAX_OCCLUDERS
+const FRAME_VECTORS = 26 + 8 + MAX_LINES + MAX_GLOWS + MAX_OCCLUDERS
 const TILE_FLOATS = 48
 const THREAD_FLOATS = 20
 const MAX_TILES = 160
@@ -359,6 +359,7 @@ export class Renderer {
     put(mood.skyLow, mood.exposure)
     put(mood.skyHigh, mood.vignette)
     put([...mist(s), mood.overhead], 0)
+    put(s.veil ?? [0, 0, 0], this.width / this.height)
     put(mood.domeLow, 0)
     put(mood.domeHigh, 0)
     put(key, mood.keySoft * soft * (12 / size))

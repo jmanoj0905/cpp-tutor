@@ -4,6 +4,7 @@
 import glyphsUrl from '../assets/glyphs.png'
 import { FULL, LIGHT, Renderer } from '../render/renderer'
 import { loadShots } from '../render/shots'
+import { type Block, taller } from '../world/camera'
 import { Follow, ease } from '../world/clock'
 import type { WorldState } from '../world/state'
 import type { Panel } from '../world/scenes/window'
@@ -37,6 +38,10 @@ export class Stage {
   private shots = false
   /** Where on the screen the page's own player is, for the window to go to. */
   panel: () => Panel | undefined = () => undefined
+  /** How much of the screen the words of each beat take. */
+  words: readonly Block[] | undefined
+  /** How much of the picture is on the screen: a phone's toolbar hides the rest. */
+  share: () => number = () => 1
   /** Called whenever a new picture is up: where the clock is, and what it shows. */
   drawn: (u: number, state: WorldState) => void = () => {}
   private readonly rested: (() => void)[] = []
@@ -153,7 +158,11 @@ export class Stage {
       this.stale = false
       this.fit(now)
       for (const p of parts) p.step(dt)
-      this.state = worldAt(this.clock.value, this.renderer.aspect, { x: this.x.value, y: this.y.value, force: this.force.value }, this.panel())
+      const share = this.share()
+      const touch = { x: this.x.value, y: this.y.value, force: this.force.value }
+      const world = worldAt(this.clock.value, this.renderer.aspect / share, touch, this.panel(), this.words)
+      const [right, bottom, thick] = world.veil!
+      this.state = { ...world, shot: taller(world.shot, share), veil: [right, bottom * share, thick] }
       this.renderer.live(this.state)
       this.drawn(this.clock.value, this.state)
       this.shown = 0
