@@ -152,9 +152,6 @@ pub enum Notice {
 const NOTICE_AFTER: Duration = Duration::from_millis(300);
 #[derive(Default)]
 pub struct Panels {
-    /// The content height of the region under stdout (tabs and memory) as
-    /// last drawn, which the column's flex sizing shrinks with stdout.
-    pub below: Option<f32>,
     pub view: View,
     pub tree_mode: TreeMode,
     /// `treeSeen`: the Call Tree tab has been opened this trace, which
@@ -839,6 +836,7 @@ impl AppState {
         match id {
             "palette" => self.act(Action::TogglePalette),
             "index-marks" => self.settings.index_marks = !self.settings.index_marks,
+            "internals" => self.settings.show_internals = !self.settings.show_internals,
             "help" => self.act(Action::ToggleHelp),
             _ => self.perform(id),
         }

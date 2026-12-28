@@ -9,13 +9,12 @@ use super::editor_pane::{self, Editor};
 use crate::{
     edit,
     run::RunState,
-    scene::{FontSpec, Line, NodeStyle},
+    scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     settings::LineNumbers,
     state::AppState,
     theme::{css_text, dots, dotted, dotted_in, Theme as T},
 };
 use eframe::egui::{text::CCursor, *};
-use engine::steps::Event;
 use layout::code::{self as geo, Gutter, Tag};
 
 /// What the gutter and the line decorations show.
@@ -144,9 +143,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             _ => vec![],
         },
         broke: ub,
-        last: state.run.session().is_some_and(|s| {
-            s.is_final() && index + 1 == s.rows() && s.row(index).event == Event::Return
-        }),
+        last: state
+            .run
+            .session()
+            .is_some_and(|s| crate::player::ended(s, index)),
         cursor,
         relative: state.settings.line_numbers == LineNumbers::Relative,
     };
@@ -469,6 +469,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         );
         let mut toggled = None;
         let mut over = None;
+        // The line under the pointer, when it does not fit.
+        let mut cut: Option<(String, i32)> = None;
         let mut fold = None;
         for &i in &shown {
             let folded = folds
@@ -488,7 +490,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     ui.painter().circle_filled(at, r, T::BLUE);
                 }
             }
-            if let Some(tag) = marks.tag(i) {
+            // Where the code ends, on the screen.
+            let end = row_of(i)
+                .and_then(|r| galley.rows.get(r))
+                .map_or(text_x, |r| galley_at.x + r.pos.x + r.size.x);
+            // The arrow and the tint say it too, and the code comes first.
+            let tag = marks.tag(i).filter(|t| t.rect(clip.right(), top(i), px).0 >= end + 6.);
+            if let Some(tag) = tag {
                 tag_box(ui, state, tag, clip.right(), top(i), px);
             }
             // In trace mode a click anywhere on a line (or its gutter)
@@ -501,17 +509,52 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 if line.clicked() {
                     toggled = Some(i)
                 }
-                over = over.or(line.hover_pos().filter(|p| p.x > left + g.width));
+                if let Some(at) = line.hover_pos() {
+                    if at.x > left + g.width {
+                        over = Some(at);
+                        let row = state.source.split('\n').nth(i as usize - 1);
+                        cut = row.filter(|_| end > clip.right()).map(|r| (r.trim().to_owned(), i));
+                    } else {
+                        let set = state.player.breakpoints.contains(&i);
+                        line.on_hover_text(match (set, dead.contains(&i)) {
+                            (true, true) => "The program never comes to this line. Click to remove the breakpoint",
+                            (true, false) => "Click to remove the breakpoint",
+                            _ => "Click to set a breakpoint: a place to run to",
+                        });
+                    }
+                }
             }
         }
         // A fold marker's click folds (or unfolds), and only that.
         if let Some(i) = fold {
             editor.model.folds.toggle_line(&state.source, i as usize);
         } else if let Some(i) = toggled {
-            state.player.toggle_breakpoint(i)
+            state.player.toggle_breakpoint(i);
+            let set = state.player.breakpoints.contains(&i);
+            let now = ui.input(|input| input.time);
+            ui.data_mut(|d| d.insert_temp(told_id(), Told { line: i, set, until: now + 2.5 }));
         }
         state.scene.clip(outer);
-        values_tip(ui, state, editor, over, (&galley, galley_at), px);
+        let told = ui.data(|d| d.get_temp::<Told>(told_id()));
+        let now = ui.input(|input| input.time);
+        if let Some(told) = told.filter(|t| trace && now < t.until && row_of(t.line).is_some()) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(told.until - now));
+            state.hover.clear();
+            let text = if told.set {
+                format!("Breakpoint set on line {}. Click again to remove it.", told.line)
+            } else {
+                format!("Breakpoint removed from line {}.", told.line)
+            };
+            let y = top(told.line);
+            let line = Rect::from_min_size(pos2(left + text_x, y), vec2(1., lh));
+            dark_tip(ui.ctx(), &mut state.scene, line, &[text], "code.told");
+        } else if !values_tip(ui, state, editor, over, (&galley, galley_at), px) {
+            if let Some((text, i)) = cut {
+                let line = Rect::from_min_size(pos2(left + text_x, top(i)), vec2(1., lh));
+                dark_tip(ui.ctx(), &mut state.scene, line, &[text], "code.whole");
+            }
+        }
     });
     if editor_pane::find_bar(ui, &mut editor.find, pane, matches, &mut state.scene) {
         refocus = true;
@@ -521,7 +564,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
     }
 }
 
-/// The values of the code under the pointer, in a tip under it.
+/// What a click on a line just did.
+#[derive(Clone, Copy)]
+struct Told {
+    line: i32,
+    set: bool,
+    until: f64,
+}
+fn told_id() -> Id {
+    Id::new("breakpoint-told")
+}
+
+/// The values of the code under the pointer, in a tip under it. Whether it
+/// has any.
 fn values_tip(
     ui: &Ui,
     state: &mut AppState,
@@ -529,10 +584,11 @@ fn values_tip(
     over: Option<Pos2>,
     (galley, galley_at): (&Galley, Pos2),
     px: f32,
-) {
+) -> bool {
     let session = state.run.session().cloned();
     let (Some(pos), Some(session)) = (over, session) else {
-        return state.hover.clear();
+        state.hover.clear();
+        return false;
     };
     // The nearest gap between two characters is on either side of the one
     // under the pointer.
@@ -550,50 +606,60 @@ fn values_tip(
         (folds.to_display(&state.source, source) == at).then_some((word, source, ch))
     });
     let Some((word, source, ch)) = word else {
-        return state.hover.clear();
+        state.hover.clear();
+        return false;
     };
     let before = state.source[word.start..source].chars().count();
     let index = state.player.index;
     let code = (state.lang, state.source.as_str());
     let values = state.hover.values(ui.ctx(), &session, index, code, word);
     if values.is_empty() {
-        return;
+        return false;
     }
     let at = glyph(galley, galley_at, ch - before, px);
-    let screen = ui.ctx().content_rect();
-    let tall = values.len() as f32 * 18. + 12.;
+    let lines: Vec<String> = values
+        .iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect();
+    dark_tip(ui.ctx(), &mut state.scene, at, &lines, "code.value");
+    true
+}
+
+/// `lines` in white on ink under `at`, or over it at the window's end. Their
+/// ids start with `id`.
+fn dark_tip(ctx: &Context, rec: &mut SceneRecorder, at: Rect, lines: &[String], id: &str) {
+    let screen = ctx.content_rect();
+    let tall = lines.len() as f32 * 18. + 12.;
     let (corner, pivot) = if at.bottom() + 4. + tall > screen.bottom() {
         (at.left_top() - vec2(0., 4.), Align2::LEFT_BOTTOM)
     } else {
         (at.left_bottom() + vec2(0., 4.), Align2::LEFT_TOP)
     };
-    let rec = &mut state.scene;
     Area::new(Id::new("code-values"))
         .order(Order::Tooltip)
         .interactable(false)
         .fixed_pos(corner)
         .pivot(pivot)
         .constrain_to(screen)
-        .show(ui.ctx(), |ui| {
+        .show(ctx, |ui| {
             let frame = Frame::new()
                 .fill(T::INK)
                 .inner_margin(Margin::symmetric(8, 5));
             frame.show(ui, |ui| {
                 ui.set_max_width(520.);
                 ui.spacing_mut().item_spacing.y = 2.;
-                for (k, (name, value)) in values.iter().enumerate() {
-                    let text = format!("{name} = {value}");
+                for (k, text) in lines.iter().enumerate() {
                     let font = FontSpec::mono(12.);
-                    let line = RichText::new(&text).font(font.id()).color(T::WHITE);
+                    let line = RichText::new(text).font(font.id()).color(T::WHITE);
                     let shown = ui.add(Label::new(line).selectable(false));
                     // Its first frame only takes its measure, out of sight.
                     if ui.is_sizing_pass() {
                         continue;
                     }
                     rec.node(
-                        || format!("code.value[{k}]"),
+                        || format!("{id}[{k}]"),
                         shown.rect,
-                        NodeStyle::new().fill(T::INK).text(&text, font, T::WHITE),
+                        NodeStyle::new().fill(T::INK).text(text, font, T::WHITE),
                     );
                 }
             })

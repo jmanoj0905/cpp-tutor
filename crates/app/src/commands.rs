@@ -175,6 +175,13 @@ pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Comma
         check(s.index_marks),
         "Settings",
     );
+    add(
+        "internals",
+        "Show the compiler's own variables",
+        "internals hidden range iterator",
+        check(s.show_internals),
+        "Settings",
+    );
     // Help
     add("help", "Toggle keyboard help", "shortcuts", "", "Help");
     let q = query.trim();

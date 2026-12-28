@@ -507,7 +507,7 @@ fn the_window_shows_a_sleeping_program_and_stop_keeps_its_steps() {
     assert_eq!(s.player.index + 1, s.player.len);
     assert_eq!(
         session.label(),
-        Some("Stopped by you. Trace the steps recorded so far.")
+        Some("You stopped the recording here. The program would have gone on.")
     );
     s.act(Action::Stop);
     assert!(s.editable());

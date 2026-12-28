@@ -14,13 +14,13 @@ pub use connectors::{
     UNRESOLVED_STUB,
 };
 pub use memory::{
-    advance, bad_pointer, flex_shrink, layout_memory, normal_line, shape_room, split_for,
-    value_lines, value_text, wrap_lines, wrap_words, Border, BoxLayout, ChildrenKind, Chip,
-    ChipLayout, DpChip, DpDetailLayout, DpLayout, DpSpec, FrameLayout, Glyph, InternalsLayout,
-    MarkLayout, MemoryLayout, MemoryOptions, MoreLayout, SectionLayout, ShapeDetailLayout,
-    ShapeDetailSpec, ShapeLayout, ShapeSpec, BADGE_PX, CAPTION_PX, CHIP_PX, COLLAPSE_AT,
-    CONNECTOR_W, DATA_PX, MARK_PX, SHAPE_HEAD_H, SHAPE_SCROLL_MAX, TITLE_PX, TITLE_SPACING,
-    TYPE_PX,
+    advance, bad_pointer, flex_shrink, layout_memory, most_room, normal_line, shape_room,
+    shape_zoom, split_for, value_lines, value_text, wrap_lines, wrap_words, Border, BoxLayout,
+    ChildrenKind, Chip, ChipLayout, DpChip, DpDetailLayout, DpLayout, DpSpec, FrameLayout, Glyph,
+    InternalsLayout, MarkLayout, MemoryLayout, MemoryOptions, MoreLayout, SectionLayout,
+    ShapeDetailLayout, ShapeDetailSpec, ShapeLayout, ShapeSpec, BADGE_PX, CAPTION_PX, CHIP_PX,
+    COLLAPSE_AT, CONNECTOR_W, DATA_PX, MARK_PX, SHAPE_HEAD_H, SHAPE_SCROLL_MAX, TITLE_PX,
+    TITLE_SPACING, TYPE_PX,
 };
 pub use metrics::{box_width, Metrics};
 pub mod dp;

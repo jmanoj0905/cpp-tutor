@@ -166,3 +166,26 @@ fn a_long_list_goes_on_in_the_next_line() {
     let l = layout_shape(&model, 10., |_| 44.);
     assert_eq!(l.pos["b"].y, line);
 }
+
+/// A tree wider than its room is drawn closer together.
+#[test]
+fn a_wide_tree_closes_up_before_it_is_cut() {
+    let edge = |a: usize, b: usize, slot| ShapeEdge {
+        from_id: a.to_string(),
+        to_id: b.to_string(),
+        slot,
+        cycle_back: false,
+        role: Role::Next,
+    };
+    let model = ShapeModel {
+        kind: ShapeKind::Tree,
+        groups: vec![(0..7).map(|i| i.to_string()).collect()],
+        edges: (1..7).map(|i| edge((i - 1) / 2, i, (i + 1) % 2)).collect(),
+    };
+    let free = layout_shape(&model, f32::INFINITY, |_| 44.);
+    let tight = layout_shape(&model, free.width - 1., |_| 44.);
+    assert!(tight.width < free.width, "{} {}", tight.width, free.width);
+    let mut row: Vec<f32> = (3..7).map(|i| tight.pos[&i.to_string()].x).collect();
+    row.sort_by(f32::total_cmp);
+    assert!(row.windows(2).all(|w| w[1] - w[0] >= 44. + 8. - 0.01));
+}

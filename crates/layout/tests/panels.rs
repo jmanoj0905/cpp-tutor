@@ -69,6 +69,32 @@ fn ub_panel_wraps_narrower_at_1280() {
     assert!((l.height - 217.33).abs() < 0.5, "{}", l.height);
 }
 
+/// Valgrind's own words come as a list of calls, a line each, and a long
+/// signature wraps: the box holds every line of it.
+#[test]
+fn the_detail_box_holds_all_its_lines() {
+    let height = |detail: &str| {
+        let l = ub(
+            400.,
+            &UbText {
+                title: "CRASH",
+                address: None,
+                step: "step 4",
+                meaning: "",
+                why: "",
+                detail,
+                stopped: UB_STOPPED,
+            },
+        );
+        l.detail.bottom - l.detail.top
+    };
+    let one = height("one line");
+    assert!(close(height("one\n   two\n   three"), one + 33.));
+    // 354 px hold 53 characters: this signature has no space to break at.
+    let long = format!("at\n{}", "x".repeat(60));
+    assert!(close(height(&long), one + 33.));
+}
+
 /// `.dp-header` at 304 px: the coin-change table's mode and chips shrink by
 /// their inner (content-box) bases, as Chrome does, and wrap.
 #[test]

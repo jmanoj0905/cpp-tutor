@@ -162,6 +162,7 @@ fn independent_channels_for_stack_heap_tiles_and_diagrams() {
                 });
             }
             let shapes = [ShapeSpec {
+                zoom: 1.,
                 title: "List",
                 canvas: (48. * count as f32, 42.),
                 nodes: &nodes,

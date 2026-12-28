@@ -90,7 +90,7 @@ fn visualize_step_close_overlays_stop_and_compile_error() {
             .unwrap()
             .stdout_at(s.player.index)
             .is_empty());
-        paint(&ctx, &mut s, &mut editor, vec![key(Key::Escape, false)]);
+        paint(&ctx, &mut s, &mut editor, vec![key(Key::E, true)]);
         assert!(s.editable());
         s.source = include_str!("../../../tests/fixtures/dp/compile-error.cpp").into();
     }

@@ -3,7 +3,10 @@
 //! undefined-behaviour panel (`.ub-panel`). Points, JetBrains Mono at 0.6 em
 //! per glyph; rects are relative to the origin the caller passes (or to the
 //! panel's top-left).
-use crate::{memory::wrap_lines, Rect};
+use crate::{
+    memory::{value_lines, wrap_lines},
+    Rect,
+};
 
 /// `.tabs [role="tab"]`: 12px text, `padding: 4px 12px`, a 2px bottom
 /// border; the label's line box is 16 tall.
@@ -104,7 +107,7 @@ pub fn ub(width: f32, t: &UbText) -> UbLayout {
         right: LEFT + inner,
         bottom: top + h,
     };
-    let lines = |text: &str, px: f32, w: f32| wrap_lines(text, w, px).len() as f32;
+    let lines = |text: &str, px: f32| wrap_lines(text, inner, px).len() as f32;
     let top = 1. + 10.;
     let title_w = t.title.chars().count() as f32 * (EM * 12. + 0.04 * 12.);
     let title = Rect {
@@ -125,16 +128,20 @@ pub fn ub(width: f32, t: &UbText) -> UbLayout {
     let step = small(LEFT + inner - step_w, t.step);
     let mut y = top + 18. + 6.;
     let para = |y: &mut f32, text: &str, px: f32| {
-        let r = row(*y, lines(text, px, inner) * px * 1.45);
+        let r = row(*y, lines(text, px) * px * 1.45);
         *y = r.bottom + 6.;
         r
     };
     let meaning = para(&mut y, t.meaning, 12.);
     let why = para(&mut y, t.why, 12.);
-    let detail = row(
-        y,
-        lines(t.detail, 11., inner - 2. * 8. - 2.) * 11. * 1.5 + 2. * 5. + 2.,
-    );
+    // Several lines as they come, and a signature too long for one broken.
+    let per = ((inner - 2. * 8. - 2.) / (EM * 11.) + 0.01) as usize;
+    let detail_lines: usize = t
+        .detail
+        .split('\n')
+        .map(|l| value_lines(l, per).count())
+        .sum();
+    let detail = row(y, detail_lines as f32 * 11. * 1.5 + 2. * 5. + 2.);
     y = detail.bottom + 6.;
     let stopped = para(&mut y, t.stopped, 11.);
     UbLayout {

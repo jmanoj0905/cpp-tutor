@@ -299,6 +299,7 @@ pub fn canvas(
             && selected.is_some_and(|sel| tree.nodes[id].enter_step <= sel.enter_step)
     };
     let mut clicked_node = None;
+    let (mut unnamed, mut cut) = (false, false);
     let ctx = ui.ctx().clone();
     // The levels in view, and in each the calls (and the lines down to
     // them) between the pane's sides.
@@ -391,7 +392,10 @@ pub fn canvas(
             let px = (12. * cam.zoom).max(READABLE_TEXT);
             let text = shorten(&full, TRIM.min(((r.width() - 4.) / (0.6 * px)) as usize));
             let line = 16. * px / 12.;
-            if !text.is_empty() && line <= r.height() {
+            let named = !text.is_empty() && line <= r.height();
+            unnamed |= !named;
+            cut |= current == Some(id) && (!named || text != shorten(&full, TRIM));
+            if named {
                 let f = FontSpec::mono(px);
                 let g = css_galley(&ctx, &text, f, 0., line, T::INK, None);
                 let tr = Rect::from_center_size(r.center(), vec2(g.size().x, line));
@@ -412,6 +416,55 @@ pub fn canvas(
                 hit.on_hover_text(RichText::new(full).monospace());
             }
         }
+    }
+    // Too far out to read: the call that runs has its name beside its box.
+    if unnamed {
+        let hint = "Point at a box to read its call";
+        let font = FontSpec::mono(12.);
+        let r = Rect::from_min_size(
+            view.left_bottom() + vec2(8., -24.),
+            vec2(hint.len() as f32 * 7.2 + 8., 16.),
+        );
+        p.rect_filled(r, 0., T::CODE_BG);
+        let g = css_galley(&ctx, hint, font, 0., 16., T::INK_SOFT, None);
+        let lead = vec2(4., half_leading(&ctx, font, 16.));
+        p.galley(r.min + lead, g, T::INK_SOFT);
+        rec.node(
+            || "tree.hint".into(),
+            r,
+            NodeStyle::new().text(hint, font, T::INK_SOFT),
+        );
+    }
+    let of = |id: usize| {
+        let w = world(id);
+        Rect::from_min_size(screen(w.x, w.y), vec2(w.w, w.h) * cam.zoom)
+    };
+    if let Some(id) = current.filter(|_| cut) {
+        let (r, n) = (of(id), &tree.nodes[id]);
+        let name = shorten(&call_label(n), TRIM);
+        let font = FontSpec::new(12., 700);
+        let size = vec2(name.chars().count() as f32 * 7.2 + 12., 20.);
+        // Under its box, where only lines are.
+        let most = view.max - size - vec2(4., 4.);
+        let at = pos2(r.center().x - size.x / 2., r.bottom() + 4.);
+        let at = pos2(
+            at.x.min(most.x).max(view.left() + 4.),
+            at.y.min(most.y).max(view.top() + 4.),
+        );
+        let tag = Rect::from_min_size(at, size);
+        p.rect_filled(tag, 0., T::BLUE_PALE);
+        p.rect_stroke(tag, 0., Stroke::new(1., T::BLUE), StrokeKind::Inside);
+        let g = css_galley(&ctx, &name, font, 0., 16., T::INK, None);
+        let lead = vec2(6., 2. + half_leading(&ctx, font, 16.));
+        p.galley(tag.min + lead, g, T::INK);
+        rec.node(
+            || "tree.current".into(),
+            tag,
+            NodeStyle::new()
+                .fill(T::BLUE_PALE)
+                .border(Line::solid(1., T::BLUE))
+                .text(&name, font, T::INK),
+        );
     }
     // Top right: Fit, then the site's two 28px buttons, 4px apart.
     let zoom = Rect::from_min_size(area.right_top() + vec2(-8. - 104., 8.), vec2(104., 28.));
@@ -455,9 +508,10 @@ pub fn canvas(
                 Some(None)
             } else {
                 let factor = if label == "+" { 1.25 } else { 1. / 1.25 };
-                state.camera = state
-                    .camera
-                    .zoom_at(factor, view.width() / 2., view.height() / 2.);
+                // About the call that runs, which stays where it is.
+                let mid = current.map(|id| of(id).center());
+                let mid = mid.filter(|c| view.contains(*c)).unwrap_or(view.center()) - view.min;
+                state.camera = state.camera.zoom_at(factor, mid.x, mid.y);
                 None
             }
         }

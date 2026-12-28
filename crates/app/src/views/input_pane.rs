@@ -85,7 +85,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                 .desired_width(f32::INFINITY)
                 .desired_rows((field.height() / ROW) as usize)
                 .hint_text(
-                    RichText::new("What to type while the program runs, as in: 5 1 2 3 4 5")
+                    RichText::new("Write here what the program reads, before you run it. Like this: 5 1 2 3 4 5")
                         .font(FONT.id())
                         .color(T::INK_SOFT),
                 );

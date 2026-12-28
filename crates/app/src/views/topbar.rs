@@ -66,13 +66,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState, r: Rect) {
     };
     let stopping = matches!(s.run, RunState::Streaming { stopping: true, .. });
     let (label, what, id, look) = if stopping {
-        let why = "Finishing. Esc drops the steps recorded so far";
+        let why = "Finishing. ⌘E drops the steps recorded so far";
         ("Stopping…", why, "", Look::SOLID.enabled(false))
     } else if s.run.live() {
         let why = "Stop recording and keep the steps so far";
-        ("Stop", why, "stop", Look::SOLID)
+        ("Stop", why, "dismiss", Look::SOLID)
     } else if s.run.running() {
-        ("Stop", "Stop, and edit the code", "stop", Look::SOLID)
+        ("Stop", "Stop, and edit the code", "dismiss", Look::SOLID)
     } else if s.trace() {
         ("Edit code", "Back to the editor", "stop", Look::SOLID)
     } else if s.source.trim().is_empty() {

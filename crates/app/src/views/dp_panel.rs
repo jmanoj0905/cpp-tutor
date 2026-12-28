@@ -59,8 +59,6 @@ pub struct DpPaint {
     pub indices: Vec<String>,
     pub keyed: bool,
     pub dense: bool,
-    /// The variables that point at rows and at columns.
-    pub marks: [Vec<(String, usize)>; 2],
 }
 
 fn rc(c: &[i64]) -> (usize, usize) {
@@ -305,6 +303,7 @@ pub fn prepare(
         headers: two_d && !view.keyed,
         indices: indices.clone(),
         detail: detail_spans,
+        marks: Default::default(),
     };
     let paint = DpPaint {
         cell,
@@ -315,7 +314,6 @@ pub fn prepare(
         indices,
         keyed: view.keyed,
         dense,
-        marks: Default::default(),
     };
     (spec, paint)
 }
@@ -396,54 +394,79 @@ pub fn paint(
         18.,
     );
     let chip_font = FontSpec::mono(11.);
-    let chip = |rec: &mut SceneRecorder, id: &str, rr: ERect, lines: &[String], on: bool| {
-        let hit = ui
-            .interact(rr, Id::new(("dp-chip", &d.id, id)), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        let color = if on {
-            T::BLUE
-        } else if hit.hovered() {
-            T::INK
-        } else {
-            T::INK_SOFT
-        };
-        painter.rect_filled(rr, 0., T::PANEL);
-        if on {
-            crate::theme::dotted_in(painter, rr, T::BLUE);
-        } else {
-            dotted(painter, rr);
-        }
-        for (k, line) in lines.iter().enumerate() {
-            css_text(
-                painter,
-                rr.min + vec2(7., 1. + 15.39 * k as f32),
-                line,
-                chip_font,
-                0.,
-                15.39,
-                color,
-                None,
+    let chip =
+        |rec: &mut SceneRecorder, id: &str, rr: ERect, lines: &[String], on: bool, hint: &str| {
+            let hit = ui
+                .interact(rr, Id::new(("dp-chip", &d.id, id)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(hint);
+            let color = if on {
+                T::BLUE
+            } else if hit.hovered() {
+                T::INK
+            } else {
+                T::INK_SOFT
+            };
+            painter.rect_filled(rr, 0., T::PANEL);
+            if on {
+                crate::theme::dotted_in(painter, rr, T::BLUE);
+            } else {
+                dotted(painter, rr);
+            }
+            for (k, line) in lines.iter().enumerate() {
+                css_text(
+                    painter,
+                    rr.min + vec2(7., 1. + 15.39 * k as f32),
+                    line,
+                    chip_font,
+                    0.,
+                    15.39,
+                    color,
+                    None,
+                );
+            }
+            rec.node(
+                || format!("{path}/{id}"),
+                rr,
+                NodeStyle::new()
+                    .fill(T::PANEL)
+                    .border(Line::dotted(if on { T::BLUE } else { T::INK }))
+                    .text(&joined(lines), chip_font, color),
             );
-        }
-        rec.node(
-            || format!("{path}/{id}"),
-            rr,
-            NodeStyle::new()
-                .fill(T::PANEL)
-                .border(Line::dotted(if on { T::BLUE } else { T::INK }))
-                .text(&joined(lines), chip_font, color),
-        );
-        hit.clicked()
-    };
+            hit.clicked()
+        };
     let heat_on = l.heat_lines.join(" ").ends_with("reads");
     let show_on = l.show_lines.join(" ").ends_with("order");
-    if chip(rec, "chip.heat", at(l.heat), &l.heat_lines, heat_on) {
+    let heat = if heat_on {
+        "Darker cells were read more often. Click to shade by when they were written"
+    } else {
+        "Darker cells were written later. Click to shade by how often they were read"
+    };
+    let show = if show_on {
+        "The numbers say in which order the cells were filled. Click to see their values"
+    } else {
+        "Click to see in which order the cells were filled"
+    };
+    ui.interact(at(l.mode), Id::new(("dp-mode", &d.id)), Sense::hover())
+        .on_hover_text(if l.mode_lines.concat().starts_with("top") {
+            "Filled by calls that ask for smaller answers and remember them"
+        } else {
+            "Filled by loops, from the smallest answers up"
+        });
+    if chip(rec, "chip.heat", at(l.heat), &l.heat_lines, heat_on, heat) {
         action = Some(DpAction::Heat(d.id.clone()));
     }
-    if chip(rec, "chip.show", at(l.show), &l.show_lines, show_on) {
+    if chip(rec, "chip.show", at(l.show), &l.show_lines, show_on, show) {
         action = Some(DpAction::Show(d.id.clone()));
     }
-    if chip(rec, "chip.raw", at(l.raw), &[l.back.to_owned()], false) {
+    if chip(
+        rec,
+        "chip.raw",
+        at(l.raw),
+        &[l.back.to_owned()],
+        false,
+        "Show it as plain values again",
+    ) {
         action = Some(DpAction::Raw(d.id.clone()));
     }
     // A 2-D table scrolls inside `.dp-headed` with sticky headers; a 1-D
@@ -597,25 +620,19 @@ pub fn paint(
     // `position: sticky; background: var(--panel)`: the column heads keep
     // to the box's top, the row heads to its left, over the cells.
     let heads = painter.with_clip_rect(clip);
-    // `i` at the head of the row it points at.
-    let point = |rec: &mut SceneRecorder, r: ERect, k: usize, side: usize| {
-        let names: Vec<&str> = d.marks[side]
-            .iter()
-            .filter(|m| m.1 == k)
-            .map(|m| m.0.as_str())
-            .collect();
-        if names.is_empty() {
-            return;
-        }
-        let text = names.join(" ");
+    // `i` beside the number of the row it points at, `j` above its column's.
+    let point = |rec: &mut SceneRecorder, r: ERect, text: &str, k: usize, side: usize| {
         let font = FontSpec::new(layout::MARK_PX, 700);
-        let w = layout::advance(&text) * layout::MARK_PX;
-        let at = ERect::from_min_size(pos2(r.left() + 1., r.top()), vec2(w, 13.));
-        heads.rect_filled(at, 0., T::PANEL);
-        css_text(&heads, at.min, &text, font, 0., 13., T::BLUE, None);
+        css_text(&heads, r.min, text, font, 0., r.height(), T::BLUE, None);
         let id = format!("{path}/mark[{side}][{k}]");
-        rec.node(|| id, at, NodeStyle::new().text(&text, font, T::BLUE));
+        rec.node(|| id, r, NodeStyle::new().text(text, font, T::BLUE));
     };
+    if let Some(v) = view {
+        let above = l.col_heads.first().map_or(0., |h| at(*h).top() - v.top());
+        let beside = l.row_heads.first().map_or(0., |h| at(*h).left() - v.left());
+        heads.rect_filled(v.with_max_y(v.top() + above), 0., T::PANEL);
+        heads.rect_filled(v.with_max_x(v.left() + beside), 0., T::PANEL);
+    }
     for (k, h) in l.col_heads.iter().enumerate() {
         let r = at(*h).translate(vec2(-offset.x, 0.));
         if r.intersects(clip) {
@@ -629,7 +646,6 @@ pub fn paint(
                 active,
                 &format!("{path}/col[{k}]"),
             );
-            point(rec, r, k, 1);
         }
     }
     for (k, h) in l.row_heads.iter().enumerate() {
@@ -645,7 +661,18 @@ pub fn paint(
                 active,
                 &format!("{path}/row[{k}]"),
             );
-            point(rec, r, k, 0);
+        }
+    }
+    for (k, r, text) in &l.col_marks {
+        let r = at(*r).translate(vec2(-offset.x, 0.));
+        if r.intersects(clip) {
+            point(rec, r, text, *k, 1);
+        }
+    }
+    for (k, r, text) in &l.row_marks {
+        let r = at(*r).translate(vec2(0., -offset.y));
+        if r.intersects(clip) {
+            point(rec, r, text, *k, 0);
         }
     }
     for (k, (ir, label)) in l.indices.iter().zip(&d.indices).enumerate() {

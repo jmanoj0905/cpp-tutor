@@ -9,13 +9,20 @@ use engine::{
     Session,
 };
 use layout::{
-    layout_memory,
+    layout_memory, most_room,
     shape::{layout_shape, shape_node_width, ShapeLayoutResult, SNODE_H},
-    shape_room, split_for, DpChip, MemoryLayout, MemoryOptions, Rect, ShapeDetailSpec, ShapeSpec,
+    shape_room, shape_zoom, split_for, DpChip, MemoryLayout, MemoryOptions, Rect, ShapeDetailSpec,
+    ShapeSpec,
 };
 
-/// A shape's title, nodes (cell, canvas box), canvas size and detail.
-type Placed = (String, Vec<(u32, Rect)>, (f32, f32), Option<(u32, String)>);
+/// A shape's title, nodes (cell, canvas box), canvas size, detail and zoom.
+type Placed = (
+    String,
+    Vec<(u32, Rect)>,
+    (f32, f32),
+    Option<(u32, String)>,
+    f32,
+);
 
 /// `layoutShape` over the engine's model, nodes sized by their label.
 pub fn shape_geometry(shape: &ShapeModel, room: f32) -> ShapeLayoutResult {
@@ -91,6 +98,8 @@ pub struct ViewState {
     pub caller_page: usize,
     pub addresses: HashSet<String>,
     pub internals: HashSet<String>,
+    /// Whether frames say that they hold variables the compiler made.
+    pub show_internals: bool,
     pub split: Option<f32>,
     pub dp: HashMap<String, DpChip>,
     /// Tables the learner asked to see as one. The rest are plain arrays.
@@ -201,10 +210,21 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
         });
     }
     let room = shape_room(key.width, key.font, view.split.unwrap_or(0.5));
+    let most = most_room(key.width, key.font, view.split);
     let placed: Vec<Placed> = shapes
         .iter()
         .map(|shape| {
+            // A list goes on in the next line; a tree needs the width.
+            let room = if shape.kind == ShapeKind::List {
+                room
+            } else {
+                most
+            };
             let g = shape_geometry(shape, room);
+            let z = match shape.kind {
+                ShapeKind::List => 1.,
+                _ => shape_zoom(g.width, room),
+            };
             let nodes: Vec<(u32, Rect)> = shape
                 .nodes
                 .iter()
@@ -213,10 +233,10 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
                     Some((
                         *index.get(n.id.as_str())?,
                         Rect {
-                            left: p.x,
-                            top: p.y,
-                            right: p.x + p.w,
-                            bottom: p.y + SNODE_H,
+                            left: p.x * z,
+                            top: p.y * z,
+                            right: (p.x + p.w) * z,
+                            bottom: (p.y + SNODE_H) * z,
                         },
                     ))
                 })
@@ -238,8 +258,9 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             (
                 format!("{} ×{}", shape.type_name, shape.nodes.len()),
                 nodes,
-                (g.width, g.height),
+                (g.width * z, g.height * z),
                 detail,
+                z,
             )
         })
         .collect();
@@ -249,8 +270,9 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
         .unwrap_or_else(|| split_for(key.width, key.font, widest));
     let specs: Vec<ShapeSpec> = placed
         .iter()
-        .map(|(title, nodes, canvas, detail)| ShapeSpec {
+        .map(|(title, nodes, canvas, detail, zoom)| ShapeSpec {
             title,
+            zoom: *zoom,
             canvas: *canvas,
             nodes,
             detail: detail
@@ -293,7 +315,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             else {
                 continue;
             };
-            let (spec, mut paint) = crate::views::dp_panel::prepare(
+            let (mut spec, paint) = crate::views::dp_panel::prepare(
                 session,
                 &c,
                 cell,
@@ -302,7 +324,7 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
                 &dp_changed,
             );
             if let Some(m) = marks.iter().find(|m| m.array == cell) {
-                paint.marks = [m.first.clone(), m.second.clone()]
+                spec.marks = [m.first.clone(), m.second.clone()]
             }
             dp_specs.insert(cell, spec);
             dp_paint.push(paint);
@@ -329,6 +351,8 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             dp: &dp,
             expanded: &expanded,
             internals: &internals,
+            show_internals: view.show_internals,
+            ended: crate::player::ended(session, key.step),
             changed: &changed_leaf,
             shapes: &specs,
             consumed: &consumed,
@@ -441,6 +465,12 @@ impl Frames {
     pub fn set_marks(&mut self, on: bool) {
         if self.view.marks != on {
             self.view.marks = on;
+            self.revision += 1
+        }
+    }
+    pub fn set_internals(&mut self, on: bool) {
+        if self.view.show_internals != on {
+            self.view.show_internals = on;
             self.revision += 1
         }
     }

@@ -640,9 +640,18 @@ int main() {
         "Heap data is shown inside its containers"
     );
     assert_eq!(note("// FREED"), "Everything on the heap was freed");
+    let end = shown(&s, s.rows() - 1);
+    let ended = layout::MemoryOptions {
+        ended: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        layout::layout_memory(&end, 12., 714., &ended).heap_note,
+        "1 block was never freed: a memory leak"
+    );
     assert_eq!(
         note("// LEAK"),
-        "1 heap block that no variable here points to"
+        "1 block on the heap that nothing here points to"
     );
 }
 

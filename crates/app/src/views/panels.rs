@@ -30,7 +30,11 @@ fn er(r: layout::Rect) -> Rect {
     Rect::from_min_max(pos2(r.left, r.top), pos2(r.right, r.bottom))
 }
 
-/// One tab strip: `(id, label, selected, dot)` per tab, from `at`, the
+/// A tab: its id, label, whether it is chosen, whether it has a dot, and what
+/// pointing at it says.
+pub type Tab<'a> = (&'static str, &'a str, bool, bool, &'a str);
+
+/// One tab strip, from `at`, the
 /// strip `width` wide. Returns the index of a clicked tab.
 pub fn strip(
     ui: &mut Ui,
@@ -38,7 +42,7 @@ pub fn strip(
     id: &'static str,
     at: Pos2,
     width: f32,
-    items: &[(&'static str, &str, bool, bool)],
+    items: &[Tab],
 ) -> Option<usize> {
     let r = Rect::from_min_size(at, vec2(width, geo::STRIP_H));
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
@@ -53,15 +57,16 @@ pub fn strip(
         r,
         NodeStyle::new().sides(none, none, Line::dotted(T::INK), none),
     );
-    let pairs: Vec<_> = items.iter().map(|(_, l, _, d)| (*l, *d)).collect();
+    let pairs: Vec<_> = items.iter().map(|t| (t.1, t.3)).collect();
     let rects = geo::tabs(at.x, at.y, &pairs);
     let font = FontSpec::mono(12.);
     let mut clicked = None;
-    for (i, ((tid, label, selected, dot), tr)) in items.iter().zip(rects).enumerate() {
+    for (i, ((tid, label, selected, dot, tip), tr)) in items.iter().zip(rects).enumerate() {
         let tab = er(tr);
         let response = ui
             .interact(tab, Id::new((id, i)), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(*tip);
         // `:hover` and `[aria-selected]` read ink; the rest ink-soft.
         let color = if *selected || response.hovered() {
             T::INK
@@ -136,6 +141,12 @@ fn notice(ui: &mut Ui, rec: &mut SceneRecorder, strip: Rect, tabs_end: f32, what
     r.right()
 }
 
+/// Why the recording ends before the program, in a column `width` wide.
+fn limit_text(ctx: &Context, label: &str, width: f32) -> Arc<Galley> {
+    let font = FontSpec::mono(12.);
+    css_galley(ctx, label, font, 0., 18., T::INK, Some(width - 24.))
+}
+
 /// Stdout, the UB panel, the tabs and the panel below them.
 pub fn right_column(
     ui: &mut Ui,
@@ -155,16 +166,16 @@ pub fn right_column(
             .min(right.height() * 0.4)
     });
     let output = &StepOutput::new(session, step);
-    let fixed = shell::DIVIDER + if label.is_some() { 48. } else { 0. } + ub_h.unwrap_or(0.);
+    let limit_h = label.map_or(0., |l| limit_text(ctx, l, right.width()).size().y + 12.);
+    let fixed = shell::DIVIDER + limit_h + ub_h.unwrap_or(0.);
     let output_h = stdout_pane::region_height(
         ctx,
         output,
+        &StepOutput::new(session, session.rows() - 1),
         font,
-        &mut s.output,
         right.size(),
         s.settings.output_split,
         fixed,
-        s.panels.below,
     );
     let region = Rect::from_min_size(right.min, vec2(right.width(), output_h));
     stdout_pane::show(
@@ -203,17 +214,17 @@ pub fn right_column(
         .node(|| "divider.stdout".into(), grip, NodeStyle::new());
     let mut top = grip.bottom();
     if let Some(label) = label {
-        let rect = Rect::from_min_size(
-            pos2(right.left() + 8., top + 4.),
-            vec2(right.width() - 16., 44.),
-        );
-        let mut limit = pane(ui, rect, "label");
-        let font = FontSpec::ui_body(&limit);
-        let shown = limit.label(RichText::new(label).color(T::RED));
+        // Not an error: the program may be right, and only long.
+        let rect = Rect::from_min_size(pos2(right.left(), top), vec2(right.width(), limit_h));
+        ui.painter().rect_filled(rect, 0., T::NOTICE);
+        let g = limit_text(ctx, label, right.width());
+        ui.painter().galley(rect.min + vec2(12., 6.), g, T::INK);
         s.scene.node(
             || "limit".into(),
-            shown.rect,
-            NodeStyle::new().text(label, font, T::RED),
+            rect,
+            NodeStyle::new()
+                .fill(T::NOTICE)
+                .text(label, FontSpec::mono(12.), T::INK),
         );
         top = rect.bottom();
     }
@@ -229,9 +240,22 @@ pub fn right_column(
     let items: Vec<_> = tabs
         .iter()
         .map(|v| match v {
-            View::Memory => ("tabs.memory", "Memory", *v == s.panels.view, false),
-            View::CallTree => ("tabs.calltree", "Call Tree", *v == s.panels.view, dot),
-            View::Graph => ("tabs.graph", "Graph", *v == s.panels.view, false),
+            View::Memory => {
+                let tip = "The variables of every function that is running, and the heap";
+                ("tabs.memory", "Memory", *v == s.panels.view, false, tip)
+            }
+            View::CallTree => {
+                let tip = if dot {
+                    "Every call the program makes. The dot: this program calls itself"
+                } else {
+                    "Every call the program makes"
+                };
+                ("tabs.calltree", "Call Tree", *v == s.panels.view, dot, tip)
+            }
+            View::Graph => {
+                let tip = "The program's linked nodes, graph or grid as a picture";
+                ("tabs.graph", "Graph", *v == s.panels.view, false, tip)
+            }
         })
         .collect();
     if let Some(i) = strip(
@@ -244,7 +268,7 @@ pub fn right_column(
     ) {
         s.panels.open(tabs[i]);
     }
-    let labels: Vec<_> = items.iter().map(|(_, l, _, d)| (*l, *d)).collect();
+    let labels: Vec<_> = items.iter().map(|t| (t.1, t.3)).collect();
     let mut tabs_end = geo::tabs(right.left(), top, &labels)
         .last()
         .map_or(right.left(), |r| r.right);
@@ -254,7 +278,6 @@ pub fn right_column(
     }
     super::legend::button(ui, &mut s.scene, tab_strip, tabs_end);
     top += geo::STRIP_H;
-    let strip_top = top - geo::STRIP_H;
     let view = s.panels.view;
     // `.panel-tabs`' 8px margin, then the panel.
     top += geo::STRIP_GAP;
@@ -280,13 +303,25 @@ pub fn right_column(
                 "Updating…"
             });
         }
-        View::Memory => memory(ui, ctx, s, session, step, font, rect, nudge, strip_top),
+        View::Memory => memory(ui, ctx, s, session, step, font, rect, nudge),
         View::CallTree => {
             s.rendered = true;
             let mode = s.panels.tree_mode;
             let items = [
-                ("tabs.tree", "tree", mode == TreeMode::Tree, false),
-                ("tabs.log", "log", mode == TreeMode::Log, false),
+                (
+                    "tabs.tree",
+                    "tree",
+                    mode == TreeMode::Tree,
+                    false,
+                    "Each call under the one that made it",
+                ),
+                (
+                    "tabs.log",
+                    "log",
+                    mode == TreeMode::Log,
+                    false,
+                    "The calls as a list, in the order they were made",
+                ),
             ];
             if let Some(i) = strip(
                 ui,
@@ -299,9 +334,6 @@ pub fn right_column(
                 s.panels.tree_mode = [TreeMode::Tree, TreeMode::Log][i];
             }
             let body = Rect::from_min_max(pos2(right.left(), top + geo::STRIP_H), right.max);
-            // Flex basis: strip, gap, mode strip and the SVG's default
-            // 150px (plus its border): the region itself is `flex: 1`.
-            s.panels.below = Some(geo::STRIP_H + geo::STRIP_GAP + geo::STRIP_H + 152.);
             super::call_tree::show(
                 &mut pane(ui, body, "calltree"),
                 session,
@@ -313,22 +345,6 @@ pub fn right_column(
         }
         View::Graph => {
             s.rendered = true;
-            // Flex basis: strip, gap, then the panel's content (its view
-            // strip, the square SVG at most 560 wide, the detail line).
-            let detail = if s.panels.graph.selected.is_some() {
-                22.5
-            } else {
-                0.
-            };
-            s.panels.below = Some(
-                geo::STRIP_H
-                    + geo::STRIP_GAP
-                    + geo::STRIP_H
-                    + 8.
-                    + (right.width() - 16.).min(560.)
-                    + detail
-                    + 8.,
-            );
             super::graph_panel::show(
                 &mut pane(ui, rect, "graph"),
                 session,
@@ -358,7 +374,6 @@ fn memory(
     font: f32,
     rect: Rect,
     nudge: f32,
-    strip_top: f32,
 ) {
     let panels = &mut s.panels;
     // Each tracked table's dp chip, once the analysis is in.
@@ -378,6 +393,7 @@ fn memory(
     };
     s.frames.set_split(s.settings.heap_split);
     s.frames.set_marks(s.settings.index_marks);
+    s.frames.set_internals(s.settings.show_internals);
     s.frames.set_dp(dp);
     s.frames.set_shapes(panels.ready);
     // A shape node is a heap cell at this step: stepping drops the
@@ -403,8 +419,6 @@ fn memory(
         return;
     };
     s.rendered = fresh;
-    // The flex basis of everything under stdout: strip, gap and memory.
-    panels.below = Some(rect.top() + nudge - strip_top + frame.geometry.content_size.1);
     let steps = selected
         .as_ref()
         .and_then(|sel| {

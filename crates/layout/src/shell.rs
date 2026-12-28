@@ -117,12 +117,12 @@ pub fn stdout_content_height(lines: usize) -> f32 {
 /// The one line the region is until something prints.
 pub const STDOUT_EMPTY_H: f32 = 30.;
 
-/// `.stdout-region`: its content height, held between 10 % and 60 % of the
+/// `.stdout-region`: its content height, held between 10 % and 30 % of the
 /// right column, or pinned to a dragged fraction.
 pub fn stdout_height(content: f32, column: f32, pinned: Option<f32>) -> f32 {
     match pinned {
         Some(f) => column * f,
-        None => content.clamp(column * 0.1, column * 0.6),
+        None => content.clamp(column * 0.1, column * 0.3),
     }
 }
 
@@ -172,69 +172,6 @@ pub fn centred(window_w: f32, window_h: f32, w: f32, h: f32) -> Rect {
         top,
         right: left + w,
         bottom: top + h,
-    }
-}
-
-/// One flex item along the main axis: its flex basis (content size), its
-/// `flex-shrink`, and its minimum size.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FlexItem {
-    pub basis: f32,
-    pub shrink: f32,
-    pub min: f32,
-}
-
-/// CSS flexbox's shrinking of items that overflow `available`: the
-/// overflow is taken from each item in proportion to basis × shrink; an
-/// item that would go under its minimum is frozen there and the rest is
-/// shared again. Items that fit keep their bases.
-pub fn flex_shrink(items: &[FlexItem], available: f32) -> Vec<f32> {
-    let mut size: Vec<f32> = items.iter().map(|i| i.basis).collect();
-    let mut frozen: Vec<bool> = items.iter().map(|i| i.shrink == 0.).collect();
-    loop {
-        let used: f32 = size.iter().sum();
-        let overflow = used - available;
-        let weight: f32 = items
-            .iter()
-            .zip(&frozen)
-            .filter(|(_, f)| !**f)
-            .map(|(i, _)| i.basis * i.shrink)
-            .sum();
-        if overflow <= 0. || weight <= 0. {
-            return size;
-        }
-        // Shrink the unfrozen items from their bases by the free space left
-        // after the frozen ones.
-        let frozen_used: f32 = size
-            .iter()
-            .zip(&frozen)
-            .filter(|(_, f)| **f)
-            .map(|(s, _)| s)
-            .sum();
-        let open_basis: f32 = items
-            .iter()
-            .zip(&frozen)
-            .filter(|(_, f)| !**f)
-            .map(|(i, _)| i.basis)
-            .sum();
-        let deficit = frozen_used + open_basis - available;
-        let mut clamped = false;
-        for (k, item) in items.iter().enumerate() {
-            if frozen[k] {
-                continue;
-            }
-            let s = item.basis - deficit * item.basis * item.shrink / weight;
-            if s < item.min {
-                size[k] = item.min;
-                frozen[k] = true;
-                clamped = true;
-            } else {
-                size[k] = s;
-            }
-        }
-        if !clamped {
-            return size;
-        }
     }
 }
 

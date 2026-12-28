@@ -20,6 +20,11 @@ fn notice(s: &AppState) -> Option<String> {
     vcr::notice_text(&s.player.dead_breakpoint_lines())
 }
 
+/// Whether the program goes on after the last step there is.
+fn more_after(s: &AppState) -> bool {
+    s.player.live() || s.run.session().is_some_and(|x| x.label().is_some())
+}
+
 /// The bar's height in a column `width` wide.
 pub fn height(s: &AppState, width: f32) -> f32 {
     vcr::height(
@@ -40,7 +45,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         r,
         NodeStyle::new().sides(Line::dotted(T::INK), Line::NONE, Line::NONE, Line::NONE),
     );
-    let counter = vcr::counter_text(index, n);
+    let counter = vcr::counter_text(index, n, more_after(s));
     let message = notice(s);
     let breakpoints = !s.player.breakpoints.is_empty();
     let v = vcr::layout(
@@ -60,6 +65,25 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         .on_hover_cursor(CursorIcon::PointingHand);
     if let Some(at) = drag.interact_pointer_pos() {
         s.player.goto(vcr::step_at(at.x, n, v.slider))
+    }
+    if let Some(at) = drag.hover_pos() {
+        let step = vcr::step_at(at.x, n, v.slider);
+        let hits = s.player.hits();
+        let k = hits.partition_point(|&h| h < step);
+        let near =
+            |h: &&usize| (vcr::mark_x(**h, n, v.slider.left, slider.width()) - at.x).abs() <= 3.;
+        let hit = hits[k.saturating_sub(1)..hits.len().min(k + 1)]
+            .iter()
+            .find(near);
+        let text = match (hit, s.run.session()) {
+            (Some(&h), Some(session)) => format!(
+                "Step {}: the breakpoint on line {}",
+                h + 1,
+                session.row(h).line
+            ),
+            _ => format!("Step {}", step + 1),
+        };
+        drag.on_hover_text_at_pointer(text);
     }
     let mid = slider.center().y.floor();
     dots(&p, pos2(slider.left(), mid), pos2(slider.right(), mid));

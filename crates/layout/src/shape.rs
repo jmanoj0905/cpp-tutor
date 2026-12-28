@@ -5,6 +5,8 @@ pub const SNODE_H: f32 = 42.0;
 pub const SNODE_MIN_W: f32 = 44.0;
 pub const S_H_GAP: f32 = 28.0;
 pub const S_V_GAP: f32 = 26.0;
+/// Between the nodes of a tree that has no room for [`S_H_GAP`].
+const TIGHT_GAP: f32 = 8.0;
 pub const CYCLE_ARC_H: f32 = 22.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,7 +56,8 @@ pub fn shape_node_width(label: &str) -> f32 {
         .max(SNODE_MIN_W)
 }
 
-/// `room` is how wide it may be: the rows of a list are folded to it.
+/// `room` is how wide it may be: the rows of a list are folded to it, and
+/// the nodes of a tree move closer to each other.
 pub fn layout_shape(
     shape: &ShapeModel,
     room: f32,
@@ -62,8 +65,18 @@ pub fn layout_shape(
 ) -> ShapeLayoutResult {
     match shape.kind {
         ShapeKind::List => layout_list(shape, room, width_of),
-        ShapeKind::Tree => layout_tree(shape, width_of),
-        ShapeKind::Trie => layout_trie(shape, width_of),
+        kind => {
+            let lay = |gap| match kind {
+                ShapeKind::Trie => layout_trie(shape, gap, &width_of),
+                _ => layout_tree(shape, gap, &width_of),
+            };
+            let wide = lay(S_H_GAP);
+            if wide.width <= room {
+                wide
+            } else {
+                lay(TIGHT_GAP)
+            }
+        }
     }
 }
 
@@ -228,7 +241,7 @@ fn layout_list(shape: &ShapeModel, room: f32, width_of: impl Fn(&str) -> f32) ->
     }
 }
 
-fn layout_tree(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayoutResult {
+fn layout_tree(shape: &ShapeModel, gap: f32, width_of: &impl Fn(&str) -> f32) -> ShapeLayoutResult {
     let ids: HashSet<_> = shape.groups.iter().flatten().cloned().collect();
     let mut kids: HashMap<String, [Option<String>; 2]> =
         ids.iter().map(|id| (id.clone(), [None, None])).collect();
@@ -263,6 +276,7 @@ fn layout_tree(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
         depth: usize,
         x0: f32,
         kids: &HashMap<String, [Option<String>; 2]>,
+        gap: f32,
         width_of: &impl Fn(&str) -> f32,
         pos: &mut HashMap<String, SNodePos>,
         center: &mut HashMap<String, f32>,
@@ -271,24 +285,45 @@ fn layout_tree(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
         *max_depth = (*max_depth).max(depth);
         let [l, r] = kids.get(id).cloned().unwrap_or([None, None]);
         let w = width_of(id);
-        let half = (w + S_H_GAP) / 2.0;
+        let half = (w + gap) / 2.0;
         let (band, cx) = match (l, r) {
             (Some(l), Some(r)) => {
-                let lw = place(&l, depth + 1, x0, kids, width_of, pos, center, max_depth);
-                let rw = place(
-                    &r,
+                let lw = place(
+                    &l,
                     depth + 1,
-                    x0 + lw + S_H_GAP,
+                    x0,
                     kids,
+                    gap,
                     width_of,
                     pos,
                     center,
                     max_depth,
                 );
-                (lw + S_H_GAP + rw, (center[&l] + center[&r]) / 2.0)
+                let rw = place(
+                    &r,
+                    depth + 1,
+                    x0 + lw + gap,
+                    kids,
+                    gap,
+                    width_of,
+                    pos,
+                    center,
+                    max_depth,
+                );
+                (lw + gap + rw, (center[&l] + center[&r]) / 2.0)
             }
             (Some(l), None) => {
-                let lw = place(&l, depth + 1, x0, kids, width_of, pos, center, max_depth);
+                let lw = place(
+                    &l,
+                    depth + 1,
+                    x0,
+                    kids,
+                    gap,
+                    width_of,
+                    pos,
+                    center,
+                    max_depth,
+                );
                 (lw + half, center[&l] + half)
             }
             (None, Some(r)) => {
@@ -297,6 +332,7 @@ fn layout_tree(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
                     depth + 1,
                     x0 + half,
                     kids,
+                    gap,
                     width_of,
                     pos,
                     center,
@@ -327,11 +363,12 @@ fn layout_tree(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
                 0,
                 cursor,
                 &kids,
-                &width_of,
+                gap,
+                width_of,
                 &mut pos,
                 &mut center,
                 &mut max_depth,
-            ) + S_H_GAP;
+            ) + gap;
         }
     }
     let height = if pos.is_empty() {
@@ -341,12 +378,12 @@ fn layout_tree(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
     };
     ShapeLayoutResult {
         pos,
-        width: (cursor - S_H_GAP).max(0.0),
+        width: (cursor - gap).max(0.0),
         height,
     }
 }
 
-fn layout_trie(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayoutResult {
+fn layout_trie(shape: &ShapeModel, gap: f32, width_of: &impl Fn(&str) -> f32) -> ShapeLayoutResult {
     let laid: HashSet<_> = shape.groups.iter().flatten().cloned().collect();
     let mut kids: HashMap<String, Vec<String>> =
         laid.iter().map(|i| (i.clone(), Vec::new())).collect();
@@ -371,11 +408,13 @@ fn layout_trie(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
     }
     let mut pos = HashMap::new();
     let mut max_depth = 0usize;
+    #[allow(clippy::too_many_arguments)]
     fn place(
         id: &str,
         depth: usize,
         x0: f32,
         kids: &HashMap<String, Vec<String>>,
+        gap: f32,
         wf: &impl Fn(&str) -> f32,
         pos: &mut HashMap<String, SNodePos>,
         md: &mut usize,
@@ -385,10 +424,10 @@ fn layout_trie(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
         let cs = kids.get(id).map(Vec::as_slice).unwrap_or(&[]);
         let mut kw = 0.0;
         for c in cs {
-            kw += place(c, depth + 1, x0 + kw, kids, wf, pos, md) + S_H_GAP;
+            kw += place(c, depth + 1, x0 + kw, kids, gap, wf, pos, md) + gap;
         }
         if !cs.is_empty() {
-            kw -= S_H_GAP;
+            kw -= gap;
         }
         let band = w.max(kw);
         let mid = if cs.is_empty() {
@@ -412,7 +451,16 @@ fn layout_trie(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
     let mut cursor = 0.0;
     for grp in &shape.groups {
         if let Some(root) = grp.first() {
-            cursor += place(root, 0, cursor, &kids, &width_of, &mut pos, &mut max_depth) + S_H_GAP;
+            cursor += place(
+                root,
+                0,
+                cursor,
+                &kids,
+                gap,
+                width_of,
+                &mut pos,
+                &mut max_depth,
+            ) + gap;
         }
     }
     let height = if pos.is_empty() {
@@ -422,7 +470,7 @@ fn layout_trie(shape: &ShapeModel, width_of: impl Fn(&str) -> f32) -> ShapeLayou
     };
     ShapeLayoutResult {
         pos,
-        width: (cursor - S_H_GAP).max(0.0),
+        width: (cursor - gap).max(0.0),
         height,
     }
 }

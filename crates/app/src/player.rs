@@ -13,6 +13,13 @@ pub enum Until {
     /// The first step after this invocation returned.
     Out,
 }
+/// Whether nothing runs after `step`: the program ends there.
+pub fn ended(s: &engine::Session, step: usize) -> bool {
+    s.is_final()
+        && step + 1 == s.rows()
+        && s.label().is_none()
+        && s.row(step).event == engine::steps::Event::Return
+}
 #[derive(Default)]
 pub struct Player {
     pub index: usize,

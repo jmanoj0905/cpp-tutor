@@ -14,6 +14,7 @@ pub struct ShortcutContext {
     pub editable: bool,
     pub palette: bool,
     pub help: bool,
+    /// Recording, with or without steps to show.
     pub loading: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +30,10 @@ pub enum Action {
     PrevHit,
     NextHit,
     Visualize,
+    /// Stops the recording, or goes back to the editor.
     Stop,
+    /// Closes what is open over the run, never the run itself.
+    Dismiss,
     ToggleHelp,
     CloseHelp,
     TogglePalette,
@@ -72,8 +76,12 @@ pub const SHORTCUTS: &[Shortcut] = &[
         keys: &[("first", "Home"), ("last", "End")],
     },
     Shortcut {
-        does: "Edit the code, stop, or close a popup",
-        keys: &[("stop", "Esc")],
+        does: "Back to the code",
+        keys: &[("stop", "⌘E")],
+    },
+    Shortcut {
+        does: "Close a popup, or stop recording",
+        keys: &[("dismiss", "Esc")],
     },
     Shortcut {
         does: "Memory / Call Tree",
@@ -126,8 +134,10 @@ pub fn resolve_shortcut(e: &KeyDescriptor<'_>, c: &ShortcutContext) -> Option<Ac
             Some(ClosePalette)
         } else if c.help {
             Some(CloseHelp)
-        } else if c.trace || c.loading {
+        } else if c.loading {
             Some(Stop)
+        } else if c.trace {
+            Some(Dismiss)
         } else {
             None
         };
@@ -147,6 +157,9 @@ pub fn resolve_shortcut(e: &KeyDescriptor<'_>, c: &ShortcutContext) -> Option<Ac
     }
     if c.palette {
         return None;
+    }
+    if e.key.eq_ignore_ascii_case("e") && e.meta && !e.ctrl && !e.shift && !e.repeat {
+        return (c.trace || c.loading).then_some(Stop);
     }
     if e.key == "?" && !c.editable && !e.meta && !e.ctrl && !e.repeat {
         return Some(ToggleHelp);

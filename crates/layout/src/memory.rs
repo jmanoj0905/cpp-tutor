@@ -173,6 +173,10 @@ pub struct MemoryOptions<'a> {
     pub expanded: &'a dyn Fn(u32) -> bool,
     /// Whether frame `i`'s internals toggle is open.
     pub internals: &'a dyn Fn(usize) -> bool,
+    /// Whether frames say that they hold variables the compiler made.
+    pub show_internals: bool,
+    /// The program has ended: what is on the heap was never freed.
+    pub ended: bool,
     /// `changedIds` (a leaf whose value changed since the previous step).
     pub changed: &'a dyn Fn(u32) -> bool,
     /// Confirmed shapes, drawn at the top of the heap pane (`ShapePanel`).
@@ -206,6 +210,8 @@ pub struct DpSpec {
     pub indices: Vec<String>,
     /// `.dp-detail`'s spans (text, bold), before its ×.
     pub detail: Option<Vec<(String, bool)>>,
+    /// The variables that point at rows and at columns.
+    pub marks: [Vec<(String, usize)>; 2],
 }
 
 /// A `.dp-panel`'s boxes, in memory-view coordinates.
@@ -227,6 +233,10 @@ pub struct DpLayout {
     pub pitch: f32,
     pub col_heads: Vec<Rect>,
     pub row_heads: Vec<Rect>,
+    /// The names of the variables that point at a row, left of its number,
+    /// and at a column, above its number: the row or column and the text.
+    pub row_marks: Vec<(usize, Rect, String)>,
+    pub col_marks: Vec<(usize, Rect, String)>,
     pub indices: Vec<Rect>,
     pub detail: Option<DpDetailLayout>,
     /// A 2-D table's `.dp-headed` box (`max-width: 100%; max-height:
@@ -324,6 +334,8 @@ pub fn flex_shrink(items: &[(f32, f32, f32)], avail: f32) -> Vec<f32> {
 pub struct ShapeSpec<'a> {
     pub title: &'a str,
     pub canvas: (f32, f32),
+    /// How much smaller than life the canvas and its nodes are.
+    pub zoom: f32,
     pub nodes: &'a [(u32, Rect)],
     pub detail: Option<ShapeDetailSpec<'a>>,
 }
@@ -341,6 +353,7 @@ pub struct ShapeLayout {
     pub raw: Rect,
     /// `.shape-scroll` (padding 12, at most 340 tall, `overflow: auto`).
     pub scroll: Rect,
+    pub zoom: f32,
     /// Its scroll content: the canvas and the padding round it.
     pub content: (f32, f32),
     /// The canvas's top-left.
@@ -366,6 +379,17 @@ const SHAPE_SHARE: f32 = 0.7;
 const SHAPE_ROUND: (f32, f32) = (36. + 20., 2. + 24.);
 /// The least of the stack pane that stays when a shape needs more than half.
 const STACK_LEAST: f32 = 0.36;
+/// The smallest a tree is drawn before it scrolls.
+const SHAPE_ZOOM: f32 = 0.75;
+
+/// The most room a shape can get while nobody has chosen where to split.
+pub fn most_room(viewport_w: f32, font_px: f32, split: Option<f32>) -> f32 {
+    shape_room(viewport_w, font_px, split.unwrap_or(STACK_LEAST))
+}
+/// How much smaller than life a canvas `need` wide is drawn in `room`.
+pub fn shape_zoom(need: f32, room: f32) -> f32 {
+    (room / need.max(1.)).clamp(SHAPE_ZOOM, 1.)
+}
 
 /// The width a shape's canvas has in the heap pane.
 pub fn shape_room(viewport_w: f32, font_px: f32, split: f32) -> f32 {
@@ -378,7 +402,7 @@ pub fn shape_room(viewport_w: f32, font_px: f32, split: f32) -> f32 {
 /// Where to split the panes for a canvas `need` wide when nobody has chosen:
 /// in halves, or with as much more for the heap as the shape needs.
 pub fn split_for(viewport_w: f32, font_px: f32, need: f32) -> f32 {
-    let short = need - shape_room(viewport_w, font_px, 0.5);
+    let short = need.ceil() - shape_room(viewport_w, font_px, 0.5);
     if short <= 0. {
         0.5
     } else {
@@ -405,6 +429,8 @@ impl Default for MemoryOptions<'_> {
             dp: &|_| None,
             expanded: &|_| false,
             internals: &|_| false,
+            show_internals: true,
+            ended: false,
             changed: &|_| false,
             shapes: &[],
             consumed: &|_| false,
@@ -459,6 +485,10 @@ pub struct MarkLayout {
 pub const MARK_PX: f32 = 10.;
 const MARK_LINE: f32 = 13.;
 const MARK_GAP: f32 = 5.;
+/// The room left of a DP table for the names that point at its rows, and
+/// the height of a line of those that point at its columns.
+const DP_MARKS_W: f32 = 20.;
+const DP_MARK_H: f32 = 13.;
 /// How far a long array is drawn out to show what points into it.
 const MARK_REACH: usize = 256;
 
@@ -584,6 +614,8 @@ pub struct MemoryLayout {
     /// What the pane says where the heap would be, when nothing of it is
     /// drawn on its own.
     pub heap_note: String,
+    /// The program has ended.
+    pub ended: bool,
     /// Row label for each continuation of a wide rectangular matrix.
     pub row_labels: Vec<(u32, usize, Rect)>,
     /// The variables that point into arrays, by the element.
@@ -642,6 +674,8 @@ enum Direct {
     StackTop,
     Bento,
     Pair,
+    /// The one object of a heap block, which the block's own row names.
+    Lone,
 }
 #[derive(Clone, Copy)]
 struct Ctx {
@@ -740,13 +774,29 @@ fn function(m: &VisualMemory, f: &engine::model::VisualFrame) -> String {
     engine::names::call(m.cells.get(f.name), "")
 }
 /// Why the heap has nothing of its own to draw.
-fn heap_note(h: engine::model::HeapUse) -> String {
+fn heap_note(h: engine::model::HeapUse, ended: bool) -> String {
     match (h.ever, h.live, h.live.saturating_sub(h.inlined)) {
+        (false, ..) if ended => "Nothing was put on the heap".into(),
         (false, ..) => "Nothing on the heap yet".into(),
         (_, 0, _) => "Everything on the heap was freed".into(),
+        (_, _, n) if ended && n > 0 => leaked(n),
         (_, _, 0) => "Heap data is shown inside its containers".into(),
-        (_, _, 1) => "1 heap block that no variable here points to".into(),
-        (_, _, n) => format!("{n} heap blocks that no variable here points to"),
+        (_, _, 1) => "1 block on the heap that nothing here points to".into(),
+        (_, _, n) => format!("{n} blocks on the heap that nothing here points to"),
+    }
+}
+fn leaked(n: u32) -> String {
+    match n {
+        1 => "1 block was never freed: a memory leak".into(),
+        n => format!("{n} blocks were never freed: a memory leak"),
+    }
+}
+/// `_State_impl<…>` for a type too long to read.
+fn short_type(text: &mut String, from: usize) {
+    const LONG: usize = 60;
+    let t = &text[from..];
+    if let (true, Some(open), Some(close)) = (t.len() > LONG, t.find('<'), t.rfind('>')) {
+        text.replace_range(from + open..from + close + 1, "<…>")
     }
 }
 /// Whether a pointer leads nowhere it may be used: drawn in red.
@@ -983,26 +1033,44 @@ impl Engine<'_, '_> {
     fn chip_w(&self, s: &str) -> f32 {
         self.tw(s, CHIP_PX) + self.px(14.)
     }
-    fn index(&mut self, i: u32, frame: Option<usize>) {
+    /// `drawn`: whether a pointer in it can have an arrow.
+    fn index(&mut self, i: u32, frame: Option<usize>, drawn: bool) {
         let c = self.m.cells.cell(i);
         self.out.id_to_cell.insert(c.id, i);
         if let Some(f) = frame {
             self.out.frame_of.insert(i, f);
         }
         if let PointerState::Target(j) = c.pointer {
-            self.incoming.insert(j);
+            if drawn {
+                self.incoming.insert(j);
+            }
             self.out.destinations.insert(i, j);
         }
         if let Some(k) = kids(c) {
             for j in k.start..k.start + k.len {
                 self.out.parents.insert(j, i);
-                self.index(j, frame);
+                self.index(j, frame, drawn);
             }
         }
+    }
+    /// Whether heap block `i` holds one object, as `new Node` makes it.
+    fn lone(&self, i: u32) -> bool {
+        let c = self.m.cells.cell(i);
+        c.kind == Kind::Array
+            && c.source == Source::Heap
+            && c.length == Some(1)
+            && !self.out.parents.contains_key(&i)
+            && kids(c).is_some_and(|r| self.m.cells.cell(r.start).kind == Kind::Struct)
     }
     fn body(&mut self, i: u32) -> (usize, usize) {
         let c = self.m.cells.cell(i);
         let start = self.out.text.len();
+        if self.lone(i) {
+            let ty = self.out.heap_type(self.m, c);
+            self.out.text.push_str(&ty);
+            short_type(&mut self.out.text, start);
+            return (start, self.out.text.len());
+        }
         if c.is_reference && matches!(c.pointer, PointerState::Target(_)) {
             let target = self.out.target_name(self.m, self.out.destinations[&i]);
             let _ = write!(self.out.text, "refers to {target}");
@@ -1041,6 +1109,9 @@ impl Engine<'_, '_> {
             if let Some(Addr::Num(t)) = c.target_address {
                 let _ = write!(self.out.text, " {t:#x}");
             }
+        }
+        if matches!(c.kind, Kind::Array | Kind::Struct) {
+            short_type(&mut self.out.text, start)
         }
         (start, self.out.text.len())
     }
@@ -1402,12 +1473,15 @@ impl Engine<'_, '_> {
         let line = 18. * k;
         let kind = container(self.m, c);
         let inner = kids(c).filter(|_| kind != "string" || self.letters(i));
-        let is_pair = ctx.direct == Direct::Pair;
+        let lone = ctx.direct == Direct::Lone;
+        let is_pair = ctx.direct == Direct::Pair || lone;
         let is_map = matches!(
             kind,
             "map" | "unordered_map" | "multimap" | "unordered_multimap"
         ) && c.placeholders != Some(true);
-        let border = if is_pair {
+        let border = if lone {
+            Border::None
+        } else if is_pair {
             Border::Bottom
         } else if inner.is_some() && ctx.direct == Direct::StackTop {
             Border::All
@@ -1508,7 +1582,12 @@ impl Engine<'_, '_> {
         let name_w = if is_pair { 0. } else { nw.min(avail) };
         let mut vx = left + col;
         let mut vy = top;
-        if nw > col - 6. * k || vw > avail - col {
+        let long_name = nw > col - 6. * k;
+        let beside = nw + 12. * k;
+        if long_name && beside + vw + 6. * k + tw <= avail && ctx.direct != Direct::Bento {
+            // Past its column, but still on the line of its name.
+            vx = left + beside;
+        } else if long_name || vw > avail - col {
             vx = left;
             vy += line;
         }
@@ -1541,7 +1620,8 @@ impl Engine<'_, '_> {
             bottom = cy;
         }
         let mut target = rect(x, y, w, bottom - y + 4. * k);
-        if self.incoming.contains(&i) {
+        // The name of a block is its address.
+        if self.incoming.contains(&i) && !lone {
             self.out
                 .addresses
                 .push((i, rect(left, bottom, avail, 15. * k)));
@@ -1554,7 +1634,17 @@ impl Engine<'_, '_> {
             let top = bottom + if is_pair { 0. } else { 4. * k };
             let inset = if is_pair { 0. } else { pad };
             let cw = (w - inset * 2.).max(1.);
-            let (h, mode) = self.children(i, ctx, ch, x + inset, top, cw, is_map);
+            let (h, mode) = if self.lone(i) {
+                let ctx = Ctx {
+                    direct: Direct::Lone,
+                    ..ctx
+                };
+                let h = self.place(ch.start, ctx, x + inset, top, cw);
+                self.out.targets.insert(ch.start, target);
+                (h, ChildrenKind::Bento)
+            } else {
+                self.children(i, ctx, ch, x + inset, top, cw, is_map)
+            };
             children = Some((rect(x + inset, top, cw, h), mode));
             bottom = top + h;
         }
@@ -1585,7 +1675,13 @@ impl Engine<'_, '_> {
     /// The columns that let every item of a sequence of small records read
     /// on one line, or `None` when an item has to keep its own rows: a
     /// field does not fit on a line, or all of them do not.
-    fn field_columns(&self, rows: std::ops::Range<u32>, w: f32) -> Option<FieldColumns> {
+    /// `beside`: the names that stand by the labels, at their widest.
+    fn field_columns(
+        &self,
+        rows: std::ops::Range<u32>,
+        w: f32,
+        beside: f32,
+    ) -> Option<FieldColumns> {
         let k = self.k;
         let mut label = 0f32;
         let mut fields: Vec<(f32, f32)> = Vec::new();
@@ -1608,7 +1704,7 @@ impl Engine<'_, '_> {
                 f.1 = f.1.max(width);
             }
         }
-        let label = (label + 12. * k).max(36. * k);
+        let label = (label + 12. * k).max(36. * k) + beside;
         let need = |f: &(f32, f32)| f.0 + f.1 + 22. * k;
         (!fields.is_empty() && label + fields.iter().map(need).sum::<f32>() <= w - 8. * k)
             .then_some(FieldColumns { label, fields })
@@ -2062,7 +2158,12 @@ impl Engine<'_, '_> {
             return (top - y, Matrix);
         }
         let fields = if matches!(mode, Grid | Default) {
-            self.field_columns(ch.start..ch.start + shown as u32, w)
+            let beside = marks.map_or(0., |m| {
+                let names = names_at(&m.first);
+                let widest = names.iter().map(|x| self.tw(&x.1, MARK_PX));
+                widest.fold(0., f32::max) + MARK_GAP * k
+            });
+            self.field_columns(ch.start..ch.start + shown as u32, w, beside)
         } else {
             None
         };
@@ -2120,9 +2221,6 @@ impl Engine<'_, '_> {
     ) -> Option<f32> {
         let k = self.k;
         let (key, val) = (pair.start, pair.start + 1);
-        if self.incoming.contains(&j) || self.incoming.contains(&key) {
-            return None;
-        }
         let compound = |e: &Self, v: u32| {
             let c = e.m.cells.cell(v);
             kids(c).is_some() && record(e.m, c)
@@ -2214,7 +2312,14 @@ impl Engine<'_, '_> {
                 });
             }
         }
-        let mut landed = Vec::new();
+        let mut landed: Vec<u32> = [j, key]
+            .into_iter()
+            .filter(|v| self.incoming.contains(v))
+            .collect();
+        if !landed.is_empty() {
+            height += self.captions(&landed, x + 4. * k, y + height, w);
+            landed.clear();
+        }
         if list {
             // The strip wrote the addresses of its own.
             landed.extend(self.incoming.contains(&val).then_some(val))
@@ -2370,8 +2475,8 @@ impl Engine<'_, '_> {
         let raw_w = adv("raw", 11.) + 14.;
         let raw = r(head.right - 6. - raw_w, head.top + 2., raw_w, 17.4);
         let band = crate::connectors::band(self.out.destinations.len(), self.k);
-        let extra = (band - crate::shape::S_V_GAP).max(0.);
-        let level = crate::shape::SNODE_H + crate::shape::S_V_GAP;
+        let extra = (band - crate::shape::S_V_GAP * spec.zoom).max(0.);
+        let level = (crate::shape::SNODE_H + crate::shape::S_V_GAP) * spec.zoom;
         let bottom_pad = band.max(12.);
         let height = spec.canvas.1 + 12. + bottom_pad + (spec.canvas.1 / level).floor() * extra;
         let scroll_h = height.min(SHAPE_SCROLL_MAX.max(SHAPE_SHARE * self.opts.window_h));
@@ -2441,6 +2546,7 @@ impl Engine<'_, '_> {
             title,
             raw,
             scroll,
+            zoom: spec.zoom,
             content: (spec.canvas.0 + 24., height),
             origin,
             nodes,
@@ -2519,23 +2625,66 @@ impl Engine<'_, '_> {
         let mut gy = cy + head_h + 4.;
         let mut gx = cx;
         let (mut col_heads, mut row_heads) = (Vec::new(), Vec::new());
+        let (mut row_marks, mut col_marks) = (Vec::new(), Vec::new());
+        // The lanes of the names beside and above the numbers, there whether
+        // or not a name is, so that the table stays put.
+        let (mut beside, mut above) = (0., 0.);
         if spec.headers {
+            let wide = |t: &str| advance(t) * MARK_PX;
+            let rows = names_at(&spec.marks[0]);
+            let widest = rows.iter().map(|x| wide(&x.1)).fold(0., f32::max);
+            beside = (widest + MARK_GAP).max(DP_MARKS_W);
+            // Names too long for their columns go on in a line above.
+            let mut ends: Vec<f32> = vec![];
+            let mut lined = vec![];
+            for (c, text) in names_at(&spec.marks[1]) {
+                let w = wide(&text);
+                let mid = cx + beside + pitch * (c as f32 + 1.5);
+                let left = mid - (w / 2.).min(pitch / 2.);
+                let line = ends.iter().position(|&end| end + MARK_GAP <= left);
+                let line = line.unwrap_or(ends.len());
+                if line == ends.len() {
+                    ends.push(0.)
+                }
+                ends[line] = left + w;
+                lined.push((c, line, left, w, text));
+            }
+            let lines = ends.len().max(1);
+            above = lines as f32 * DP_MARK_H;
+            col_marks = lined
+                .into_iter()
+                .map(|(c, line, left, w, text)| {
+                    let top = gy + (lines - 1 - line) as f32 * DP_MARK_H;
+                    (c, r(left, top, w, DP_MARK_H), text)
+                })
+                .collect();
+            gy += above;
+            gx += beside;
             col_heads = (0..spec.cols)
-                .map(|c| r(cx + pitch * (c as f32 + 1.), gy, pitch, 18.))
+                .map(|c| r(gx + pitch * (c as f32 + 1.), gy, pitch, 18.))
                 .collect();
             gy += 18.;
-            gx += pitch;
-            row_heads = (0..spec.rows)
-                .map(|rw| r(cx, gy + pitch * rw as f32, pitch, pitch))
+            row_marks = rows
+                .into_iter()
+                .map(|(k, text)| {
+                    let mid = gy + pitch * (k as f32 + 0.5);
+                    let left = gx - MARK_GAP - wide(&text);
+                    let top = mid - DP_MARK_H / 2.;
+                    (k, r(left, top, wide(&text), DP_MARK_H), text)
+                })
                 .collect();
+            row_heads = (0..spec.rows)
+                .map(|rw| r(gx, gy + pitch * rw as f32, pitch, pitch))
+                .collect();
+            gx += pitch;
         }
         let mut grid_bottom = gy + pitch * spec.rows as f32;
         let headed = spec.headers.then(|| {
             let content = (
-                pitch * (spec.cols as f32 + 1.),
-                18. + pitch * spec.rows as f32,
+                beside + pitch * (spec.cols as f32 + 1.),
+                above + 18. + pitch * spec.rows as f32,
             );
-            let top = gy - 18.;
+            let top = gy - 18. - above;
             let view = r(
                 cx,
                 top,
@@ -2626,6 +2775,8 @@ impl Engine<'_, '_> {
             pitch,
             col_heads,
             row_heads,
+            row_marks,
+            col_marks,
             indices,
             detail,
             headed,
@@ -2667,7 +2818,10 @@ pub fn layout_memory(
         .chain([(None, m.heap), (None, m.globals)])
     {
         for j in range.indices() {
-            e.index(j as u32, fi);
+            // Nobody sees the end of an arrow from a variable not shown.
+            let hidden = m.cells.cell(j as u32).internal == Some(true)
+                && !fi.is_some_and(|f| (opts.internals)(f) && opts.show_internals);
+            e.index(j as u32, fi, !hidden);
         }
     }
     for link in &m.links {
@@ -2712,9 +2866,15 @@ pub fn layout_memory(
     let px = |v: f32| v * k;
     // `.panes`: the stack pane (its share, with a dotted right border),
     // the 6 px divider, the heap pane.
+    e.out.ended = opts.ended;
     let empty = m.heap.len == 0 && opts.shapes.is_empty() && opts.shapes_off.is_empty();
     if empty {
-        e.out.heap_note = heap_note(m.heap_use);
+        e.out.heap_note = heap_note(m.heap_use, opts.ended);
+    } else if opts.ended {
+        let left = m.heap_use.live.saturating_sub(m.heap_use.inlined);
+        if left > 0 {
+            e.out.heap_note = leaked(left);
+        }
     }
     let width = if empty {
         viewport_w.max(px(230.))
@@ -2731,6 +2891,14 @@ pub fn layout_memory(
         (left, left + shell::DIVIDER)
     };
     let heap_w = width - heap_x;
+    // Beside `HEAP`, whose letters are spaced, with a gap between the two.
+    let word = advance("HEAP") * TITLE_PX + 4. * TITLE_SPACING + 12.;
+    if !empty && px(advance(&e.out.heap_note) * TITLE_PX + word) > heap_w - px(20.) {
+        e.out.heap_note = match m.heap_use.live.saturating_sub(m.heap_use.inlined) {
+            1 => "1 block never freed".into(),
+            n => format!("{n} blocks never freed"),
+        };
+    }
     let title_h = px(TITLE_PX * 1.5);
     let content_top = px(10.) + title_h + px(10.);
 
@@ -2793,6 +2961,9 @@ pub fn layout_memory(
         if let Some((page, label)) = gap {
             e.out.pages.push((rect(fx, y, fw, px(22.)), page, label));
             y += px(28.);
+        }
+        if !opts.show_internals {
+            int.clear();
         }
         let open = frame.is_some_and(|f| (opts.internals)(f));
         let cells_top = y + px(1.) + header_h + px(4.);

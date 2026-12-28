@@ -85,9 +85,9 @@ exit. Repeated runs can reuse the recording. Completed runs under
 `~/.cache/cpp-tutor/runs` have a 500 MiB cache budget. The `engine` crate
 indexes the recording and `layout` computes geometry without a window.
 
-Open a file or paste code and select C or C++. Standard input is empty.
+Open a file or paste code and select C or C++. A program that reads input gets a field for it under the code.
 Cmd+Enter starts or restarts a recording. Esc closes the top popup, stops a
-recording and keeps its steps, or returns from playback to the editor. The code stays read-only
+recording and keeps its steps. Cmd+E returns from playback to the editor. The code stays read-only
 during playback. Select **Save** to export the editor contents.
 
 | Control | Action |
@@ -95,6 +95,7 @@ during playback. Select **Save** to export the editor contents.
 | Left / Right, Home / End | One step back or forward, or go to either end |
 | Down / Up | Step over a call, or out of it |
 | Click a source line | Toggle a breakpoint. A hollow circle marks a line the program never reached |
+| Rest on a line that is cut | Show all of it |
 | Shift+Left / Shift+Right | Jump to the previous or next breakpoint hit |
 | Cmd+O, Cmd+S, Cmd+Shift+S | Open, save, save as |
 | Rest on a name in the code | Show its value at this step |

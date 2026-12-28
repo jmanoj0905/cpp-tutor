@@ -41,9 +41,9 @@ fn stdout_region_clamps_content() {
     assert!(close(one_line, 24.5 + 16. + 18. + 1.), "{one_line}");
     // The site records 85.59: Blink snaps 85.6 to a 1/64 px grid.
     assert!((stdout_height(one_line, 856., None) - 85.59).abs() < 0.02);
-    assert!(close(stdout_height(10_000., 856., None), 513.6));
+    assert!(close(stdout_height(10_000., 856., None), 256.8));
     assert!(close(stdout_height(200., 856., None), 200.));
-    assert!(close(stdout_height(200., 856., Some(0.3)), 256.8));
+    assert!(close(stdout_height(200., 856., Some(0.4)), 342.4));
 }
 
 /// `.help-panel` in `stl-node-containers-help`: 420 wide, centred, rows in a
@@ -71,43 +71,6 @@ fn help_panel_matches_site() {
     assert!(close(p.left, 510.) && close(p.top, 309.5), "{p:?}");
     // The keys column is as wide as its longest entry plus 10px padding.
     assert!(close(help_keys_width(16), 125.2));
-}
-
-/// The right column is a flex column whose stdout region and memory region
-/// both shrink (`flex-shrink: 1`, weighted by their content) when their
-/// content overflows it. `graph-shortestPathDAG@1280`: seven lines of
-/// output (167.5) over a memory region whose content is 732.1 high, in a
-/// 756 column with the 6px divider between: stdout 139.64.
-#[test]
-fn column_shrinks_like_flexbox() {
-    let items = [
-        FlexItem {
-            basis: 167.5,
-            shrink: 1.,
-            min: 75.6,
-        },
-        FlexItem {
-            basis: 6.,
-            shrink: 0.,
-            min: 0.,
-        },
-        FlexItem {
-            basis: 732.1,
-            shrink: 1.,
-            min: 0.,
-        },
-    ];
-    let sizes = flex_shrink(&items, 756.);
-    assert!((sizes[0] - 139.64).abs() < 0.02, "{sizes:?}");
-    assert_eq!(sizes[1], 6.);
-    assert!((sizes.iter().sum::<f32>() - 756.).abs() < 0.01);
-    // Content that fits keeps its size.
-    assert_eq!(flex_shrink(&items[..2], 756.), vec![167.5, 6.]);
-    // An item that would shrink under its minimum stops there, and the
-    // others take the rest.
-    let tight = flex_shrink(&items, 300.);
-    assert!((tight[0] - 75.6).abs() < 0.01, "{tight:?}");
-    assert!((tight[2] - (300. - 75.6 - 6.)).abs() < 0.01, "{tight:?}");
 }
 
 /// `.panes`: the stack pane takes half the memory region (its dotted right

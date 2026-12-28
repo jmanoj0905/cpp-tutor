@@ -1,7 +1,7 @@
 //! The site's `NodeDetail` (`.ct-detail`), shared by the call tree and the
 //! call log: docked 8px from the panel's bottom-right, 180–280 wide, the
 //! final label and a ×, one row per argument (click to expand its decoded
-//! value), "returns", "frame", then the called / returned steps.
+//! value), "returns", then the called / returned steps.
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     theme::{css_galley, dotted_in, half_leading, Theme as T},
@@ -56,6 +56,17 @@ struct Row {
     value: String,
     arg: bool,
 }
+impl Row {
+    /// The name, marked where the value on its line is not all of it.
+    fn head(&self, open: bool) -> String {
+        let more = self.arg && (self.value.contains('…') || self.value.starts_with("0x"));
+        match (more, open) {
+            (false, _) => self.key.clone(),
+            (_, false) => format!("▶ {}", self.key),
+            (_, true) => format!("▼ {}", self.key),
+        }
+    }
+}
 
 fn inspected_lines(cell: &InspectedCell, depth: usize, out: &mut Vec<String>) {
     let ty = cell
@@ -109,11 +120,6 @@ pub fn show(
             arg: false,
         });
     }
-    rows.push(Row {
-        key: "frame".into(),
-        value: readable(&node.address),
-        arg: false,
-    });
     let steps = match node.exit_step {
         Some(e) => format!(
             "called at step {} · {} at step {}",
@@ -150,7 +156,7 @@ pub fn show(
     // Shrink-to-fit between `min-width: 180px` and `max-width: 280px`.
     let content = rows
         .iter()
-        .map(|r| w(&r.key) + 8. + w(&r.value))
+        .map(|r| w(&r.head(false)) + 8. + w(&r.value))
         .chain([w(&title) + 8. + CLOSE.x, w(&steps)])
         .fold(0f32, f32::max);
     let width = (content + 2. * 10. + 2.).clamp(180., 280.);
@@ -158,7 +164,7 @@ pub fn show(
     let per_line = (inner / EM).floor().max(1.);
     let lines = |t: &str| (t.chars().count() as f32 / per_line).ceil().max(1.);
     let row_h = |r: &Row, e: &Option<Vec<String>>| {
-        let one = if w(&r.key) + 8. + w(&r.value) > inner {
+        let one = if w(&r.head(false)) + 8. + w(&r.value) > inner {
             1. + lines(&r.value)
         } else {
             1.
@@ -225,6 +231,7 @@ pub fn show(
             Rect::from_min_size(rr.min, vec2(inner, h)),
             NodeStyle::new(),
         );
+        let name = row.head(e.is_some());
         let clicked = row.arg
             && ui
                 .interact(
@@ -233,19 +240,24 @@ pub fn show(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(if e.is_some() {
+                    "Click to close"
+                } else {
+                    "Click to see all of it, as the call got it"
+                })
                 .clicked();
         if clicked && !state.expanded.remove(&key) {
             state.expanded.insert(key.clone());
         }
-        let kr = Rect::from_min_size(rr.min, vec2(w(&key), LINE));
-        text(&p, kr.min, &key, plain, T::INK_SOFT, None);
+        let kr = Rect::from_min_size(rr.min, vec2(w(&name), LINE));
+        text(&p, kr.min, &name, plain, T::INK_SOFT, None);
         rec.node(
             || format!("detail.row[{key}].key"),
             kr,
-            NodeStyle::new().text(&key, plain, T::INK_SOFT),
+            NodeStyle::new().text(&name, plain, T::INK_SOFT),
         );
-        let vw = w(&row.value).min(inner - w(&key) - 8.);
-        let vr = if w(&key) + 8. + w(&row.value) > inner {
+        let vw = w(&row.value).min(inner - w(&name) - 8.);
+        let vr = if w(&name) + 8. + w(&row.value) > inner {
             Rect::from_min_size(pos2(x, y + LINE), vec2(inner, lines(&row.value) * LINE))
         } else {
             Rect::from_min_size(pos2(rr.right() - vw, y), vec2(vw, LINE))

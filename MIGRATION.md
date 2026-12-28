@@ -37,7 +37,7 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - Step counts differ from the site's, because the new recorder skips repeated stops on the same line, merges a crash's two stops and stops on a function's closing brace. Usually it is one step fewer. For recursion it can be much more: the Fibonacci example takes 45 steps on the desktop and 70 on the site. In the capped Fibonacci run, the desktop gets through 448 calls in the same 2,000 steps, where the site gets through 274. Step numbers, the step counter and the marks under the slider follow the desktop's own steps.
 
 - The desktop shows up to 200,000 steps of a run and records up to 3,000,000 instructions; the site stops at 2,000 and 30,000. All comparisons run the desktop at the site's limits (`--limits legacy`).
-- Steps show while the program is still running. The site waits for the end. Stop, or Esc, keeps what has been recorded so far.
+- Steps show while the program is still running. The site waits for the end. Stop, or Esc, keeps what has been recorded so far. After that Esc only closes what is open over the run: **⌘E** or *Edit code* goes back to the code.
 - A trace ends when more than 2,500 calls are open at once, and says that a recursive call may never reach its base case.
 
 ### Since 0.2.0
@@ -75,7 +75,17 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - The tree of a priority queue is drawn in its own box and stays while stepping.
 - A function's last brace is a step only when the function ends there. GCC also gives it to the clean-up of a list such as `{1, 2, 3}`, in the middle of the function.
 - What has no value yet is never marked as changed.
-- **Fit** in the call tree always shows the whole tree.
+- **Fit** in the call tree always shows the whole tree. The call that runs keeps its name when the boxes are too small for theirs, and + and − zoom about it.
+- The output keeps one height for the whole run, sized to all that it prints, at most 30 % of the column. It starts with a whole line and follows the end.
+- A tree in the heap is drawn closer together, then smaller, until all of it shows. The node a word ends at has a double border.
+- The names of variables that point into a table stand beside its numbers, not on them. The cells of a grid carry no visit numbers: pointing at one says it.
+- In the Graph tab only the nodes the running function works on are yellow, not where `head` or `root` always point.
+- An object made with `new Node` is headed `Node`, not as a list of one. A block's address shows only where something visible points to it.
+- `main` ends as "finished", and the heap says how many blocks were never freed.
+- A run that ends early says how: no value returned, an impossible division, or a program that gave up. Its last step is kept.
+- Variables that a loop declares do not hide the outer one of the same name before their line has run.
+- Variables the compiler makes are hidden. *Show the compiler's own variables* in the command palette brings them back.
+- A recording that stops at a limit is no longer called an error, and its step count ends in `+`.
 
 Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap.
 

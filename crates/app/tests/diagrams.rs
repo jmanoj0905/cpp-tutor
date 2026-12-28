@@ -287,7 +287,7 @@ fn the_log_follows_the_current_call_and_keeps_the_users_folds() {
     assert!(find(&nodes, &leaf).is_none());
     assert_eq!(
         text(&nodes, &format!("log.node[{earlier}].count")),
-        "(2 calls)"
+        "(2 calls inside)"
     );
     let nodes = log.click(&t, step, &format!("log.node[{earlier}].fold"));
     assert!(find(&nodes, &leaf).is_some());
@@ -751,6 +751,53 @@ fn escape_closes_the_legend_first() {
     assert!(find(&nodes, "legend").is_none());
     assert!(app.s.trace());
     assert_eq!(app.s.player.index, 3);
+}
+
+/// With nothing open Esc does nothing: the run is not thrown away.
+#[test]
+fn escape_keeps_the_run_and_command_e_leaves_it() {
+    let mut app = App::new(fib(), View::Memory);
+    app.at(3);
+    let mut press = |key, modifiers| {
+        app.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]);
+        app.settle();
+        (app.s.trace(), app.s.player.index)
+    };
+    let none = Modifiers::NONE;
+    assert_eq!(press(eframe::egui::Key::Escape, none), (true, 3));
+    assert_eq!(press(eframe::egui::Key::Escape, none), (true, 3));
+    let command = Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..none
+    };
+    assert!(!press(eframe::egui::Key::E, command).0);
+}
+
+/// However small Fit makes the boxes, the call that runs has its name.
+#[test]
+fn a_call_too_small_to_read_has_its_name_beside_it() {
+    let mut app = App::new(fib(), View::CallTree);
+    let last = app.s.player.len - 1;
+    app.at(last / 2);
+    for _ in 0..12 {
+        app.click("tree.zoom.out");
+    }
+    let nodes = app.settle();
+    assert!(text(&nodes, "tree.current").starts_with("fib("));
+    assert!(find(&nodes, "tree.hint").is_some());
+    for _ in 0..12 {
+        app.click("tree.zoom.in");
+    }
+    let nodes = app.settle();
+    assert!(find(&nodes, "tree.current").is_none());
+    assert!(!boxes(&nodes).is_empty());
 }
 
 /// In the narrowest pane the legend is still in the window.

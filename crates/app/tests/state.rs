@@ -441,6 +441,7 @@ mod shell {
                 "↓ / ↑",
                 "⇧→ / ⇧←",
                 "Home / End",
+                "⌘E",
                 "Esc",
                 "T",
                 "⌘O / ⌘S / ⇧⌘S",
@@ -1896,7 +1897,7 @@ mod traced {
     /// `CallLogPanel`: tree / log switch; every call indented by depth,
     /// future rows at 0.35, the current row yellow, a returned row shows its
     /// value; a subtree returned before the step folds itself with
-    /// "(N calls)", ▶/▼ toggles it; a row click opens the detail without
+    /// "(N calls inside)", ▶/▼ toggles it; a row click opens the detail without
     /// moving the step and Esc closes it; the current row scrolls into view.
     #[test]
     #[ignore = "requires a recording"]
@@ -1935,7 +1936,7 @@ mod traced {
             .clone();
         assert_eq!(
             node(&nodes, &format!("log.node[{}].count", folded.id)).text,
-            Some(format!("({} calls)", count_descendants(&folded)))
+            Some(format!("({} calls inside)", count_descendants(&folded)))
         );
         assert!(find(&nodes, &format!("log.node[{}]", folded.children[0].id)).is_none());
         let mut depth_x = std::collections::HashMap::new();
@@ -2479,7 +2480,7 @@ mod traced {
                 assert!(find(&nodes, strip).is_some(), "{strip} shown in {id}");
             }
             if let Some(e) = find(&nodes, "graph.empty") {
-                assert_eq!(e.text.as_deref(), Some("nothing to show for this view"));
+                assert_eq!(e.text.as_deref(), Some("This data is not a grid: see auto"));
                 empty_seen = true;
             }
         }
@@ -2503,7 +2504,7 @@ mod traced {
         let nodes = app.click("graph.view.grid");
         assert_eq!(
             node(&nodes, "graph.empty").text.as_deref(),
-            Some("nothing to show for this view")
+            Some("This data is not a grid: see auto")
         );
         for strip in ["graph.view.auto", "graph.view.graph", "graph.view.grid"] {
             assert!(find(&nodes, strip).is_some(), "{strip} not stranded");
@@ -2522,7 +2523,6 @@ mod traced {
             return;
         }
         let yellow = Some(css(Theme::YELLOW));
-        let blue = css(Theme::BLUE);
         let mut app = App::open("shapes/tree-insert");
         let s = app.session();
         let (mut payload, mut pointer_only) = (false, false);
@@ -2538,9 +2538,9 @@ mod traced {
                 .any(|n| n.id.contains(".node[") && n.fill == yellow);
             let hot_edge = shape.iter().any(|n| {
                 n.id.contains(".edge[")
-                    && n.border
-                        .as_ref()
-                        .is_some_and(|b| b.width == 2. && b.color == blue)
+                    && n.border.as_ref().is_some_and(|b| {
+                        b.width == 2. && b.style == layout::scene::BorderStyle::Solid
+                    })
             });
             payload |= hot_node;
             pointer_only |= hot_edge && !hot_node;
@@ -2586,7 +2586,9 @@ mod traced {
             .filter(|n| {
                 n.id.starts_with("shapes[TrieNode].node[")
                     && !n.id.ends_with(".outline")
-                    && n.border.as_ref().is_some_and(|b| b.color == blue)
+                    && n.border
+                        .as_ref()
+                        .is_some_and(|b| b.style == layout::scene::BorderStyle::Solid)
             })
             .map(|n| n.id.as_str())
             .collect();

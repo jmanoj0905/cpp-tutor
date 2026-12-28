@@ -82,7 +82,7 @@ fn escape_and_palette_priority() {
         palette: true,
         ..Default::default()
     };
-    for a in [Action::ClosePalette, Action::CloseHelp, Action::Stop] {
+    for a in [Action::ClosePalette, Action::CloseHelp, Action::Dismiss] {
         assert_eq!(resolve_shortcut(&key("Escape"), &c), Some(a));
         match a {
             Action::ClosePalette => c.palette = false,
@@ -232,6 +232,23 @@ fn loading_escape_edges_and_font_keys() {
     }
 }
 
+/// Escape never throws a run away; ⌘E goes back to the code.
+#[test]
+fn only_command_e_leaves_a_run() {
+    let e = KeyDescriptor {
+        meta: true,
+        ..key("e")
+    };
+    let mut c = ShortcutContext::default();
+    assert_eq!(resolve_shortcut(&e, &c), None);
+    c.trace = true;
+    assert_eq!(resolve_shortcut(&e, &c), Some(Action::Stop));
+    assert_eq!(resolve_shortcut(&key("e"), &c), None);
+    assert_eq!(resolve_shortcut(&key("Escape"), &c), Some(Action::Dismiss));
+    c.palette = true;
+    assert_eq!(resolve_shortcut(&e, &c), None);
+}
+
 /// What the help and the tooltips say is what the keys do.
 #[test]
 fn every_shown_shortcut_runs_its_command() {
@@ -246,6 +263,7 @@ fn every_shown_shortcut_runs_its_command() {
         ("first", Action::First),
         ("last", Action::Last),
         ("stop", Action::Stop),
+        ("dismiss", Action::Dismiss),
         ("toggle-tree", Action::ToggleTree),
         ("palette", Action::TogglePalette),
         ("help", Action::ToggleHelp),

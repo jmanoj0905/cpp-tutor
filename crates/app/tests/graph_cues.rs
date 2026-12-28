@@ -58,16 +58,15 @@ fn graph_node_state_cues_follow_the_site() {
     assert_eq!(detached.text, Theme::INK.gamma_multiply(0.4));
 }
 
-/// `.shape-node-terminal`: a blue border (double, drawn solid at 1px) plus
-/// a 2px blue ring outside the node (`box-shadow: 0 0 0 2px`); other nodes
-/// keep the dotted ink border (None).
+/// The node a word ends at has a double border in ink; blue is for what is
+/// selected. Other nodes keep the dotted ink border (None).
 #[test]
-fn shape_terminal_node_has_a_blue_border_and_outer_ring() {
+fn the_end_of_a_word_has_a_double_border() {
     assert_eq!(
         node_border(true),
         Some(TerminalBorder {
-            border: Stroke::new(1., Theme::BLUE),
-            ring: Stroke::new(2., Theme::BLUE),
+            border: Stroke::new(1., Theme::INK),
+            ring: Stroke::new(1., Theme::INK),
         })
     );
     assert_eq!(node_border(false), None);

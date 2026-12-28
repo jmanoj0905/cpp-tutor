@@ -1,6 +1,6 @@
 //! The site's `CallLogPanel`: every call as a dotted row indented 16px per
 //! depth, ▶/▼ folds (a subtree that returned before the current step folds
-//! itself) with "(N calls)", future rows at 0.35, the current call yellow,
+//! itself) with "(N calls inside)", future rows at 0.35, the current call yellow,
 //! the selection outlined. The current row scrolls into view on each step.
 //! Only the rows in view are looked up, so a frame costs the same however
 //! many calls the program made.
@@ -143,7 +143,10 @@ pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, state: &mut State, rec: &
                 let lr = put(&rp, "label", x, &label, T::INK);
                 if collapsed {
                     let inside = tree.descendants(id);
-                    let count = format!("({inside} call{})", if inside == 1 { "" } else { "s" });
+                    let count = format!(
+                        "({inside} call{} inside)",
+                        if inside == 1 { "" } else { "s" }
+                    );
                     put(&rp, "count", lr.right() + 6., &count, T::INK_SOFT);
                 }
             }

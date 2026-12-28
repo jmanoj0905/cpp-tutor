@@ -108,9 +108,10 @@ fn centred(x: f32, y: f32, w: f32, h: f32) -> Rect {
     }
 }
 
-/// `.counter`: "Step N of M" (`index` is 0-based).
-pub fn counter_text(index: usize, n: usize) -> String {
-    format!("Step {} of {n}", index + 1)
+/// `.counter`: "Step N of M" (`index` is 0-based), "M+" when the program goes
+/// on after the last step there is.
+pub fn counter_text(index: usize, n: usize, more: bool) -> String {
+    format!("Step {} of {n}{}", index + 1, if more { "+" } else { "" })
 }
 
 /// `deadLinesMsg`: names the breakpoint lines the trace never reaches.
@@ -206,7 +207,7 @@ fn rows(left: f32, top: f32, width: f32, labels: &[&str], out: &mut Vec<Rect>) {
 /// The bar's height for a column `width` wide.
 pub fn height(width: f32, notice: Option<&str>, breakpoints: bool) -> f32 {
     let v = layout(0., 0., width, "", notice, breakpoints);
-    v.buttons.last().unwrap().bottom + PAD_Y
+    v.buttons[STEPS.len() - 1].bottom + PAD_Y
 }
 
 /// Lays the bar out in a column `width` wide whose bar starts (its top
@@ -247,11 +248,15 @@ pub fn layout(
         r
     });
     let mut buttons = Vec::with_capacity(STEPS.len() + BREAKPOINTS.len());
-    rows(left, y, width, &STEPS, &mut buttons);
+    // The step buttons stay at the bottom, where the pointer is, when the
+    // breakpoints' own come and go above them.
+    let mut above = Vec::new();
     if breakpoints {
-        let y = buttons[STEPS.len() - 1].bottom + BUTTON_GAP;
-        rows(left, y, width, &BREAKPOINTS, &mut buttons);
+        rows(left, y, width, &BREAKPOINTS, &mut above);
+        y = above[BREAKPOINTS.len() - 1].bottom + BUTTON_GAP;
     }
+    rows(left, y, width, &STEPS, &mut buttons);
+    buttons.append(&mut above);
     Vcr {
         slider,
         counter,
@@ -324,12 +329,13 @@ fn the_bar_is_one_row_until_breakpoints_are_set() {
     assert!((v.buttons[2].right - v.buttons[2].left - 68.8).abs() < 0.01);
     let (l, r) = (v.buttons[0].left - 12., 707. - v.buttons[5].right);
     assert!((l - r).abs() < 0.01, "centred: {l} and {r}");
-    // The breakpoint buttons come under them, so none of the six moves.
-    let b = layout(0., 828., 719., "Step 16 of 17", None, true);
+    // The breakpoint buttons come over them, and the bar grows upwards, so
+    // none of the six moves.
+    assert_eq!(height(719., None, true), 107.);
+    let b = layout(0., 828. - 35., 719., "Step 16 of 17", None, true);
     assert_eq!(b.buttons[..6], v.buttons);
     assert_eq!(b.buttons.len(), 9);
-    assert!(b.buttons[6..].iter().all(|b| b.top == 898.));
-    assert_eq!(height(719., None, true), 107.);
+    assert!(b.buttons[6..].iter().all(|b| b.top == 828.));
 }
 
 #[test]
@@ -346,7 +352,8 @@ fn a_dead_breakpoint_is_named_above_the_buttons() {
     assert_eq!(notice_text(&[]), None);
     let v = layout(0., 788., 719., "Step 9 of 10", Some(&notice), true);
     near(v.notice.unwrap(), rect(12., 829., 695., 26.));
-    assert_eq!(v.buttons[0].top, 863.);
+    assert_eq!(v.buttons[6].top, 863.);
+    assert_eq!(v.buttons[0].top, 898.);
 }
 
 #[test]
@@ -361,8 +368,11 @@ fn a_narrow_bar_keeps_every_button_inside() {
                     "{w}: {b:?}"
                 );
             }
-            for (a, b) in v.buttons.iter().zip(&v.buttons[1..]) {
-                assert!(b.top > a.bottom || b.left > a.right, "{w}: {a:?} {b:?}");
+            for (k, a) in v.buttons.iter().enumerate() {
+                let clear = |b: &Rect| {
+                    b.top > a.bottom || a.top > b.bottom || b.left > a.right || a.left > b.right
+                };
+                assert!(v.buttons[k + 1..].iter().all(clear), "{w}: {a:?}");
             }
         }
     }
@@ -374,8 +384,9 @@ fn a_narrow_bar_keeps_every_button_inside() {
 
 #[test]
 fn counter_reads_step_k_of_n() {
-    assert_eq!(counter_text(0, 17), "Step 1 of 17");
-    assert_eq!(counter_text(15, 17), "Step 16 of 17");
+    assert_eq!(counter_text(0, 17, false), "Step 1 of 17");
+    assert_eq!(counter_text(15, 17, false), "Step 16 of 17");
+    assert_eq!(counter_text(0, 200_000, true), "Step 1 of 200000+");
 }
 
 /// Within the 0.05 the site's rounding to 1/64 px and to 2 decimals leaves.

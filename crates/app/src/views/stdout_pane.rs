@@ -1,6 +1,6 @@
 //! The program's output, at the right column's top: one line until something
-//! prints, then sized to it between 10 % and 60 % of the column (or pinned
-//! by a drag of the divider under it), with a grey title, the output in a
+//! prints, then sized to all the run prints, between 10 % and 30 % of the
+//! column (or pinned by a drag of the divider under it), with a grey title, the output in a
 //! scrolling 12px `pre`, and a dotted bottom border.
 use crate::{
     output_rows::{OutputRows, OutputText, BIG},
@@ -8,9 +8,7 @@ use crate::{
     theme::{css_galley, css_text, dots, Theme},
 };
 use eframe::egui::*;
-use layout::shell::{
-    flex_shrink, stdout_content_height, stdout_height, FlexItem, LINE, STDOUT_EMPTY_H,
-};
+use layout::shell::{stdout_content_height, stdout_height, LINE, STDOUT_EMPTY_H};
 
 const TITLE_H: f32 = 8. + 11. * LINE;
 /// What a dragged stdout region always leaves under it: the tabs, their
@@ -59,28 +57,37 @@ pub fn content_height(
     } else {
         lines(ctx, &output.range(0..output.len()), size, width)
     };
-    // The site's text is 12px; a bigger font setting grows the lines.
+    text_height(n, size)
+}
+/// The region's height for `n` lines. The site's text is 12px; a bigger font
+/// setting grows the lines.
+fn text_height(n: usize, size: f32) -> f32 {
     stdout_content_height(n) + n as f32 * (size - 12.) * LINE
 }
 
-/// The region's height for `output`: one line while there is none, whatever
-/// size it was dragged to, else [`height`].
+/// The region's height: one line while the step's `output` is empty,
+/// whatever size it was dragged to, else [`height`] for `all` that the run
+/// prints, so that stepping does not move what is under it.
 #[allow(clippy::too_many_arguments)]
 pub fn region_height(
     ctx: &Context,
     output: &dyn OutputText,
+    all: &dyn OutputText,
     size: f32,
-    rows: &mut OutputRows,
     right: Vec2,
     pinned: Option<f32>,
     fixed: f32,
-    below: Option<f32>,
 ) -> f32 {
     if output.is_empty() {
         return STDOUT_EMPTY_H;
     }
-    let content = content_height(ctx, output, size, right.x, rows);
-    let h = height(content, right.y, pinned, fixed, below);
+    let content = if all.len() > BIG {
+        f32::INFINITY
+    } else {
+        let n = lines(ctx, &all.range(0..all.len()), size, right.x);
+        text_height(n, size)
+    };
+    let h = height(content, right.y, pinned, fixed);
     if pinned.is_some() {
         h
     } else {
@@ -100,44 +107,30 @@ pub fn whole_lines(height: f32, content: f32, size: f32) -> f32 {
 }
 
 /// The region's height in a right column `column` high: its content held
-/// between 10 % and 60 % of the column, or the dragged fraction; then, when
-/// the column overflows, shrunk with the region below it (`flex-shrink`,
-/// down to the 10 %). `fixed` is what sits between them and never shrinks
-/// (the divider, notices); `below` is the content height of the region
-/// below, when known.
-pub fn height(
-    content: f32,
-    column: f32,
-    pinned: Option<f32>,
-    fixed: f32,
-    below: Option<f32>,
-) -> f32 {
-    if pinned.is_some() {
-        // The desktop keeps the memory in view (bb1e431): a pinned region
-        // leaves the tabs and some memory below whatever sits under it.
-        return stdout_height(content, column, pinned)
-            .min(column - fixed - KEEP_BELOW)
-            .max(column * 0.08);
-    }
-    let basis = stdout_height(content, column, None);
-    let items = [
-        FlexItem {
-            basis,
-            shrink: 1.,
-            min: column * 0.1,
-        },
-        FlexItem {
-            basis: fixed,
-            shrink: 0.,
-            min: fixed,
-        },
-        FlexItem {
-            basis: below.unwrap_or(0.),
-            shrink: 1.,
-            min: 0.,
-        },
-    ];
-    flex_shrink(&items, column)[0]
+/// between 10 % and 30 % of the column, or the dragged fraction. Either
+/// leaves the tabs and some memory below `fixed`, which is what sits under
+/// the region and never shrinks (the divider, notices).
+pub fn height(content: f32, column: f32, pinned: Option<f32>, fixed: f32) -> f32 {
+    stdout_height(content, column, pinned)
+        .min(column - fixed - KEEP_BELOW)
+        .max(column * 0.08)
+}
+
+/// Where to scroll the output this frame, if anywhere: to its end when it or
+/// the pane changed while the end was in view, and never past the end.
+fn follow(ui: &Ui, len: usize, content: f32, view: f32) -> Option<f32> {
+    let id = Id::new("stdout-end");
+    let end = (content - view).max(0.);
+    let last = ui.data(|d| d.get_temp::<(usize, f32, f32, f32)>(id));
+    let Some((was, tall, old_end, offset)) = last else {
+        return Some(end);
+    };
+    let moved = (was, tall) != (len, view) || old_end != end;
+    (moved && (offset >= old_end - 1. || offset > end)).then_some(end)
+}
+fn followed(ui: &Ui, len: usize, content: f32, view: f32, offset: f32) {
+    let end = (content - view).max(0.);
+    ui.data_mut(|d| d.insert_temp(Id::new("stdout-end"), (len, view, end, offset)));
 }
 
 pub fn show(
@@ -225,28 +218,33 @@ pub fn show(
         return;
     }
     let output = &*output.range(0..output.len());
-    ScrollArea::both()
+    let text = output.strip_suffix('\n').unwrap_or(output);
+    let galley = css_galley(
+        ui.ctx(),
+        text,
+        FontSpec::mono(size),
+        0.,
+        size * LINE,
+        Theme::INK,
+        Some(pre.width() - 24.),
+    );
+    let tall = galley.size().y + 16.;
+    let mut area = ScrollArea::both()
         .id_salt("stdout")
-        .stick_to_bottom(true)
-        .auto_shrink([false, false])
-        .show(&mut body, |ui| {
-            ui.add_space(8.);
-            ui.horizontal(|ui| {
-                ui.add_space(12.);
-                let text = output.strip_suffix('\n').unwrap_or(output);
-                let galley = css_galley(
-                    ui.ctx(),
-                    text,
-                    FontSpec::mono(size),
-                    0.,
-                    size * LINE,
-                    Theme::INK,
-                    Some(pre.width() - 24.),
-                );
-                ui.add(Label::new(galley).selectable(true));
-            });
-            ui.add_space(8.);
+        .auto_shrink([false, false]);
+    if let Some(to) = follow(ui, output.len(), tall, pre.height()) {
+        area = area.vertical_scroll_offset(to)
+    }
+    let shown = area.show(&mut body, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            ui.add_space(12.);
+            ui.add(Label::new(galley).selectable(true));
         });
+        ui.add_space(8.);
+    });
+    followed(ui, output.len(), tall, pre.height(), shown.state.offset.y);
     let mut style = NodeStyle::new();
     if !output.trim().is_empty() {
         style = style.text(output, FontSpec::mono(size), Theme::INK);
@@ -261,34 +259,38 @@ fn show_big(ui: &mut Ui, output: &dyn OutputText, size: f32, rows: &OutputRows) 
     let top = ui.max_rect().top();
     let width = ui.max_rect().width();
     let mut shown = String::new();
-    ScrollArea::vertical()
+    let (tall, view_h) = ((n as f64 * h + 16.) as f32, ui.max_rect().height());
+    let mut area = ScrollArea::vertical()
         .id_salt("stdout")
-        .stick_to_bottom(true)
-        .auto_shrink([false, false])
-        .show_viewport(ui, |ui, view| {
-            ui.set_width(width);
-            ui.set_height((n as f64 * h + 16.) as f32);
-            let first = ((f64::from(view.min.y) - 8.) / h).floor().max(0.) as usize;
-            let first = first.min(n);
-            let last = (first + (f64::from(view.height()) / h).ceil() as usize + 2).min(n);
-            shown = rows.rows(output, first, last);
-            let galley = css_galley(
-                ui.ctx(),
-                &shown,
-                FontSpec::mono(size),
-                0.,
-                size * LINE,
-                Theme::INK,
-                None,
-            );
-            // From the pane's own corner: a row's place in millions of rows
-            // is past what an f32 can hold to the pixel.
-            let y = f64::from(top) + 8. + first as f64 * h - f64::from(view.min.y);
-            let at = pos2(ui.max_rect().left() + 12., y as f32);
-            ui.put(
-                Rect::from_min_size(at, galley.size()),
-                Label::new(galley).selectable(true),
-            );
-        });
+        .auto_shrink([false, false]);
+    if let Some(to) = follow(ui, output.len(), tall, view_h) {
+        area = area.vertical_scroll_offset(to)
+    }
+    let out = area.show_viewport(ui, |ui, view| {
+        ui.set_width(width);
+        ui.set_height(tall);
+        let first = ((f64::from(view.min.y) - 8.) / h).floor().max(0.) as usize;
+        let first = first.min(n);
+        let last = (first + (f64::from(view.height()) / h).ceil() as usize + 2).min(n);
+        shown = rows.rows(output, first, last);
+        let galley = css_galley(
+            ui.ctx(),
+            &shown,
+            FontSpec::mono(size),
+            0.,
+            size * LINE,
+            Theme::INK,
+            None,
+        );
+        // From the pane's own corner: a row's place in millions of rows
+        // is past what an f32 can hold to the pixel.
+        let y = f64::from(top) + 8. + first as f64 * h - f64::from(view.min.y);
+        let at = pos2(ui.max_rect().left() + 12., y as f32);
+        ui.put(
+            Rect::from_min_size(at, galley.size()),
+            Label::new(galley).selectable(true),
+        );
+    });
+    followed(ui, output.len(), tall, view_h, out.state.offset.y);
     shown
 }

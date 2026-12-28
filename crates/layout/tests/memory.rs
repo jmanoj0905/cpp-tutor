@@ -263,6 +263,7 @@ fn heap_wrapper_and_object_land_on_the_same_shape_node() {
         },
     )];
     let shapes = [layout::ShapeSpec {
+        zoom: 1.,
         title: "Node",
         canvas: (80., 42.),
         nodes: &nodes,
@@ -419,4 +420,119 @@ fn addresses_inside_a_pair_read_like_any_other() {
     let m = pairs();
     let (text, _) = layout::value_text(&m, m.cells.cell(1));
     assert_eq!(text, "(2, 0x4e53570)");
+}
+
+/// `Node* p = new Node`: the block is headed `Node`, its fields under it.
+#[test]
+fn a_block_of_one_object_is_no_list() {
+    let mut m = VisualMemory::default();
+    let mut b = B(&mut m);
+    let root = b.cell("heap-x", "0x4e53080", "Node[], 1 item", None, Kind::Array);
+    let object = b.cell("heap-x/0", "[0]", "Node", Some("Node"), Kind::Struct);
+    let fields = b.scalars("n", 2, Some("int"), |i| i.to_string());
+    let one = |start| CellRange { start, len: 1 };
+    m.heap = one(root);
+    let c = m.cells.cell_mut(root);
+    (c.children, c.length) = (Some(one(object)), Some(1));
+    c.source = engine::model::Source::Heap;
+    m.cells.cell_mut(object).children = Some(fields);
+    let l = layout_memory(&m, 12., 714., &MemoryOptions::default());
+    let bx = |i: u32| l.boxes.iter().find(|b| b.cell == i).unwrap();
+    assert_eq!(l.value(bx(root)), "Node");
+    assert!(bx(object).hide_head, "no `[0]` row");
+    let gap = bx(fields.start).rect.top - bx(root).rect.top;
+    assert!(gap < 40., "{gap}");
+}
+
+/// The leak's words sit beside `HEAP`, so a narrow heap gets fewer.
+#[test]
+fn a_leak_is_told_in_the_room_there_is() {
+    let mut m = VisualMemory::default();
+    m.heap = B(&mut m).scalars("0x4e53080", 1, Some("int"), |i| i.to_string());
+    m.heap_use.ever = true;
+    m.heap_use.live = 6;
+    let ended = MemoryOptions {
+        ended: true,
+        ..Default::default()
+    };
+    let note = |w| layout_memory(&m, 12., w, &ended).heap_note;
+    assert_eq!(note(900.), "6 blocks were never freed: a memory leak");
+    assert_eq!(note(500.), "6 blocks never freed");
+}
+
+/// The names that point into a table are clear of its numbers and of each
+/// other, and the table does not move when one comes or goes.
+#[test]
+fn names_beside_a_table_cover_none_of_its_numbers() {
+    let m = deque();
+    let d = m.frames[0].cells.start;
+    let lay = |marks: [Vec<(String, usize)>; 2]| {
+        let table = |i: u32| {
+            (i == d).then(|| layout::DpSpec {
+                name: "dp".into(),
+                mode: "bottom-up".into(),
+                rows: 3,
+                cols: 5,
+                headers: true,
+                marks: marks.clone(),
+                ..Default::default()
+            })
+        };
+        let opts = MemoryOptions {
+            dp_table: &table,
+            ..Default::default()
+        };
+        layout_memory(&m, 12., 714., &opts).dp[0].clone()
+    };
+    let name = |n: &str, i| (n.to_owned(), i);
+    let l = lay([vec![name("day", 1)], vec![name("last", 1), name("task", 2)]]);
+    let apart = |a: &Rect, b: &Rect| {
+        a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top
+    };
+    let names: Vec<Rect> = l
+        .row_marks
+        .iter()
+        .chain(&l.col_marks)
+        .map(|m| m.1)
+        .collect();
+    assert_eq!(names.len(), 3);
+    for (k, a) in names.iter().enumerate() {
+        for b in l
+            .col_heads
+            .iter()
+            .chain(&l.row_heads)
+            .chain(&names[k + 1..])
+        {
+            assert!(apart(a, b), "{a:?} on {b:?}");
+        }
+        assert!(a.left >= l.rect.left && a.right <= l.rect.right);
+    }
+    let one = lay([vec![name("i", 1)], vec![name("j", 1)]]);
+    assert_eq!(lay(Default::default()).grid, one.grid);
+}
+
+/// Nobody can see where an arrow from a variable that is not shown ends.
+#[test]
+fn only_what_is_shown_points() {
+    use engine::model::{Addr, PointerState};
+    let mut m = VisualMemory::default();
+    let tops = m.cells.alloc(2);
+    let mut b = B(&mut m);
+    let ch = b.scalars("a", 3, Some("int"), |i| i.to_string());
+    b.kids(tops.start, ch, "vector");
+    m.cells.cell_mut(ch.start + 1).address = Some(Addr::Num(0x1fff000abc));
+    let p = m.cells.cell_mut(tops.start + 1);
+    p.kind = Kind::Reference;
+    p.pointer = PointerState::Target(ch.start + 1);
+    frame(&mut m, tops);
+    let addresses = |m: &VisualMemory| {
+        let opts = MemoryOptions {
+            show_internals: false,
+            ..Default::default()
+        };
+        layout_memory(m, 12., 714., &opts).addresses.len()
+    };
+    assert_eq!(addresses(&m), 1);
+    m.cells.cell_mut(tops.start + 1).internal = Some(true);
+    assert_eq!(addresses(&m), 0);
 }

@@ -37,7 +37,14 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
         editable: ctx.wants_keyboard_input(),
         palette: s.palette.is_some(),
         help: s.help,
-        loading: s.run.busy(),
+        loading: s.run.busy()
+            || matches!(
+                s.run,
+                RunState::Streaming {
+                    stopping: false,
+                    ..
+                }
+            ),
     };
     let mut actions = vec![];
     ctx.input_mut(|i| {
@@ -62,6 +69,7 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
                 Key::Home => "Home",
                 Key::End => "End",
                 Key::T => "t",
+                Key::E => "e",
                 Key::K => "k",
                 Key::Plus => "+",
                 Key::Equals => "=",
@@ -88,21 +96,22 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
                 c.loading = false
             }
             if let Some(a) = resolve_shortcut(&d, &c) {
-                actions.push(a);
+                actions.push((a, key == "Escape"));
                 false
             } else {
                 true
             }
         })
     });
-    for a in actions {
-        if a == Action::Stop {
+    for (a, escape) in actions {
+        // Esc takes what is open first; ⌘E means the run.
+        if escape && matches!(a, Action::Stop | Action::Dismiss) {
             if super::legend::is_open(ctx) {
                 super::legend::set_open(ctx, false);
                 continue;
             }
             let p = &mut s.panels;
-            // An open inspector takes Esc before Stop does (`useEscape`).
+            // An open inspector takes Esc before the recording does (`useEscape`).
             let closed = match p.view {
                 View::CallTree => p.calls.close_detail(),
                 View::Graph => p.graph.selected.take().is_some(),
@@ -127,6 +136,10 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
         shortcuts(ctx, s, editor)
     }
     s.show_dialog();
+    // It belongs to the run it was opened over.
+    if !s.trace() && super::legend::is_open(ctx) {
+        super::legend::set_open(ctx, false)
+    }
     window_title(ctx, s);
     s.rendered = false;
     CentralPanel::default()

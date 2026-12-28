@@ -77,6 +77,22 @@ pub fn node_look(c: NodeCues) -> NodeLook {
 }
 
 const MODES: [&str; 3] = ["auto", "graph", "grid"];
+const MODE_TIPS: [&str; 3] = [
+    "Draws the data as what the program uses it for",
+    "Draws the data as nodes with lines between them",
+    "Draws the data as a grid of cells",
+];
+/// Why there is no picture.
+fn nothing(s: &Session, step: usize, mode: usize) -> &'static str {
+    if mode != 0 && graph_as(s, step, MODES[0]).is_some() {
+        return [
+            "",
+            "This data is not a graph: see auto",
+            "This data is not a grid: see auto",
+        ][mode];
+    }
+    "Nothing to draw at this step: its data is not there yet, or gone"
+}
 /// The viewBox and its padding; circle radius; list box.
 const W: f32 = 320.;
 const PAD: f32 = 24.;
@@ -261,6 +277,8 @@ impl Drawing {
             mark(&o.flashed, |c| c.flashed = true);
         }
         let mut order = vec![None; points.len()];
+        // The cells of a grid have no room for one, and are too many to
+        // count: pointing at one says it.
         for (id, n) in &o.order {
             if let Some(&i) = ids.get(id.as_str()) {
                 order[i] = Some(*n)
@@ -353,16 +371,11 @@ impl Drawing {
                         },
                     })
                 }
-                if let Some(n) = order[i].filter(|_| !ring && !list) {
-                    // Beside it: the lines of a tree run up and down. The
-                    // cells of a grid stand side by side.
+                if let Some(n) = order[i].filter(|_| !ring && !boxed) {
+                    // Beside it: the lines of a tree run up and down.
                     let text = format!("#{n}");
                     let left = x + half.0 + 1.;
-                    let top = if g.kind == GraphKind::Grid {
-                        y - half.1 - lh * 0.8
-                    } else {
-                        y - lh / 2.
-                    };
+                    let top = y - lh / 2.;
                     notes.push(Note {
                         node: i,
                         what: "order",
@@ -569,7 +582,7 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
         .enumerate()
         .map(|(i, m)| {
             let id: &'static str = ["graph.view.auto", "graph.view.graph", "graph.view.grid"][i];
-            (id, *m, i == state.mode, false)
+            (id, *m, i == state.mode, false, MODE_TIPS[i])
         })
         .collect();
     if let Some(i) = strip(ui, rec, "graph.view", area.min, area.width(), &items) {
@@ -603,8 +616,11 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
             NodeStyle::new().text(text, font, T::INK_SOFT),
         );
     };
+    if let Some((_, _, None)) = &state.cache {
+        empty(ui, rec, nothing(s, step, state.mode));
+        return;
+    }
     let Some((_, _, Some((g, d)))) = &state.cache else {
-        empty(ui, rec, "nothing to show for this view");
         return;
     };
     if let Some(count) = g.implicit_node_count {
@@ -898,6 +914,17 @@ mod tests {
             assert_eq!(d.notes.len(), 6);
             covers_no_node(&d);
         }
+    }
+
+    /// A cell's number would lie on its neighbours: pointing at it says it.
+    #[test]
+    fn a_grid_has_no_numbers_between_its_cells() {
+        let mut g = scene(GraphKind::Grid, 9, &[]);
+        (g.rows, g.cols) = (Some(3), Some(3));
+        g.overlays.order = (0..9).map(|i| (i.to_string(), i + 1)).collect();
+        let d = Drawing::new(&g);
+        assert!(d.notes.is_empty());
+        assert!(d.about(&g, 4).contains("#5"));
     }
 
     #[test]

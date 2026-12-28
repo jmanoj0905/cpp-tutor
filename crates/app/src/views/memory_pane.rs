@@ -228,9 +228,21 @@ pub fn paint_with(
                 rec.node(|| "heap".into(), at(layout.heap.rect), NodeStyle::new());
             }
             let title = FontSpec::new(TITLE_PX * k, 700);
-            for (id, text, r) in [
-                ("stack.title", "STACK", layout.stack.title_rect),
-                ("heap.title", "HEAP", layout.heap.title_rect),
+            for (id, text, r, hint) in [
+                (
+                    "stack.title",
+                    "STACK",
+                    layout.stack.title_rect,
+                    "The functions being called now, the newest on top, each with \
+                     its own variables. They go when the function returns.",
+                ),
+                (
+                    "heap.title",
+                    "HEAP",
+                    layout.heap.title_rect,
+                    "Memory asked for while the program runs, with `new` or by a \
+                     container. It stays until it is freed.",
+                ),
             ] {
                 if empty && id == "heap.title" {
                     continue;
@@ -251,9 +263,16 @@ pub fn paint_with(
                     r,
                     NodeStyle::new().text(text, title, Theme::INK_SOFT),
                 );
+                let word = ERect::from_min_size(r.min, Vec2::new(50. * k, r.height()));
+                ui.interact(word, Id::new(id), Sense::hover())
+                    .on_hover_text(hint);
             }
-            if empty {
-                let mut r = at(layout.stack.title_rect);
+            if !layout.heap_note.is_empty() {
+                let mut r = at(if empty {
+                    layout.stack.title_rect
+                } else {
+                    layout.heap.title_rect
+                });
                 let text = layout.heap_note.as_str();
                 r.min.x = r.max.x - layout::advance(text) * TITLE_PX * k;
                 let font = FontSpec::mono(TITLE_PX * k);
@@ -272,7 +291,8 @@ pub fn paint_with(
                     r,
                     NodeStyle::new().text(text, font, Theme::INK_SOFT),
                 );
-            } else {
+            }
+            if !empty {
                 let divider = at(layout.divider);
                 rec.node(|| "divider.memory".into(), divider, NodeStyle::new());
                 let grip = ui
@@ -399,17 +419,23 @@ pub fn paint_with(
                             .on_hover_text(hint);
                     }
                 }
+                let running = if layout.ended {
+                    "finished"
+                } else {
+                    "running now"
+                };
                 let mut avail = head.width() - 16. * k;
+                let run_w = running.len() as f32 * 0.6 * TITLE_PX + 1.4;
                 if f.active && avail > 200. * k {
                     let font = FontSpec::mono(TITLE_PX * k);
                     let r = ERect::from_min_size(
-                        Pos2::new(head.right() - 82. * k, head.top() + 4. * k),
-                        Vec2::new(74. * k, 16.5 * k),
+                        Pos2::new(head.right() - (8. + run_w) * k, head.top() + 4. * k),
+                        Vec2::new(run_w * k, 16.5 * k),
                     );
                     css_text(
                         &painter,
                         r.min,
-                        "running now",
+                        running,
                         font,
                         0.,
                         r.height(),
@@ -419,7 +445,7 @@ pub fn paint_with(
                     rec.node(
                         || format!("{fid}/running"),
                         r,
-                        NodeStyle::new().text("running now", font, Theme::INK_SOFT),
+                        NodeStyle::new().text(running, font, Theme::INK_SOFT),
                     );
                     avail -= 84. * k;
                 }
@@ -477,7 +503,11 @@ pub fn paint_with(
                     let font = FontSpec::mono(TITLE_PX * k);
                     let hovered = ui
                         .interact(rr, Id::new(("internals", &fid)), Sense::click())
-                        .on_hover_cursor(CursorIcon::PointingHand);
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(
+                            "Variables the compiler made for itself, such as a loop's \
+                             place in a list",
+                        );
                     let color = if hovered.hovered() {
                         Theme::INK
                     } else {

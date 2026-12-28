@@ -302,8 +302,8 @@ fn trace_mode_locks_the_editor_and_drops_the_cursor_line() {
         .iter()
         .filter(|n| n.id.starts_with("code.line["))
         .all(|n| n.fill != Some(css(Theme::ACTIVE_LINE))));
-    // Stop: editable again, the same code, the cursor where it was.
-    h.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+    // Back: editable again, the same code, the cursor where it was.
+    h.frame(vec![key(Key::E, CMD)]);
     assert!(h.s.editable());
     h.frame(vec![Event::Text("x".into())]);
     assert_eq!(h.s.source, format!("{}x{}", &before[..3], &before[3..]));

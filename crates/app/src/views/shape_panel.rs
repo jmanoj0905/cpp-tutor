@@ -34,9 +34,8 @@ pub enum ShapeAction {
     Restore,
 }
 
-/// `.shape-node-terminal`'s outline when it is not the dotted ink border:
-/// `border-style: double` in `--blue` (a single solid line at 1px) plus
-/// `box-shadow: 0 0 0 2px var(--blue)`, a 2px ring outside the node.
+/// Where a word ends: two ink lines round the node, 2px apart. Blue would
+/// read as selected.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TerminalBorder {
     pub border: Stroke,
@@ -44,8 +43,8 @@ pub struct TerminalBorder {
 }
 pub fn node_border(terminal: bool) -> Option<TerminalBorder> {
     terminal.then_some(TerminalBorder {
-        border: Stroke::new(1., T::BLUE),
-        ring: Stroke::new(2., T::BLUE),
+        border: Stroke::new(1., T::INK),
+        ring: Stroke::new(1., T::INK),
     })
 }
 
@@ -106,6 +105,7 @@ pub fn paint(
         head,
         NodeStyle::new().sides(none, none, Line::dotted(T::INK), none),
     );
+    let z = l.zoom;
     let font = FontSpec::mono(12.);
     let title = format!("{} ×{}", shape.type_name, shape.nodes.len());
     let tr = at(l.title);
@@ -235,6 +235,7 @@ pub fn paint(
                 .map(move |(k, id)| (id.as_str(), (r, k)))
         })
         .collect();
+    let small = FontSpec::mono(12. * z);
     let two_ways = shape.edges.iter().any(|e| e.role != Role::Next);
     for (i, e) in shape.edges.iter().enumerate() {
         let (Some(a), Some(b)) = (
@@ -343,16 +344,25 @@ pub fn paint(
                 // the midpoint, the text 4 right of it.
                 let mid = pos2((p1.x + p2.x) / 2. + 4., (p1.y + p2.y) / 2. - 2.);
                 let lr = ERect::from_min_size(
-                    pos2(mid.x, mid.y - 12.),
-                    vec2(layout::advance(label) * 12., 16.),
+                    pos2(mid.x, mid.y - 12. * z),
+                    vec2(layout::advance(label) * 12. * z, 16. * z),
                 );
                 // `paint-order: stroke` with a 3px panel stroke: a halo.
                 canvas.rect_filled(lr.shrink2(vec2(0., 2.)), 0., T::PANEL);
-                css_text(&canvas, lr.min, label, font, 0., 16., T::INK_SOFT, None);
+                css_text(
+                    &canvas,
+                    lr.min,
+                    label,
+                    small,
+                    0.,
+                    16. * z,
+                    T::INK_SOFT,
+                    None,
+                );
                 rec.node(
                     || format!("{sid}.edge[{i}].label"),
                     lr,
-                    NodeStyle::new().text(label, font, T::INK_SOFT),
+                    NodeStyle::new().text(label, small, T::INK_SOFT),
                 );
             }
         }
@@ -374,22 +384,22 @@ pub fn paint(
         let border = match node_border(n.terminal) {
             Some(t) => {
                 p.rect_stroke(nr, 0., t.border, egui::StrokeKind::Inside);
-                p.rect_stroke(nr, 0., t.ring, egui::StrokeKind::Outside);
-                Line::solid(1., T::BLUE)
+                p.rect_stroke(nr.expand(2.), 0., t.ring, egui::StrokeKind::Outside);
+                Line::solid(1., T::INK)
             }
             None => {
                 dotted_in(&p, nr, T::INK);
                 Line::dotted(T::INK)
             }
         };
-        let w = layout::advance(&n.label) * 12.;
+        let w = layout::advance(&n.label) * 12. * z;
         css_text(
             &p,
-            pos2(nr.center().x - w / 2., nr.top() + 5.),
+            pos2(nr.center().x - w / 2., nr.top() + 5. * z),
             &n.label,
-            font,
+            small,
             0.,
-            16.,
+            16. * z,
             T::INK,
             None,
         );
@@ -400,16 +410,19 @@ pub fn paint(
             NodeStyle::new()
                 .fill(fill)
                 .border(border)
-                .text(&n.label, font, T::INK)
+                .text(&n.label, small, T::INK)
                 .opacity(opacity),
         );
         let address = n.address.to_ascii_lowercase();
         let addr = ERect::from_min_size(
-            pos2(nr.center().x - 3. * address.len() as f32, nr.top() + 22.),
-            vec2(6. * address.len() as f32, 15.),
+            pos2(
+                nr.center().x - 3. * z * address.len() as f32,
+                nr.top() + 22. * z,
+            ),
+            vec2(6. * z * address.len() as f32, 15. * z),
         );
-        let mono = FontSpec::mono(10.);
-        css_text(&p, addr.min, &address, mono, 0., 15., T::BLUE, None);
+        let mono = FontSpec::mono(10. * z);
+        css_text(&p, addr.min, &address, mono, 0., 15. * z, T::BLUE, None);
         rec.node(
             || format!("{id}.address"),
             addr,

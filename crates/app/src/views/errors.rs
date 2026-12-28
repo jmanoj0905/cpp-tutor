@@ -71,6 +71,23 @@ fn texts(e: &runner::CompileError) -> Vec<Text> {
     out
 }
 
+/// The compiler's output with the program's own name in it, not that of the
+/// copy it compiled.
+pub fn own_name(raw: &str, path: Option<&std::path::Path>) -> String {
+    let own = path
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy());
+    let mut text = raw.replace("/work/usercode", "usercode");
+    for ext in ["cpp", "c"] {
+        let copy = format!("usercode.{ext}:");
+        let name = own
+            .as_deref()
+            .map_or(format!("your code.{ext}"), str::to_owned);
+        text = text.replace(&copy, &format!("{name}:"));
+    }
+    text
+}
+
 /// Draws the panel across the top of `area`; returns its height.
 pub fn show(ui: &mut Ui, s: &mut AppState, area: Rect) -> f32 {
     let (error, old) = match (&s.run, &s.old_errors) {
@@ -99,7 +116,8 @@ pub fn show(ui: &mut Ui, s: &mut AppState, area: Rect) -> f32 {
         } else {
             &error.raw
         };
-        galley(ui, text.trim_end(), FONT, T::INK, width)
+        let text = own_name(text.trim_end(), s.path.as_deref());
+        galley(ui, &text, FONT, T::INK, width)
     });
     let content: f32 = match &whole {
         Some(g) => g.size().y,
