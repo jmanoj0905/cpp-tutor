@@ -78,9 +78,16 @@ jobs:
           xvfb-run -a -s "-screen 0 3000x2000x24" cargo test --release --locked --workspace --no-fail-fast -- --include-ignored \
             --skip gate --skip snapshot --skip improvements --skip compare_user_calls \
             --skip frames_stay_cheap 2>&1 | tee test.log
-      # To look at what one chip recorded on any computer.
+      # To look at what one chip recorded on any computer. The long runs have
+      # pushed the short ones out of the cache, so those are made again.
       - if: always()
-        run: find ~/.cache/cpp-tutor/runs -name run.tlog -size -4M -printf '%h\n' | tar czf test-runs.tgz -T -
+        run: |
+          rm -rf ~/.cache/cpp-tutor/runs
+          CPP_TUTOR_DOCKER=1 xvfb-run -a -s "-screen 0 3000x2000x24" cargo test --release --locked --no-fail-fast \
+            -p cpp-tutor-app -p engine -p cpp-tutor-cli --test hover --test memory_recordings --test fixture_links \
+            --test analysis_calls --test analysis_graph --test call_steps --test record -- --include-ignored >/dev/null 2>&1 || true
+          "$CARGO_TARGET_DIR"/release/cpp-tutor record crates/engine/tests/data/amd64.cpp || true
+          find ~/.cache/cpp-tutor/runs -name run.tlog -size -4M -printf '%h\n' | tar czf test-runs.tgz -T -
       - uses: actions/upload-artifact@v4
         if: always()
         with:

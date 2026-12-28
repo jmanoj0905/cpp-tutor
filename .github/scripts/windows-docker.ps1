@@ -1,5 +1,5 @@
 # A Linux Docker for Windows CI, as Docker Desktop would give: see
-# docker-shim.rs. Puts its docker.exe first on the PATH of the later steps.
+# docker-shim.rs. Puts its docker.exe where later steps find it first.
 $ErrorActionPreference = 'Stop'
 $env:WSL_UTF8 = 1
 $distro = 'Ubuntu-24.04'
@@ -18,6 +18,12 @@ if (-not $real) {
   curl.exe -fsSLo "$env:RUNNER_TEMP\docker.zip" https://download.docker.com/win/static/stable/x86_64/docker-28.5.2.zip
   Expand-Archive "$env:RUNNER_TEMP\docker.zip" "$env:RUNNER_TEMP\docker-cli"
   $real = "$env:RUNNER_TEMP\docker-cli\docker\docker.exe"
+}
+# The machine's own is in system32, which programs search before the PATH.
+if ($real -like "$env:SystemRoot\*") {
+  Copy-Item $real "$env:RUNNER_TEMP\real-docker.exe"
+  $bin = Split-Path $real
+  $real = "$env:RUNNER_TEMP\real-docker.exe"
 }
 $env:REAL_DOCKER = $real
 rustc -O .github/scripts/docker-shim.rs -o "$bin\docker.exe"
