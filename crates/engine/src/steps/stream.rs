@@ -74,6 +74,9 @@ struct Pending {
 pub(crate) struct StepBuilder {
     limits: Limits,
     returns: Vec<bool>,
+    /// The lines on which a function ends (from 0); none where the steps
+    /// are the site's.
+    ends: Vec<bool>,
     names: FxHashSet<Arc<str>>,
     previous_ids: Vec<FrameId>,
     /// `pending` holds the previous point's frames.
@@ -87,6 +90,9 @@ pub(crate) struct StepBuilder {
     entry: Option<SessionRow>,
     last_kept: Option<(FrameId, i32)>,
     repair: Option<SessionRow>,
+    /// A step on the last brace of its function, until the next one shows
+    /// that the function ends there.
+    brace: Option<SessionRow>,
     tail: VecDeque<SessionRow>,
     pub rows: Blocks<SessionRow>,
     error: bool,
@@ -99,6 +105,11 @@ impl StepBuilder {
         Self {
             limits,
             returns: source.split('\n').map(returns_expr).collect(),
+            ends: if limits == Limits::legacy() {
+                Vec::new()
+            } else {
+                super::braces::function_ends(source)
+            },
             ..Self::default()
         }
     }
@@ -308,7 +319,38 @@ impl StepBuilder {
         }
     }
 
+    /// GCC gives the clean-up of a list such as `{1, 2, 3}` the line of the
+    /// function's last brace, though the function goes on. Such a step is
+    /// left out, and so is the return to the line that made the list.
     fn emit(&mut self, r: SessionRow) {
+        if let Some(wait) = self.brace.take() {
+            let at = |f: &SessionFrameKey, line| {
+                f.frame_id == wait.frames.top.frame_id && line != wait.line
+            };
+            let goes_on = at(&r.frames.top, r.line)
+                || r.event == Event::Call && r.frames.caller().is_some_and(|f| at(f, f.line));
+            if !goes_on {
+                self.store(wait)
+            } else if r.event == Event::StepLine && self.rows.len() > 0 {
+                let last = &self.rows[self.rows.len() - 1];
+                if last.event == Event::StepLine
+                    && last.line == r.line
+                    && last.frames.top.frame_id == r.frames.top.frame_id
+                {
+                    return;
+                }
+            }
+        }
+        if r.event == Event::StepLine
+            && self.ends.get((r.line as usize).wrapping_sub(1)) == Some(&true)
+        {
+            self.brace = Some(r)
+        } else {
+            self.store(r)
+        }
+    }
+
+    fn store(&mut self, r: SessionRow) {
         if self.rows.len() < self.limits.display_cap as usize {
             self.rows.push(r);
         } else {
@@ -357,6 +399,9 @@ impl StepBuilder {
         }
         if let Some(r) = self.repair.take() {
             self.emit(r);
+        }
+        if let Some(r) = self.brace.take() {
+            self.store(r);
         }
         if self.rows.len() == 0 {
             return (self.rows, None);

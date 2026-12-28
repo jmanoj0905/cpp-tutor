@@ -371,3 +371,46 @@ fn a_run_that_ends_at_an_error_is_not_called_too_long() {
         assert_eq!(got, label);
     }
 }
+
+/// GCC gives the clean-up of a `{1, 2, 3}` the line of the function's last
+/// brace. The function goes on after it, so the brace did not run.
+#[test]
+fn a_function_that_goes_on_has_not_reached_its_last_brace() {
+    let source = "struct S {\n void f() {\n  g();\n }\n};\nint main() {\n a('{');\n while (b) {\n  c(\"}\");\n }\n d();\n}\n";
+    let run = |lines: &[i32], limits| {
+        let mut w = LogWriter::new(Vec::new(), Arch::Arm64, 0, "x").unwrap();
+        for (i, &line) in lines.iter().enumerate() {
+            w.step(&StepRec {
+                ip: i as u64,
+                fp: 1,
+                sp: 1,
+                line,
+                ret_reg: 0,
+                saved: None,
+                flags: 0,
+                lines: vec![],
+            })
+            .unwrap();
+        }
+        w.end(0).unwrap();
+        let log = w.into_inner();
+        let t = Trace::index(&log).unwrap();
+        let mut b = StepBuilder::new(source, limits);
+        for (i, &line) in lines.iter().enumerate() {
+            let key = FrameKey {
+                location: Default::default(),
+                func: None,
+                name: "main",
+                line,
+                frame_id: FrameId { depth: 0, fp: 1 },
+            };
+            b.push(RawPoint::new(&t, i, (&[key], 0)));
+        }
+        let (rows, _) = b.finish_with(EndFacts::new(&t, None, false), |_| 0, |_, _| false);
+        rows.iter().map(|r| r.line).collect::<Vec<_>>()
+    };
+    let lines = [7, 12, 7, 8, 9, 10, 8, 11, 12];
+    // Line 10 ends the loop, not the function.
+    assert_eq!(run(&lines, Limits::raised()), [7, 8, 9, 10, 8, 11, 12]);
+    assert_eq!(run(&lines, Limits::legacy()), lines);
+}
