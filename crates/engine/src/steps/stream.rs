@@ -32,7 +32,7 @@ impl<'a> RawPoint<'a> {
         let step = t.step(i);
         Self {
             raw: i as u32,
-            line: step.line,
+            line: frames.last().map_or(step.line, |f| f.line),
             reg: step.ret_reg,
             returned: step.flags & FLAG_RET != 0,
             stdout_len: t.stdout_len_at(i) as u32,
@@ -516,7 +516,7 @@ fn first_int<'a>(
     }
     let v = f.vars.iter().find(|v| v.addr.is_some())?;
     let addr = v.addr?;
-    if addr < crate::decode::stack_floor(inp.trace, raw)
+    if addr < crate::decode::stack_floor(inp.trace, raw, false)
         || !matches!(
             inp.model.ty(v.var.ty),
             crate::dwarf::Type::Base {

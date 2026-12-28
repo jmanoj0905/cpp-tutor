@@ -63,6 +63,7 @@
 //! Artificial variables (`this`, `__for_range`, `__for_begin`, `__for_end`)
 //! are kept: today's traces show them.
 
+use crate::blocks::Blocks;
 use crate::dwarf::{eval_location, DwarfError, DwarfModel, FuncId, Place, Regs, Var};
 use crate::memory::{Access, MemoryView};
 use crate::steps::FrameKey;
@@ -222,6 +223,8 @@ struct Fde {
     fp_save: Option<(u64, i64)>,
     /// The same for the return address.
     ra_save: Option<(u64, i64)>,
+    /// The line of the brace that ends the function.
+    end_line: i32,
 }
 
 /// The executable's ELF symbols (demangled), line table and CFI, at runtime
@@ -274,6 +277,7 @@ impl Symbols {
                 Ok(EndianSlice::new(data, LittleEndian))
             })?;
         let mut lines = Vec::new();
+        let mut files = Vec::new();
         let mut units = dwarf.units();
         while let Some(h) = units.next()? {
             let unit = dwarf.unit(h)?;
@@ -285,6 +289,7 @@ impl Symbols {
                 let addr = bias.wrapping_add(row.address());
                 if row.end_sequence() {
                     lines.push((addr, 0, 0));
+                    files.push((addr, 0, 0));
                 } else {
                     let l = row.line().map_or(0, |l| l.get()).min(i32::MAX as u64) as u32;
                     let col = match row.column() {
@@ -292,11 +297,13 @@ impl Symbols {
                         gimli::ColumnType::Column(c) => c.get().min(u16::MAX as u64) as u16,
                     };
                     lines.push((addr, l, col));
+                    files.push((addr, row.file_index(), l));
                 }
             }
         }
         // Stable: rows at one address keep program order, and the last wins.
         lines.sort_by_key(|r| r.0);
+        files.sort_by_key(|r| r.0);
 
         let mut fdes = Vec::new();
         let mut rows = Vec::new();
@@ -344,6 +351,7 @@ impl Symbols {
                         rows: first as u32..rows.len() as u32,
                         fp_save,
                         ra_save,
+                        end_line: 0,
                     })
                 };
                 // An FDE we cannot evaluate (libc's assembly, say) is skipped:
@@ -355,6 +363,14 @@ impl Symbols {
             }
         }
         fdes.sort_by_key(|f| f.lo);
+        for f in &mut fdes {
+            // Its last line, but for those of functions put inside it.
+            let own = &files[files.partition_point(|r| r.0 < f.lo)..];
+            let own = &own[..own.partition_point(|r| r.0 < f.hi)];
+            let file = own.first().map(|r| r.1);
+            let last = own.iter().filter(|r| Some(r.1) == file).map(|r| r.2).max();
+            f.end_line = last.unwrap_or(0) as i32;
+        }
 
         Ok(Symbols {
             arch,
@@ -380,6 +396,12 @@ impl Symbols {
             0 => None,
             l => Some(l as i32),
         }
+    }
+
+    /// Whether the instruction at `pc` is on `line` only because one before
+    /// it is: the line table does not name it.
+    fn carried_over(&self, pc: u64, line: i32) -> bool {
+        self.lines.binary_search_by_key(&pc, |r| r.0).is_err() && self.line_at(pc) == Some(line)
     }
 
     fn place_at(&self, pc: u64) -> Place {
@@ -500,6 +522,9 @@ pub struct CallSites {
     returned: bool,
     /// The callee-saved register now.
     register: Option<u64>,
+    /// Steps that are not on the line the log gives them, and theirs: see
+    /// [`CallSites::line`].
+    lines: Blocks<(u32, i32)>,
 }
 
 /// One invocation of a function of the program.
@@ -523,6 +548,8 @@ struct Open {
     reached: Place,
     /// Where it was last.
     at: Place,
+    /// The line it was last on.
+    line: i32,
     in_body: bool,
 }
 
@@ -551,7 +578,9 @@ impl CallSites {
         };
         self.previous = fde.map(|f| (f.lo, f.hi, entry));
         self.register = saved.or(self.register);
-        let own = fde.map_or((Self::NONE, Place::UNKNOWN), |f| self.run(step, f.lo, syms));
+        let own = fde.map_or((Self::NONE, Place::UNKNOWN), |f| {
+            self.run(step, f.lo, f.end_line, syms)
+        });
         self.returned = step.flags & FLAG_RET != 0;
         if self.len.is_multiple_of(BLOCK) {
             self.entry.push(Arc::new(Vec::new()));
@@ -563,7 +592,7 @@ impl CallSites {
     }
 
     /// Finds the invocation that `step` of the function at `lo` belongs to.
-    fn run(&mut self, step: &StepInfo, lo: u64, syms: &Symbols) -> (u32, Place) {
+    fn run(&mut self, step: &StepInfo, lo: u64, end_line: i32, syms: &Symbols) -> (u32, Place) {
         let now = self.len as u32;
         let returned = std::mem::take(&mut self.returned);
         if returned {
@@ -607,12 +636,23 @@ impl CallSites {
                     Place::END
                 },
                 at: Place::UNKNOWN,
+                line: step.line,
                 in_body: false,
             });
             self.n_calls += 1;
         }
         let o = self.open.last_mut().unwrap();
         o.last = now;
+        // Every way out of a function leads to its last brace.
+        if step.line != o.line
+            && step.line != end_line
+            && !enters
+            && syms.carried_over(step.ip, step.line)
+        {
+            self.lines.push((now, o.line));
+            return (o.call, o.reached);
+        }
+        o.line = step.line;
         let at = syms.place_at(step.ip);
         if at != Place::UNKNOWN {
             o.reached = match at < o.at && o.reached != Place::END {
@@ -629,6 +669,24 @@ impl CallSites {
             }
         }
         (o.call, o.reached)
+    }
+
+    /// The line of step `i`, for which the log has `line`. GCC does not say
+    /// what line some instructions are of (on amd64, those that make an
+    /// allocator), and the debugger's reading is the line of whatever stands
+    /// before them, such as a `return` that a jump has just gone around. Such
+    /// a step is still on the line it came from.
+    pub(crate) fn line(&self, i: usize, line: i32) -> i32 {
+        let (mut lo, mut hi) = (0, self.lines.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            match self.lines[mid] {
+                (at, line) if at as usize == i => return line,
+                (at, _) if (at as usize) < i => lo = mid + 1,
+                _ => hi = mid,
+            }
+        }
+        line
     }
 
     /// The progress of the invocation running at `step`, its function, and
@@ -1044,7 +1102,7 @@ fn unwind<'a>(
         pc: s.ip,
         sp: Some(s.sp),
         fp: s.fp,
-        line: Some(s.line),
+        line: Some(sites.line(step, s.line)),
         innermost: true,
     };
 
@@ -1240,6 +1298,8 @@ fn call_site(
     caller_fp: u64,
     cfa: u64,
 ) -> Option<(u64, i32)> {
-    let c = trace.step(sites.entry(step)?.checked_sub(1)?);
-    (c.fp == caller_fp && c.sp == cfa && c.flags & FLAG_RET == 0).then_some((c.ip, c.line))
+    let i = sites.entry(step)?.checked_sub(1)?;
+    let c = trace.step(i);
+    let line = sites.line(i, c.line);
+    (c.fp == caller_fp && c.sp == cfa && c.flags & FLAG_RET == 0).then_some((c.ip, line))
 }
