@@ -308,6 +308,105 @@ check('sound: a step in the player is a tile', { path: '#try', before: counting 
   yes((await page.evaluate(() => window.played)) > before, 'Nothing was heard')
 })
 
+// The player
+
+const player = (page) => page.waitForSelector('.player [aria-live]:not(:empty)', { state: 'attached', timeout: 15000 })
+const step = (page) => page.locator('.player .controls span').textContent()
+
+for (const size of [[1440, 900], [390, 844]])
+  check(`player: five programs from first step to last, each arrow where the words say, ${size.join(' by ')}`, { path: '#try', size }, async (page) => {
+    await player(page)
+    const tabs = page.getByRole('tablist', { name: 'Program' }).getByRole('tab')
+    equal(await tabs.count(), 5, 'Programs')
+    // An arrow glides to its new end; where that is, is what counts.
+    await page.addStyleTag({ content: '.player svg > path { transition: none !important }' })
+    let arrows = 0
+    for (const tab of await tabs.all()) {
+      await tab.click()
+      const name = await tab.textContent()
+      equal(await tab.getAttribute('aria-selected'), 'true', `${name} is open`)
+      await page.getByRole('tab', { name: 'Memory' }).click()
+      const { steps, drawn, wrong } = await page.evaluate(async () => {
+        const all = (s, e = document) => [...e.querySelectorAll(s)]
+        const [first, , next] = all('.player .controls button')
+        const paper = document.querySelector('.player .paper')
+        const box = (e) => e.getBoundingClientRect()
+        /** What the words by a pointer name, on the screen. */
+        const named = (dot) => {
+          const says = dot.parentElement.textContent
+          const node = says.match(/points to node (-?\d+)/)?.[1]
+          if (node) return all('.heap li').find((li) => li.firstChild.data === node)
+          const item = says.match(/points to \[(\d+)\]/)?.[1]
+          if (item) return all('.heap td')[item]
+          const whole = says.match(/refers to (\w+) in main\(\)/)?.[1]
+          if (whole) return all('.variable', all('.frame').at(-1)).find((v) => v.querySelector('b').textContent === whole)
+          return says.includes('freed') ? null : undefined
+        }
+        const wrong = []
+        let [steps, drawn] = [0, 0]
+        first.click()
+        for (;;) {
+          steps++
+          const at = document.querySelector('.player .controls span').textContent
+          if (!at.startsWith(`Step ${steps} of`)) wrong.push(`${at} came as number ${steps}`)
+          const paths = all('svg > path', paper).map((p) => {
+            const m = p.getScreenCTM()
+            const end = (l) => p.getPointAtLength(l).matrixTransform(m)
+            return { p, from: end(0), to: end(p.getTotalLength()) }
+          })
+          drawn += paths.length
+          for (const dot of all('[data-pointer]', paper)) {
+            const d = box(dot)
+            const line = paths.find(({ from }) => Math.hypot(from.x - d.left - d.width / 2, from.y - d.top - d.height / 2) < 1.5)
+            const target = named(dot)
+            if (!line || target === undefined) {
+              wrong.push(`${at}: ${dot.parentElement.textContent} has ${line ? 'no words' : 'no arrow'}`)
+              continue
+            }
+            if (!target) continue
+            const t = box(target)
+            const { x, y } = line.to
+            const off = Math.max(t.left - x, x - t.right, t.top - y, y - t.bottom)
+            // On its edge: neither short of it nor inside.
+            const inside = Math.min(x - t.left, t.right - x, y - t.top, t.bottom - y)
+            if (off > 1.5 || inside > 1.5) wrong.push(`${at}: the arrow of ${dot.parentElement.querySelector('b').textContent} ends ${off.toFixed(1)} from ${target.textContent.slice(0, 20)}`)
+          }
+          if (next.getAttribute('aria-disabled') === 'true') break
+          next.click()
+          if (steps % 40 === 0) await new Promise(requestAnimationFrame)
+        }
+        return { steps, drawn, wrong }
+      })
+      if (wrong.length) throw new Wrong(`${name}: ${wrong.slice(0, 4).join('\n    ')}`)
+      yes(steps > 9, `${name} has ${steps} steps`)
+      arrows += drawn
+    }
+    yes(arrows > 100, `Only ${arrows} arrows`)
+  })
+
+check('player: the arrow keys step it where it fills the screen, and only there', {}, async (page) => {
+  await live(page)
+  await page.evaluate(() => document.querySelector('[data-player]').scrollIntoView())
+  await player(page)
+  await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
+  await upOn(page, 'landing')
+  equal(await step(page), 'Step 10 of 11', 'Where it opens')
+  await page.keyboard.press('ArrowRight')
+  equal(await step(page), 'Step 10 of 11', 'After an arrow key on the landing')
+  await to(page, 'try')
+  await upOn(page, 'try')
+  const { y } = await now(page)
+  for (const [key, should] of [['ArrowRight', 11], ['ArrowLeft', 10], ['End', 11], ['ArrowRight', 11], ['Home', 1], ['ArrowLeft', 1]]) {
+    await page.keyboard.press(key)
+    equal(await step(page), `Step ${should} of 11`, `After ${key}`)
+  }
+  equal((await now(page)).y, y, 'The page')
+})
+
+check('player: it says so when it does not come', { path: '#try', quiet: /ERR_FAILED|did not load/, before: (page) => page.route(/data\/recursion|assets\/recursion/, (route) => route.abort()) }, async (page) => {
+  await page.waitForFunction(() => document.querySelector('[data-player]').textContent.includes('did not load'), null, { timeout: 15000 })
+})
+
 // Without the live world
 
 /** Every beat in turn: its picture is there and its words can be read. */
@@ -372,6 +471,13 @@ check('still pictures without script', { film: true, javaScriptEnabled: false },
   }
   yes(await page.locator('.player-place img').isVisible(), 'No picture of the app')
   equal(await page.locator('.reel button, .sound').evaluateAll((all) => all.filter((b) => b.getClientRects().length).length), 0, 'Buttons that do nothing')
+})
+
+check('still pictures when the script does not come', { film: true, quiet: /ERR_FAILED/, before: (page) => page.route(/src\/main\.ts|assets\/index[\w-]*\.js/, (route) => route.abort()) }, async (page) => {
+  await pictures(page)
+  yes(await page.locator('.bar .get').isVisible(), 'The bar is hidden')
+  yes(await page.locator('.player-place img').isVisible(), 'No picture of the app')
+  equal(await page.locator('.sound, .replay').evaluateAll((all) => all.filter((b) => b.getClientRects().length).length), 0, 'Buttons that do nothing')
 })
 
 check('graphics that are too slow get less to do, and still draw', {

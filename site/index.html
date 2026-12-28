@@ -39,6 +39,13 @@
         } catch (e) {}
         html.classList.add(still ? 'still' : 'live')
         if (!still && !seen && location.hash.length < 2) html.classList.add('film')
+        // The page's own script should be running by now. Without it, pictures.
+        addEventListener('load', function () {
+          if (html.classList.contains('ready')) return
+          html.className = 'still'
+          var place = document.querySelector('[data-player]')
+          place.innerHTML = place.textContent
+        })
       })(document.documentElement)
     </script>
     <script type="module" src="/src/main.ts"></script>
