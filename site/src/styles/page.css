@@ -521,6 +521,17 @@ html:not(.film) .skip,
   text-decoration: underline 1px;
   text-underline-offset: 0.35em;
 }
+/* On a tile of its own: it lies over the lines between the others. */
+.reel .replay {
+  padding: 8px 15px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--back) 70%, #fff);
+  text-decoration: none;
+  transition: background 0.2s;
+}
+.reel .replay:hover {
+  background: color-mix(in srgb, var(--back) 45%, #fff);
+}
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .tile:hover > span {

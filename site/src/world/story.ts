@@ -8,7 +8,9 @@ import { type Cut, cutFor, layoutOf, litBy } from './landing'
 import { type Mood, dark, mixMood, pink, white } from './moods'
 import { type Part, together } from './part'
 import { CALLS_AT, calls, callsShot } from './scenes/calls'
+import { grin, grinLit, grinShot } from './scenes/grin'
 import { LIST_AT, list, listShots } from './scenes/list'
+import { MAKER_AT, filmed, made, madeLit, madeShots, maker } from './scenes/made'
 import { lostAt, pointerShots, pointers } from './scenes/pointers'
 import { TABLE_AT, table, tableShot } from './scenes/table'
 import { type Panel, WINDOW_AT, appWindow, windowShots } from './scenes/window'
@@ -42,6 +44,8 @@ const TURNS: Turn[] = [
   { from: 4.46, to: 4.98, at: [2, 2], face: FACE.ink, mood: dark },
   { from: 6.32, to: 6.92, at: LIST_AT, face: FACE.pink, mood: pink },
   { from: 11.4, to: 11.96, at: [TABLE_AT[0] + 3, TABLE_AT[1] + 5], face: FACE.white, mood: white },
+  { from: 13.3, to: 13.94, at: [WINDOW_AT[0], WINDOW_AT[2] + 8], face: FACE.ink, mood: dark },
+  { from: 16.32, to: 16.94, at: MAKER_AT, face: FACE.pink, mood: pink },
 ]
 
 function day(u: number, shot: Shot): Pick<WorldState, 'face' | 'waves' | 'mood'> & { night: number; field: V3 } {
@@ -75,7 +79,15 @@ function path(aspect: number): (u: number) => Shot {
   const known = paths.get(aspect)
   if (known) return known
   const cut = cutFor(aspect)
-  const shots = [...pointerShots(cut, aspect), ...listShots(cut, aspect), callsShot(cut, aspect), tableShot(cut, aspect), ...windowShots(cut, aspect)]
+  const shots = [
+    ...pointerShots(cut, aspect),
+    ...listShots(cut, aspect),
+    callsShot(cut, aspect),
+    tableShot(cut, aspect),
+    ...windowShots(cut, aspect),
+    ...madeShots(cut, aspect),
+    grinShot(cut, aspect),
+  ]
   const keys: Key[] = [{ u: 0.06, shot: shots[0]! }]
   shots.forEach((shot, i) => {
     if (i) keys.push({ u: i - 0.16, shot }, { u: i + 0.24, shot: { ...shot, dist: shot.dist * 0.965, yaw: shot.yaw + 0.025 } })
@@ -104,6 +116,9 @@ function lit(u: number, cut: Cut): WorldState['lit'] {
     [10.75, { at: [tx + 1, 0, tz + 2], size: 7 }],
     [11.5, { at: [tx + 1, 0, tz + 2], size: 7 }],
     [11.8, { at: [WINDOW_AT[0], 0, WINDOW_AT[2]], size: 12 }],
+    [13.4, { at: [WINDOW_AT[0], 0, WINDOW_AT[2]], size: 12 }],
+    ...madeLit(cut).flatMap((l, i): [number, WorldState['lit']][] => [[13.65 + i, l], [14.4 + i, l]]),
+    [16.62, grinLit()],
   ]
   let now = stops[0]!
   for (const s of stops.slice(1)) {
@@ -124,8 +139,13 @@ export function worldAt(u: number, aspect: number, touch?: Touch, panel?: Panel)
   if (u > 6.45 && u < 10.3) parts.push(list(u, cut, field))
   if (u > 9.5 && u < 10.9) parts.push(calls(u, cut, field))
   if (u > 10.4 && u < 11.9) parts.push(table(u, field))
+  if (u > 13.5 && u < 14.75) parts.push(made(u, cut, field))
+  if (u > 14.5 && u < 15.75) parts.push(filmed(u, cut, field))
+  if (u > 15.5 && u < 16.75) parts.push(maker(u, cut, field))
+  if (u > 16.3) parts.push(grin(u))
   const { bumps, ...things } = together(parts)
-  const lost = lostAt(u)
+  // Red is for pointers to memory that is gone, and only while they are there.
+  const lost = u < 7 ? lostAt(u) : 0
   if (lost > 0 && night > 0) light.mood = { ...light.mood, thread: mix3(light.mood.thread, scale(RED, 5), lost) }
 
   if (touch && touch.force > 0) {
@@ -136,7 +156,7 @@ export function worldAt(u: number, aspect: number, touch?: Touch, panel?: Panel)
   }
   if (cut === 'tall') {
     // On a phone the window goes up and away as the page is scrolled.
-    const gone = 2.6 * seg(u, 12.3, 13)
+    const gone = 2.6 * seg(u, 12.3, 13) * (1 - ease.inOut(seg(u, 13.2, 13.8)))
     shot = { ...shot, shift: [shot.shift[0], shot.shift[1] + gone] }
   }
   // Clear enough to see the far end of the list. Where the camera looks down,

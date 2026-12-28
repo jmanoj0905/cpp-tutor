@@ -472,6 +472,9 @@ void main() {
   s.rough = mix(uSurface.x, .5, written);
   s.coat = vUp.w * (1. - .85 * written);
   among(s.p, s.n, vPlace.xyz, vHalf.xz, vPlace.y + vHalf.y, vNear, s);
+  // Down among its neighbours a lit tile is dark: no slivers in the gaps.
+  vec4 facing = max(vec4(-n.x, n.x, -n.z, n.z), 0.);
+  s.emit *= 1. - .92 * smoothstep(-.03, .09, dot(facing * facing, vNear - vWorld.y));
 #ifdef SCREEN
   if (abs(face.z) > .8) {
     vec2 uv = vec2(vAt.x, -vAt.y * sign(face.z)) / (vHalf.xy * 2.) + .5;

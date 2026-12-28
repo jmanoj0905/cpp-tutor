@@ -3,9 +3,12 @@ import { describe, expect, test } from 'vitest'
 import { add, bezier, dot, rotate, sub } from '../src/gl/math'
 import { type Cell, type Packed, expand, walk } from '../src/player/trace'
 import { eye, project } from '../src/world/camera'
+import { facts } from '../src/facts'
 import { landing } from '../src/world/landing'
 import { STORY } from '../src/world/memory'
+import { dark } from '../src/world/moods'
 import { CALLS, stepAt } from '../src/world/scenes/calls'
+import { GRIN } from '../src/world/scenes/grin'
 import { LIST } from '../src/world/scenes/list'
 import { ORDER, TABLE_AT, VALUES, sources } from '../src/world/scenes/table'
 import { HANDED_OVER, type Panel } from '../src/world/scenes/window'
@@ -131,6 +134,10 @@ test('what a beat is about stays on the screen, whatever its shape', () => {
     ['list', (s) => s.tiles],
     ['reverse', (s) => s.tiles],
     ['calls', callsIn],
+    ['made', (s) => s.tiles],
+    ['film', (s) => s.tiles.filter((t) => t.front && t.cell)],
+    ['maker', (s) => s.tiles],
+    ['download', (s) => s.tiles],
     ['table', (s) => s.tiles.filter((t) => t.cell && Math.hypot(t.cell[0] - TABLE_AT[0], t.cell[1] - TABLE_AT[1]) < 9)],
   ]
   for (const [beat, pick] of about)
@@ -331,5 +338,66 @@ describe("the app's window", () => {
       if (last && last.back !== back) expect(facing(s), `at ${u.toFixed(3)}`).toBe(1)
       last = { front, back }
     }
+  })
+})
+
+describe('the end of the page', () => {
+  /** What each thread goes from and to, by what the tiles say. */
+  const links = (s: WorldState) =>
+    s.threads.map((t) =>
+      [t.curve[0], bezier(t.curve, t.to)].map(([x, , z]) =>
+        shown(s.tiles.find((c) => Math.abs(x - c.at[0]) <= c.half![0] + 0.05 && Math.abs(z - c.at[2]) <= c.half![2] + 0.05)!),
+      ),
+    )
+
+  test('the recorder feeds the engine, and the engine the app', () => {
+    for (const a of [1.6, 0.46]) expect(links(at('made', a))).toEqual([['recorder', 'engine'], ['engine', 'app']])
+  })
+
+  test('the film is shown with what is in the film', () => {
+    const s = at('film')
+    expect(links(s)).toEqual([['p', STORY.values[0]]])
+    expect(tops(s)).toEqual(expect.arrayContaining(['p', ...STORY.values]))
+    expect(s.face).toBe(FACE.ink)
+  })
+
+  test('light is pink again: red was for the memory that is gone', () => {
+    expect(at('error').mood.thread[0]).toBeGreaterThan(at('error').mood.thread[2] * 5)
+    for (const beat of ['made', 'film', 'maker'] as const) expect(at(beat).mood.thread).toEqual(dark.thread)
+  })
+
+  test('its maker is where the last pointer leads', () => {
+    expect(links(at('maker'))).toEqual([['maker', facts.maker.name]])
+  })
+
+  test('the last ink tiles are the logo', () => {
+    const path = /<path\s+d="([^"]+)"/.exec(html)![1]!
+    expect(path).toContain('M808 428.2A324 324 0 1 1 216 428.2L351.2 488.4A176 176 0 1 0 672.8 488.4Z')
+    // Inside one of the two pluses, or in the open ring of the smile.
+    const plus = (x: number, y: number, left: number) =>
+      (Math.abs(x - left) < 44 && Math.abs(y - 224) < 120) || (Math.abs(x - left) < 120 && Math.abs(y - 224) < 44)
+    const smile = (x: number, y: number) => {
+      const [dx, dy] = [x - 512, y - 560]
+      const r = Math.hypot(dx, dy)
+      return r > 176 && r < 324 && dy > -Math.abs(dx) * (131.8 / 296) - 1
+    }
+    const inside = (x: number, y: number) => plus(x, y, 352) || plus(x, y, 672) || smile(x, y)
+    for (const [x, y] of GRIN) expect(inside(x, y), `${x}, ${y}`).toBe(true)
+    // Nothing is left out: the tiles cover what the logo covers.
+    let area = 0
+    for (let x = 2; x < 1024; x += 4) for (let y = 2; y < 1024; y += 4) if (inside(x, y)) area += 16
+    expect((GRIN.length * 1600) / area).toBeGreaterThan(0.93)
+    expect((GRIN.length * 1600) / area).toBeLessThan(1.07)
+    for (const a of [1.6, 0.46]) {
+      const s = at('download', a)
+      expect(s.tiles).toHaveLength(GRIN.length)
+      // Upright, dark, and on the screen as they are in the logo.
+      const on = s.tiles.map((t) => project(s.shot, a, t.at))
+      const [k, l] = [on[0]!, on.at(-1)!]
+      const size = (l[1] - k[1]) / (GRIN.at(-1)![1] - GRIN[0]![1])
+      on.forEach((p, i) => expect(p[1]).toBeCloseTo(k[1] + (GRIN[i]![1] - GRIN[0]![1]) * size, 1))
+      for (const t of s.tiles) expect(Math.max(...t.up)).toBeLessThan(0.05)
+    }
+    expect(at('maker').tiles).toHaveLength(2)
   })
 })
