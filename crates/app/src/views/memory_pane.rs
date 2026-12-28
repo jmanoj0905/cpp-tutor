@@ -91,8 +91,6 @@ pub enum MemoryAction {
     Shape(super::shape_panel::ShapeAction),
     /// A click in a DP panel.
     Dp(super::dp_panel::DpAction),
-    /// "▸ DP view off for … — restore".
-    DpRestore,
 }
 
 /// What the heap pane's shape panels draw beyond the layout.
@@ -106,8 +104,6 @@ pub struct ShapeView<'a> {
     pub steps: String,
     /// The restore row's text.
     pub off: String,
-    /// The DP restore row's text.
-    pub dp_off: String,
     /// The promoted tables' paint.
     pub dp: &'a [super::dp_panel::DpPaint],
 }
@@ -598,39 +594,17 @@ pub fn paint_with(
                     ));
                 }
             }
-            if let Some(row) = layout.dp_off {
-                let rr = at(row);
-                let font = FontSpec::mono(TITLE_PX * k);
-                let hit = ui
-                    .interact(rr, Id::new("dp-restore"), Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand);
-                let color = if hit.hovered() {
-                    Theme::INK
-                } else {
-                    Theme::INK_SOFT
-                };
-                let text = &sv.dp_off;
-                css_text(
-                    &painter,
-                    rr.min + Vec2::new(0., 2. * k),
-                    text,
-                    font,
-                    0.,
-                    rr.height() - 4. * k,
-                    color,
-                    None,
-                );
-                rec.node(
-                    || "stack.dp-off".into(),
-                    rr,
-                    NodeStyle::new().text(text, font, Theme::INK_SOFT),
-                );
-                if hit.clicked() {
-                    action = Some(MemoryAction::DpRestore);
-                }
-            }
-
             use std::fmt::Write;
+            // Under the boxes they join.
+            for (n, [a, b]) in layout.tree_edges.iter().enumerate() {
+                let (a, b) = (o + Vec2::new(a.x, a.y), o + Vec2::new(b.x, b.y));
+                painter.line_segment([a, b], Stroke::new(1., Theme::BLUE));
+                rec.node(
+                    || format!("stack.tree-edge[{n}]"),
+                    ERect::from_two_pos(a, b),
+                    NodeStyle::new().border(Line::solid(1., Theme::BLUE)),
+                );
+            }
             let mut scratch = String::with_capacity(24);
             let mut hover_cell = None;
             let mut clicked_cell = None;
@@ -766,7 +740,9 @@ pub fn paint_with(
                 }
                 rec.node(|| path(b.cell).to_owned(), r, style(node));
                 if let Some(tr) = b.type_rect {
-                    let ty = if !cell.pointer_type.is_empty() {
+                    let ty = if let Some(ty) = layout.type_name(b) {
+                        ty
+                    } else if !cell.pointer_type.is_empty() {
                         mem.cells.get(cell.pointer_type)
                     } else {
                         mem.cells
@@ -945,6 +921,28 @@ pub fn paint_with(
                     );
                 }
             }
+            for (n, g) in layout.glyphs.iter().enumerate() {
+                let r = at(g.rect);
+                if !painter.clip_rect().intersects(r) {
+                    continue;
+                }
+                let mut painter = painter.clone();
+                painter.multiply_opacity(g.opacity);
+                let color = if g.faint {
+                    Theme::GUTTER
+                } else {
+                    Theme::INK_SOFT
+                };
+                let font = FontSpec::mono(DATA_PX * k);
+                css_text(&painter, r.min, g.text, font, 0., line_h, color, None);
+                rec.node(
+                    || format!("{}/{}[{n}]", path(g.cell), g.text.trim()),
+                    r,
+                    NodeStyle::new()
+                        .text(g.text, font, color)
+                        .opacity(g.opacity),
+                );
+            }
             // Chips off screen are neither painted nor hit-tested, as boxes.
             let visible = |r: ERect| painter.clip_rect().intersects(r.expand(4.));
             // Head chips and "more" chips.
@@ -989,7 +987,7 @@ pub fn paint_with(
                 if !visible(r) {
                     continue;
                 }
-                let color = if c.chip.on() || c.chip == Chip::Dp {
+                let color = if c.chip.on() {
                     Theme::BLUE
                 } else {
                     Theme::INK_SOFT
@@ -1003,7 +1001,7 @@ pub fn paint_with(
                     color,
                     border,
                     op,
-                    c.chip.text(),
+                    c.chip.hint(),
                 ) {
                     action = Some(MemoryAction::Chip(c.cell, c.chip));
                 }

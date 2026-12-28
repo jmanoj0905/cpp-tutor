@@ -45,6 +45,7 @@ pub const MENUS: &[(&str, &[Option<Item>])] = &[
         "View",
         &[
             Some(item("palette", "Commands…")),
+            Some(item("help", "Keyboard Shortcuts")),
             None,
             Some(item("font-bigger", "Bigger Text")),
             Some(item("font-smaller", "Smaller Text")),

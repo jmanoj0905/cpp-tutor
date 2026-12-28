@@ -83,7 +83,8 @@ fn check_arrow(m: &VisualMemory, name: &str, target: u32) {
         assert_eq!(e.to.y, r.bottom);
         assert_eq!(e.to.x, (r.left + r.right) * 0.5);
     } else {
-        assert_eq!(e.to.y, (r.top + r.bottom) * 0.5);
+        // Arrows from several calls to one place share its side.
+        assert!(e.to.y > r.top && e.to.y < r.bottom);
         assert!(e.to.x == r.left || e.to.x == r.right);
     }
 }

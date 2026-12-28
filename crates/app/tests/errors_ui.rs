@@ -123,7 +123,7 @@ fn many_errors_scroll_in_less_than_half_the_window() {
         .unwrap()
         .contains("199"));
     let h = get(&nodes, "errors").rect[3];
-    assert!(h <= 0.4 * 856. + 1., "{h}");
+    assert!(h <= 0.4 * 864. + 1., "{h}");
 }
 
 #[test]

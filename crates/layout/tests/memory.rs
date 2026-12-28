@@ -157,7 +157,7 @@ fn wide_strings_stay_inside_the_frame() {
     frame(&mut m, top);
     let last = range.start + 999;
     let opts = MemoryOptions {
-        char_view: &|i| (i == s).then_some(false),
+        chars: &|i| (i == s).then_some(true),
         changed: &|i| i == last,
         ..Default::default()
     };

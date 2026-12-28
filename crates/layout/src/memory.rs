@@ -84,29 +84,41 @@ pub enum Border {
 /// A head chip (`.cell-chip`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chip {
-    /// `⇄ chars` (off) or `⇄ string` (on, `.is-on`).
+    /// A string, or a sequence of them: its letters in boxes, or its text.
     CharView(bool),
-    /// `⇄ tree` on a priority_queue.
-    Tree,
-    /// `⇄ dp`: promote a tracked array/vector/map to a DP table.
+    /// A priority queue: the heap as a tree, or as a list.
+    Tree(bool),
+    /// Draw a tracked array, vector or map as a DP table.
     Dp,
-    /// The desktop's demote chip on a detected table (the site draws the
-    /// table itself, with its own raw chip).
+    /// Draw a table as the array it is.
     Raw,
 }
 impl Chip {
+    /// The view a click brings.
     pub fn text(self) -> &'static str {
         match self {
-            Chip::CharView(false) => "⇄ chars",
-            Chip::CharView(true) => "⇄ string",
-            Chip::Tree => "⇄ tree",
-            Chip::Dp => "⇄ dp",
-            Chip::Raw => "raw",
+            Chip::CharView(false) => "chars",
+            Chip::CharView(true) => "text",
+            Chip::Tree(false) => "tree",
+            Chip::Tree(true) => "list",
+            Chip::Dp => "dp",
+            Chip::Raw => "array",
         }
     }
-    /// `.is-on`: blue text and border.
+    /// What the click does, in words.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Chip::CharView(false) => "Show every letter with its index",
+            Chip::CharView(true) => "Show the text only",
+            Chip::Tree(false) => "Draw the heap as a tree",
+            Chip::Tree(true) => "Show the heap as a list",
+            Chip::Dp => "Draw this as a DP table",
+            Chip::Raw => "Show the plain values",
+        }
+    }
+    /// Blue text and border: not the view it starts with.
     pub fn on(self) -> bool {
-        matches!(self, Chip::CharView(true))
+        matches!(self, Chip::CharView(true) | Chip::Tree(true) | Chip::Raw)
     }
 }
 
@@ -128,8 +140,13 @@ pub struct MemoryOptions<'a> {
     pub caller_open: &'a dyn Fn(usize) -> bool,
     pub address: &'a dyn Fn(u32) -> bool,
     pub event_step: &'a dyn Fn(u32) -> Option<usize>,
-    /// `Some(on)` for a cell with a char-view toggle.
-    pub char_view: &'a dyn Fn(u32) -> Option<bool>,
+    /// Whether a string, or a sequence of strings, has a chars chip.
+    pub char_chip: &'a dyn Fn(u32) -> bool,
+    /// Whether the learner opened or closed a string's letters. `None`: they
+    /// show while something points at one of them.
+    pub chars: &'a dyn Fn(u32) -> Option<bool>,
+    /// Whether a priority queue is drawn as a tree.
+    pub tree: &'a dyn Fn(u32) -> bool,
     pub dp: &'a dyn Fn(u32) -> Option<DpChip>,
     /// Whether the cell's "… N more" was clicked open.
     pub expanded: &'a dyn Fn(u32) -> bool,
@@ -143,8 +160,6 @@ pub struct MemoryOptions<'a> {
     pub consumed: &'a dyn Fn(u32) -> bool,
     /// "▸ shape view off for T, U — restore" (empty: no row).
     pub shapes_off: &'a str,
-    /// "▸ DP view off for x, y — restore" under the frames (empty: no row).
-    pub dp_off: &'a str,
     /// A promoted DP table drawn in place of the cell (`DpTablePanel`).
     pub dp_table: &'a dyn Fn(u32) -> Option<DpSpec>,
     /// The window's height, for `.dp-headed { max-height: 60vh }`.
@@ -160,6 +175,8 @@ pub struct DpSpec {
     pub mode: String,
     pub heat: String,
     pub show: String,
+    /// The chip that brings the plain values back.
+    pub back: &'static str,
     pub rows: usize,
     pub cols: usize,
     /// A 2D table that is not keyed: row and column headers.
@@ -183,6 +200,7 @@ pub struct DpLayout {
     pub show: Rect,
     pub show_lines: Vec<String>,
     pub raw: Rect,
+    pub back: &'static str,
     /// Cell (0, 0)'s top-left.
     pub grid: Point,
     pub pitch: f32,
@@ -357,10 +375,12 @@ impl Default for MemoryOptions<'_> {
             split: 0.5,
             skipped: (0, 0),
             page: 0,
-            caller_open: &|_| false,
+            caller_open: &|_| true,
             address: &|_| false,
             event_step: &|_| None,
-            char_view: &|_| None,
+            char_chip: &|_| false,
+            chars: &|_| None,
+            tree: &|_| false,
             dp: &|_| None,
             expanded: &|_| false,
             internals: &|_| false,
@@ -368,7 +388,6 @@ impl Default for MemoryOptions<'_> {
             shapes: &[],
             consumed: &|_| false,
             shapes_off: "",
-            dp_off: "",
             dp_table: &|_| None,
             window_h: f32::INFINITY,
             marks: &[],
@@ -387,6 +406,8 @@ pub enum ChildrenKind {
     Linear,
     Default,
     StringChars,
+    /// A binary heap, as a tree.
+    Tree,
 }
 impl ChildrenKind {
     /// Whether the box draws `.cell-children`'s dotted left rule.
@@ -462,6 +483,8 @@ pub struct BoxLayout {
     /// A bento tile's dimmed 10 px caption.
     pub caption: bool,
     pub type_rect: Option<Rect>,
+    /// The type's text, where the cell itself does not have it.
+    ty: Option<(usize, usize)>,
     /// `.cell-value`, including a pointer's port.
     pub value_rect: Rect,
     pub port: Option<Rect>,
@@ -484,6 +507,17 @@ pub struct BoxLayout {
 pub struct SectionLayout {
     pub rect: Rect,
     pub title_rect: Rect,
+}
+
+/// Text that is no cell's own: the brackets round a pair, `empty`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glyph {
+    pub cell: u32,
+    pub rect: Rect,
+    pub text: &'static str,
+    /// There is nothing to read here.
+    pub faint: bool,
+    pub opacity: f32,
 }
 
 /// The per-frame "▸ N internals" row.
@@ -547,6 +581,9 @@ pub struct MemoryLayout {
     pub frames: Vec<FrameLayout>,
     pub pages: Vec<(Rect, usize, String)>,
     pub boxes: Vec<BoxLayout>,
+    pub glyphs: Vec<Glyph>,
+    /// From a parent in a heap's tree to its child.
+    pub tree_edges: Vec<[Point; 2]>,
     pub chips: Vec<ChipLayout>,
     pub more: Vec<MoreLayout>,
     /// A pointer's port, by cell.
@@ -563,8 +600,6 @@ pub struct MemoryLayout {
     pub dp: Vec<DpLayout>,
     /// The "shape view off — restore" row (`.internals-toggle`, 11 px).
     pub shapes_off: Option<Rect>,
-    /// The "DP view off — restore" row after the frames (same style).
-    pub dp_off: Option<Rect>,
     /// Top-level heap cells left out because a shape drew them.
     pub heap_hidden: HashSet<u32>,
 }
@@ -613,6 +648,8 @@ struct MatrixStrip<'a> {
     pitch: f32,
     first: usize,
     header: bool,
+    /// Every row is as long, so all of it shows.
+    whole: bool,
     /// What points at the columns, in the first row.
     columns: Option<&'a [(String, usize)]>,
 }
@@ -624,6 +661,8 @@ struct Engine<'a, 'o> {
     right: f32,
     no_ports: bool,
     incoming: HashSet<u32>,
+    /// Strings with a letter that something points at, and what they are in.
+    lettered: HashSet<u32>,
 }
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect {
@@ -645,6 +684,28 @@ fn sequence(m: &VisualMemory, c: &Cell) -> bool {
             container(m, c),
             "vector" | "deque" | "array" | "priority_queue"
         )
+}
+/// Holds values one after another, whatever finds them.
+fn listlike(m: &VisualMemory, c: &Cell) -> bool {
+    sequence(m, c)
+        || matches!(
+            container(m, c),
+            "list"
+                | "forward_list"
+                | "set"
+                | "multiset"
+                | "unordered_set"
+                | "unordered_multiset"
+                | "stack"
+                | "queue"
+        )
+}
+fn is_string(m: &VisualMemory, c: &Cell) -> bool {
+    container(m, c) == "string"
+}
+/// A pair, a tuple or an object.
+fn record(m: &VisualMemory, c: &Cell) -> bool {
+    c.kind == Kind::Struct || matches!(container(m, c), "pair" | "tuple")
 }
 fn plain(s: &str) -> &str {
     match s {
@@ -788,11 +849,18 @@ impl MemoryLayout {
     pub fn value(&self, b: &BoxLayout) -> &str {
         &self.text[b.span.0..b.span.1]
     }
+    /// The type beside a container of containers.
+    pub fn type_name(&self, b: &BoxLayout) -> Option<&str> {
+        b.ty.map(|t| &self.text[t.0..t.1])
+    }
     pub fn strip_index(&self, m: &VisualMemory, i: u32) -> Option<u32> {
         if !self.vertical.contains(&i) {
             return None;
         }
-        Some(i - m.cells.cell(*self.parents.get(&i)?).children?.start)
+        let parent = m.cells.cell(*self.parents.get(&i)?);
+        // A field has a name, not an index.
+        (listlike(m, parent) || matches!(container(m, parent), "string" | "bitset"))
+            .then(|| i - parent.children.unwrap_or_default().start)
     }
     pub fn frame_name(m: &VisualMemory, fi: usize) -> String {
         let f = m.frames[fi];
@@ -928,7 +996,8 @@ impl Engine<'_, '_> {
         } else {
             // The rows under a pair say what is in it.
             let pair = matches!(container(self.m, c), "pair" | "tuple");
-            if !pair || kids(c).is_none() {
+            if self.nested(i, c) {
+            } else if !pair || kids(c).is_none() {
                 value(&mut self.out.text, self.m, c, self.opts.event_step);
             } else if let Some(ty) = c.ty.filter(|_| !self.out.parents.contains_key(&i)) {
                 // A variable names its type, as an object does.
@@ -955,6 +1024,340 @@ impl Engine<'_, '_> {
         }
         (start, self.out.text.len())
     }
+    /// Writes what a container of containers holds, in place of its type:
+    /// `5 lists of (first, second)`, `3 rows, 4 columns`. In a container its
+    /// own type is known too, so the count is enough.
+    fn nested(&mut self, i: u32, c: &Cell) -> bool {
+        let m = self.m;
+        let ends = matches!(container(m, c), "priority_queue" | "stack" | "queue");
+        let Some(r) = kids(c).filter(|_| listlike(m, c) && !ends) else {
+            return false;
+        };
+        let rows = m.cells.cells(r);
+        let n = c.length.unwrap_or(r.len);
+        let s = |n: u32| if n == 1 { "" } else { "s" };
+        if !rows.iter().all(|c| listlike(m, c)) {
+            let inside = self.out.parents.get(&i).map(|&p| m.cells.cell(p));
+            if !inside.is_some_and(|p| listlike(m, p)) {
+                return false;
+            }
+            let _ = write!(self.out.text, "{n} item{}", s(n));
+            return true;
+        }
+        let width = |c: &Cell| kids(c).map_or(0, |r| r.len);
+        let columns = width(&rows[0]);
+        let first = rows.iter().find_map(kids).map(|r| m.cells.cell(r.start));
+        let table = columns > 0
+            && rows.iter().all(|c| width(c) == columns)
+            && first.is_some_and(|c| c.kind == Kind::Scalar);
+        if table {
+            let _ = write!(
+                self.out.text,
+                "{n} row{}, {columns} column{}",
+                s(n),
+                s(columns)
+            );
+            return true;
+        }
+        let _ = write!(self.out.text, "{n} list{}", s(n));
+        let fields = first.filter(|c| record(m, c) && container(m, c) != "tuple");
+        if let Some(r) = fields.and_then(kids) {
+            self.out.text.push_str(" of (");
+            for (j, c) in m.cells.cells(r).iter().enumerate() {
+                if j > 0 {
+                    self.out.text.push_str(", ")
+                }
+                self.out.text.push_str(m.cells.get(c.name))
+            }
+            self.out.text.push(')')
+        }
+        true
+    }
+    /// The type of a container of containers that is a variable.
+    fn nested_type(&mut self, i: u32, c: &Cell) -> Option<(usize, usize)> {
+        let m = self.m;
+        let r = kids(c).filter(|_| listlike(m, c))?;
+        let ends = matches!(container(m, c), "priority_queue" | "stack" | "queue");
+        if ends
+            || self.out.parents.contains_key(&i)
+            || !m.cells.cells(r).iter().all(|c| listlike(m, c))
+        {
+            return None;
+        }
+        let start = self.out.text.len();
+        let mut text = String::new();
+        value(&mut text, m, c, &|_| None);
+        let end = text.rfind(", ").unwrap_or(text.len());
+        self.out.text.push_str(&text[..end]);
+        Some((start, self.out.text.len()))
+    }
+    /// Whether a string's letters are drawn in boxes.
+    fn letters(&self, i: u32) -> bool {
+        if let Some(asked) = (self.opts.chars)(i) {
+            return asked;
+        }
+        if self.opts.marks_of(i).is_some() {
+            return true;
+        }
+        let parent = self.out.parents.get(&i).copied();
+        // Words that are read by row and column are a board.
+        if parent
+            .and_then(|p| self.opts.marks_of(p))
+            .is_some_and(|m| !m.second.is_empty())
+        {
+            return true;
+        }
+        self.lettered.contains(&i) || parent.is_some_and(|p| self.lettered.contains(&p))
+    }
+    /// How wide `i` is in ems on one line, or `None` when it needs more.
+    fn inline(&self, i: u32) -> Option<f32> {
+        self.inline_at(i, 0)
+    }
+    fn inline_at(&self, i: u32, depth: usize) -> Option<f32> {
+        let c = self.m.cells.cell(i);
+        if self.simple(i) || is_string(self.m, c) && !self.letters(i) {
+            return Some(advance(plain(self.m.cells.get(c.display_value))));
+        }
+        let r = kids(c).filter(|r| record(self.m, c) && depth < 3 && r.len <= 4)?;
+        let brackets = advance("()") + (r.len - 1) as f32 * advance(", ");
+        let mut width = brackets;
+        for j in r.start..r.start + r.len {
+            width += self.inline_at(j, depth + 1)?
+        }
+        Some(width)
+    }
+    /// Whether `i` or something in it changed.
+    fn touched(&self, i: u32) -> bool {
+        (self.opts.changed)(i)
+            || kids(self.m.cells.cell(i))
+                .is_some_and(|r| (r.start..r.start + r.len).any(|j| self.touched(j)))
+    }
+    /// Adds `i` and what is in it that something points at.
+    fn landed(&self, i: u32, out: &mut Vec<u32>) {
+        if self.incoming.is_empty() {
+            return;
+        }
+        if self.incoming.contains(&i) {
+            out.push(i)
+        }
+        if let Some(r) = kids(self.m.cells.cell(i)) {
+            for j in r.start..r.start + r.len {
+                self.landed(j, out)
+            }
+        }
+    }
+    /// The addresses of `cells`, side by side. Returns their height.
+    fn captions(&mut self, cells: &[u32], x: f32, y: f32, w: f32) -> f32 {
+        let k = self.k;
+        let (mut left, mut top) = (x, y);
+        for &cell in cells {
+            let Some(Addr::Num(n)) = self.m.cells.cell(cell).address else {
+                continue;
+            };
+            let digits = (64 - n.leading_zeros()).max(1).div_ceil(4);
+            let index = self.out.strip_index(self.m, cell);
+            let chars = digits + 2 + index.map_or(0, |i| 4 + i.max(1).ilog10());
+            let width = (chars as f32 * 6. + 8.) * k;
+            if left > x && left + width > x + w {
+                left = x;
+                top += 16. * k;
+            }
+            self.out
+                .addresses
+                .push((cell, rect(left, top, width.min(w), 16. * k)));
+            left += width;
+        }
+        if left > x {
+            top += 16. * k;
+        }
+        top - y
+    }
+    fn glyph(
+        &mut self,
+        cell: u32,
+        text: &'static str,
+        at: Point,
+        faint: bool,
+        opacity: f32,
+    ) -> f32 {
+        let w = self.tw(text, DATA_PX);
+        self.out.glyphs.push(Glyph {
+            cell,
+            rect: rect(at.x, at.y, w, 18. * self.k),
+            text,
+            faint,
+            opacity,
+        });
+        w
+    }
+    /// `i` on one line from `x`: a value, or `(1, 4)` with a box for each
+    /// field. `around` is the border it stands in. Returns its width.
+    fn tile(&mut self, i: u32, ctx: Ctx, x: f32, y: f32, around: Option<Rect>) -> f32 {
+        let k = self.k;
+        let c = self.m.cells.cell(i);
+        let width = self.inline(i).unwrap_or(0.) * self.px(DATA_PX);
+        let own = around.unwrap_or(rect(x - 1.5 * k, y + 2. * k, width + 3. * k, 20. * k));
+        let mut b = BoxLayout {
+            cell: i,
+            rect: own,
+            border: if around.is_some() {
+                Border::All
+            } else {
+                Border::None
+            },
+            name_rect: Rect::default(),
+            caption: true,
+            type_rect: None,
+            ty: None,
+            value_rect: rect(x, y + 3. * k, width, 18. * k),
+            port: None,
+            badge: None,
+            children: None,
+            char_box: false,
+            opacity: ctx.opacity,
+            tinted: false,
+            clamped: false,
+            span: (0, 0),
+            index: None,
+            hide_head: false,
+        };
+        self.out.targets.insert(i, own);
+        if self.incoming.contains(&i) {
+            self.out.vertical.insert(i);
+        }
+        match kids(c).filter(|_| record(self.m, c)) {
+            None => {
+                b.span = self.body(i);
+                b.tinted = self.touched(i);
+            }
+            Some(r) => {
+                let mut left = x;
+                let at = |x: f32| Point { x, y: y + 3. * k };
+                left += self.glyph(i, "(", at(left), false, ctx.opacity);
+                for j in r.start..r.start + r.len {
+                    if j > r.start {
+                        left += self.glyph(i, ", ", at(left), false, ctx.opacity);
+                    }
+                    left += self.tile(j, ctx, left, y, None);
+                }
+                self.glyph(i, ")", at(left), false, ctx.opacity);
+                b.value_rect = Rect::default();
+                b.children = Some((own, ChildrenKind::Bento));
+                b.hide_head = true;
+            }
+        }
+        self.out.boxes.push(b);
+        width
+    }
+    /// A binary heap as a tree: a box for each item under its index, the
+    /// levels that fit unless the rest was asked for.
+    fn heap_tree(&mut self, i: u32, ctx: Ctx, ch: CellRange, x: f32, y: f32, w: f32) -> f32 {
+        let k = self.k;
+        let (gap, index_h, cell_h) = (12. * k, 16. * k, 24. * k);
+        let port = |e: &Self, j: u32| {
+            let c = e.m.cells.cell(j);
+            c.kind == Kind::Reference
+                && !matches!(c.pointer, PointerState::OnePast | PointerState::Unnamed)
+        };
+        let sizes: Vec<(f32, f32)> = (ch.start..ch.start + ch.len)
+            .map(|j| {
+                let c = self.m.cells.cell(j);
+                let text = || advance(&value_text(self.m, c).0).min(advance("0") * 24.);
+                let text = self.inline(j).unwrap_or_else(text) * self.px(DATA_PX);
+                let dot = if port(self, j) { 14. * k } else { 0. };
+                ((text + dot + 10. * k).max(24. * k), index_h + cell_h)
+            })
+            .collect();
+        let n = sizes.len();
+        let place =
+            |n: usize| crate::heap_tree::layout_heap_tree(&sizes[..n], gap, 14. * k, 4. * k);
+        let (mut shown, mut g) = (n, None);
+        if !(self.opts.expanded)(i) {
+            // Three levels always show, however narrow the box is.
+            shown = 7.min(n);
+            while shown < n {
+                let more = (2 * shown + 1).min(n);
+                let next = place(more);
+                if next.width > w {
+                    break;
+                }
+                (shown, g) = (more, Some(next));
+            }
+        }
+        let g = g.unwrap_or_else(|| place(shown));
+        let left = x + ((w - g.width) / 2.).max(0.);
+        self.right = self.right.max(left + g.width);
+        for (at, &(cx, top)) in g.positions.iter().enumerate() {
+            let j = ch.start + at as u32;
+            let width = sizes[at].0;
+            let from = left + cx - width / 2.;
+            let r = rect(from, y + top + index_h, width, cell_h);
+            let head = rect(from, y + top, width, index_h);
+            if let Some(em) = self.inline(j) {
+                let inset = (width - em * self.px(DATA_PX)) / 2.;
+                self.tile(j, ctx, from + inset, r.top, Some(r));
+                let b = self.out.boxes.last_mut().unwrap();
+                (b.index, b.name_rect, b.hide_head) = (Some(at), head, false);
+                if b.children.is_none() {
+                    b.value_rect = rect(from, r.top + 3. * k, width, 18. * k);
+                }
+            } else {
+                let c = self.m.cells.cell(j);
+                let start = self.out.text.len();
+                value(&mut self.out.text, self.m, c, self.opts.event_step);
+                let span = (start, self.out.text.len());
+                let dot =
+                    port(self, j).then(|| rect(r.right - 13. * k, r.top + 7.5 * k, 9. * k, 9. * k));
+                if let Some(p) = dot {
+                    self.out.ports.insert(j, p);
+                    if bad_pointer(c) {
+                        self.out.unresolved.push((j, p));
+                    }
+                }
+                let room = width - dot.map_or(0., |_| 14. * k);
+                self.out.targets.insert(j, r);
+                self.out.boxes.push(BoxLayout {
+                    cell: j,
+                    rect: r,
+                    border: Border::All,
+                    name_rect: head,
+                    caption: true,
+                    type_rect: None,
+                    ty: None,
+                    value_rect: rect(from, r.top + 3. * k, room, 18. * k),
+                    port: dot,
+                    badge: None,
+                    children: None,
+                    char_box: false,
+                    opacity: ctx.opacity,
+                    tinted: self.touched(j),
+                    clamped: false,
+                    span,
+                    index: Some(at),
+                    hide_head: false,
+                });
+            }
+        }
+        let point = |p: (f32, f32)| Point {
+            x: left + p.0,
+            y: y + p.1,
+        };
+        let edges = g.edges.iter().map(|e| [point(e[0]), point(e[1])]);
+        self.out.tree_edges.extend(edges);
+        let mut top = y + g.height;
+        let mut landed = Vec::new();
+        for j in ch.start..ch.start + shown as u32 {
+            self.landed(j, &mut landed)
+        }
+        if !landed.is_empty() {
+            top += crate::connectors::band(self.out.destinations.len(), k);
+            top += self.captions(&landed, x, top, w);
+        }
+        if shown < n {
+            top += self.more_line(i, x, top, n - shown, ctx.opacity);
+        }
+        top - y
+    }
     fn chip(&mut self, i: u32, chip: Chip, right: &mut f32, y: f32, opacity: f32) {
         let w = self.chip_w(chip.text());
         *right -= w;
@@ -975,8 +1378,8 @@ impl Engine<'_, '_> {
         }
         let k = self.k;
         let line = 18. * k;
-        let inner = kids(c);
         let kind = container(self.m, c);
+        let inner = kids(c).filter(|_| kind != "string" || self.letters(i));
         let is_pair = ctx.direct == Direct::Pair;
         let is_map = matches!(
             kind,
@@ -1023,7 +1426,12 @@ impl Engine<'_, '_> {
         let mut badge = None;
         let mut top = cy;
         let chips_right = right;
-        if let Some(on) = (self.opts.char_view)(i) {
+        if let Some(r) = kids(c).filter(|_| (self.opts.char_chip)(i)) {
+            let on = if kind == "string" {
+                self.letters(i)
+            } else {
+                (r.start..r.start + r.len).all(|j| self.letters(j))
+            };
             self.chip(i, Chip::CharView(on), &mut right, top, ctx.opacity)
         }
         if let Some(chip) = (self.opts.dp)(i) {
@@ -1040,7 +1448,10 @@ impl Engine<'_, '_> {
             )
         }
         if kind == "priority_queue" {
-            self.chip(i, Chip::Tree, &mut right, top, ctx.opacity);
+            if inner.is_some() {
+                let on = (self.opts.tree)(i);
+                self.chip(i, Chip::Tree(on), &mut right, top, ctx.opacity);
+            }
             right -= 69. * k;
             badge = Some(rect(right, top, 69. * k, line));
             right -= 6. * k;
@@ -1052,6 +1463,7 @@ impl Engine<'_, '_> {
         let avail = (right - left).max(1.);
         let label = self.m.cells.get(c.name);
         let span = self.body(i);
+        let long = self.nested_type(i, c);
         let shown = &self.out.text[span.0..span.1];
         let vw = self.tw(shown, DATA_PX);
         let nw = self.tw(label, DATA_PX);
@@ -1067,7 +1479,7 @@ impl Engine<'_, '_> {
         } else if c.kind == Kind::Scalar {
             c.ty.map(|s| self.m.cells.get(s))
         } else {
-            None
+            long.map(|t| &self.out.text[t.0..t.1])
         };
         let tw = ty.map_or(0., |s| self.tw(s, TYPE_PX));
         let col = (88. * k).min(avail * 0.33);
@@ -1132,13 +1544,15 @@ impl Engine<'_, '_> {
             name_rect,
             caption: ctx.direct == Direct::Bento,
             type_rect,
+            ty: long,
             value_rect,
             port,
             badge,
             children,
             char_box: false,
             opacity: ctx.opacity,
-            tinted: inner.is_none() && (self.opts.changed)(i),
+            // A closed string changes with its letters.
+            tinted: inner.is_none() && self.touched(i),
             clamped,
             span,
             index: None,
@@ -1148,7 +1562,7 @@ impl Engine<'_, '_> {
     }
     /// The columns that let every item of a sequence of small records read
     /// on one line, or `None` when an item has to keep its own rows: a
-    /// field is not a plain value, an arrow lands on it, or it is too wide.
+    /// field does not fit on a line, or all of them do not.
     fn field_columns(&self, rows: std::ops::Range<u32>, w: f32) -> Option<FieldColumns> {
         let k = self.k;
         let mut label = 0f32;
@@ -1156,9 +1570,7 @@ impl Engine<'_, '_> {
         for j in rows.clone() {
             let row = self.m.cells.cell(j);
             let cells = kids(row)?;
-            let record =
-                row.kind == Kind::Struct || matches!(container(self.m, row), "pair" | "tuple");
-            if !record || self.incoming.contains(&j) || cells.len == 0 {
+            if !record(self.m, row) || cells.len == 0 {
                 return None;
             }
             if j == rows.start {
@@ -1168,13 +1580,10 @@ impl Engine<'_, '_> {
             }
             label = label.max(self.tw(self.m.cells.get(row.name), DATA_PX));
             for (v, f) in (cells.start..).zip(&mut fields) {
-                if !self.simple(v) || self.incoming.contains(&v) {
-                    return None;
-                }
+                let width = self.inline(v)? * self.px(DATA_PX);
                 let c = self.m.cells.cell(v);
                 f.0 = f.0.max(self.tw(self.m.cells.get(c.name), CAPTION_PX));
-                f.1 =
-                    f.1.max(self.tw(plain(self.m.cells.get(c.display_value)), DATA_PX));
+                f.1 = f.1.max(width);
             }
         }
         let label = (label + 12. * k).max(36. * k);
@@ -1183,7 +1592,16 @@ impl Engine<'_, '_> {
             .then_some(FieldColumns { label, fields })
     }
     /// One item of a sequence of small records: `[0]  first 3  second 1`.
-    fn field_row(&mut self, j: u32, ctx: Ctx, columns: &FieldColumns, x: f32, y: f32, w: f32) {
+    /// Returns its height, with the addresses of what is pointed at.
+    fn field_row(
+        &mut self,
+        j: u32,
+        ctx: Ctx,
+        columns: &FieldColumns,
+        x: f32,
+        y: f32,
+        w: f32,
+    ) -> f32 {
         let k = self.k;
         let row = rect(x, y, w, 26. * k);
         let line = 18. * k;
@@ -1194,6 +1612,7 @@ impl Engine<'_, '_> {
             name_rect: Rect::default(),
             caption: false,
             type_rect: None,
+            ty: None,
             value_rect: Rect::default(),
             port: None,
             badge: None,
@@ -1211,6 +1630,17 @@ impl Engine<'_, '_> {
         for (v, &(name, value)) in (cells.start..).zip(&columns.fields) {
             let gap = 6. * k;
             let tile = rect(left - gap, y + k, name + gap + value + 2. * gap, 24. * k);
+            if kids(self.m.cells.cell(v)).is_some() && record(self.m, self.m.cells.cell(v)) {
+                self.tile(v, ctx, left + name + gap, y + k, None);
+                self.out.targets.insert(v, tile);
+                let b = self.out.boxes.last_mut().unwrap();
+                b.rect = tile;
+                b.name_rect = rect(left, y + 5.5 * k, name, 15. * k);
+                // Its fields are written; only its name is left to draw.
+                b.hide_head = false;
+                left += name + value + 22. * k;
+                continue;
+            }
             let span = self.body(v);
             self.out.targets.insert(v, tile);
             self.out.boxes.push(BoxLayout {
@@ -1219,11 +1649,22 @@ impl Engine<'_, '_> {
                 name_rect: rect(left, y + 5.5 * k, name, 15. * k),
                 caption: true,
                 value_rect: rect(left + name + gap, y + 4. * k, value, line),
-                tinted: (self.opts.changed)(v),
+                tinted: self.touched(v),
                 span,
                 ..blank
             });
             left += name + value + 22. * k;
+        }
+        let mut landed = Vec::new();
+        self.landed(j, &mut landed);
+        let mut height = 26. * k;
+        if !landed.is_empty() {
+            // An arrow to a field comes from below, past its neighbours.
+            if landed.iter().any(|&v| v != j) {
+                self.out.vertical.extend(landed.iter().filter(|&&v| v != j));
+                height += crate::connectors::band(self.out.destinations.len(), k);
+            }
+            height += self.captions(&landed, x + 8. * k + columns.label, y + height, w);
         }
         self.out.targets.insert(j, row);
         self.out.boxes.push(BoxLayout {
@@ -1231,13 +1672,16 @@ impl Engine<'_, '_> {
             children: Some((row, ChildrenKind::Bento)),
             ..blank
         });
+        height
     }
     fn pitch(&self, ch: CellRange) -> f32 {
         let k = self.k;
         let mut width = 24. * k;
         for j in ch.start..ch.start + ch.len {
             let c = self.m.cells.cell(j);
-            width = width.max(self.tw(plain(self.m.cells.get(c.display_value)), DATA_PX) + 10. * k);
+            let text = || advance(plain(self.m.cells.get(c.display_value)));
+            let text = self.inline(j).unwrap_or_else(text);
+            width = width.max(text * self.px(DATA_PX) + 10. * k);
             width = width.max(((j - ch.start).max(1).ilog10() + 1) as f32 * 6. * k + 8. * k);
         }
         width
@@ -1264,7 +1708,7 @@ impl Engine<'_, '_> {
         let pitch = matrix.map_or_else(|| self.pitch(ch), |m| m.pitch).min(w);
         let cols = ((w / pitch).floor() as usize).max(1);
         let offset = matrix.map_or(0, |m| m.first);
-        let shown = if matrix.is_some()
+        let shown = if matrix.is_some_and(|m| m.whole)
             || (self.opts.expanded)(i)
             || (chars && (ch.start..ch.start + ch.len).any(self.opts.changed))
         {
@@ -1285,7 +1729,11 @@ impl Engine<'_, '_> {
         };
         // Reserve the same approach between rows as the pointer walks.
         // Addresses are captions below the strip, never part of its pitch.
-        let addressed = (ch.start..ch.start + shown as u32).any(|j| self.incoming.contains(&j));
+        let mut landed = Vec::new();
+        for j in ch.start..ch.start + shown as u32 {
+            self.landed(j, &mut landed)
+        }
+        let addressed = !landed.is_empty();
         let mut top = y;
         for start in (0..shown).step_by(cols) {
             let end = (start + cols).min(shown);
@@ -1326,6 +1774,17 @@ impl Engine<'_, '_> {
                 let cell = ch.start + j as u32;
                 let left = x + ((j - start) as f32) * pitch;
                 let r = rect(left, top + head, pitch, h);
+                let c = self.m.cells.cell(cell);
+                if kids(c).is_some() && record(self.m, c) {
+                    let text = self.inline(cell).unwrap_or(0.) * self.px(DATA_PX);
+                    let from = left + ((pitch - text) / 2.).max(0.);
+                    self.tile(cell, ctx, from, r.top, Some(r));
+                    let b = self.out.boxes.last_mut().unwrap();
+                    b.index = Some(offset + j);
+                    b.name_rect = rect(left, top, pitch, head);
+                    b.hide_head = false;
+                    continue;
+                }
                 let span = self.body(cell);
                 let vr = rect(left, r.top + 3. * k, pitch, 18. * k);
                 self.out.boxes.push(BoxLayout {
@@ -1335,13 +1794,14 @@ impl Engine<'_, '_> {
                     name_rect: rect(left, top, pitch, head),
                     caption: true,
                     type_rect: None,
+                    ty: None,
                     value_rect: vr,
                     port: None,
                     badge: None,
                     children: None,
                     char_box: chars,
                     opacity: ctx.opacity,
-                    tinted: (self.opts.changed)(cell),
+                    tinted: self.touched(cell),
                     clamped: false,
                     span,
                     index: Some(offset + j),
@@ -1361,29 +1821,7 @@ impl Engine<'_, '_> {
                 };
         }
         if addressed {
-            let mut left = x;
-            for cell in ch.start..ch.start + shown as u32 {
-                if !self.incoming.contains(&cell) {
-                    continue;
-                }
-                let Some(Addr::Num(n)) = self.m.cells.cell(cell).address else {
-                    continue;
-                };
-                let digits = (64 - n.leading_zeros()).max(1).div_ceil(4);
-                let chars = digits + 6 + (cell - ch.start + offset as u32).max(1).ilog10();
-                let width = (chars as f32 * 6. + 8.) * k;
-                if left > x && left + width > x + w {
-                    left = x;
-                    top += 16. * k;
-                }
-                self.out
-                    .addresses
-                    .push((cell, rect(left, top, width.min(w), 16. * k)));
-                left += width;
-            }
-            if left > x {
-                top += 16. * k;
-            }
+            top += self.captions(&landed, x, top, w);
         }
         if shown < n {
             top += self.more_line(i, x, top + 4. * k, n - shown, ctx.opacity) + 4. * k;
@@ -1408,14 +1846,21 @@ impl Engine<'_, '_> {
         let expanded = (self.opts.expanded)(i);
         let ids = ch.start..ch.start + ch.len;
         let chars = kind == "string";
-        if (sequence(self.m, c) || chars || kind == "bitset") && ids.clone().all(|j| self.simple(j))
+        if kind == "priority_queue" && (self.opts.tree)(i) {
+            return (self.heap_tree(i, ctx, ch, x, y, w), Tree);
+        }
+        // One value to a box. Words are values too, while they are closed.
+        let whole = |e: &Self, j: u32| {
+            e.simple(j) || is_string(e.m, e.m.cells.cell(j)) && e.inline(j).is_some()
+        };
+        if (sequence(self.m, c) || chars || kind == "bitset") && ids.clone().all(|j| whole(self, j))
         {
             return (
                 self.strip(i, ctx, ch, x, y, w, chars, None),
                 if chars { StringChars } else { Grid },
             );
         }
-        let bento = c.kind == Kind::Struct || matches!(kind, "pair" | "tuple");
+        let bento = record(self.m, c);
         let mut depth = 0;
         let mut nested = c;
         while sequence(self.m, nested) && depth < 4 {
@@ -1448,22 +1893,30 @@ impl Engine<'_, '_> {
             .map_or(shown, |m| shown.max(m.min(n)));
         let mut top = y;
         let k = self.k;
-        let matrix = mode == Matrix
+        let rows = !kv
+            && !bento
+            && listlike(self.m, c)
             && ids.clone().all(|j| {
                 let row = self.m.cells.cell(j);
-                sequence(self.m, row)
-                    && !self.incoming.contains(&j)
-                    && kids(row).is_some_and(|r| (r.start..r.start + r.len).all(|v| self.simple(v)))
+                let list = listlike(self.m, row) || is_string(self.m, row) && self.letters(j);
+                list && kids(row).unwrap_or_default().indices().all(|v| {
+                    let v = v as u32;
+                    self.inline(v)
+                        .is_some_and(|em| em * self.px(DATA_PX) + 10. * k <= w - 60. * k)
+                })
             });
-        if matrix {
-            let row_cells = |j| kids(self.m.cells.cell(j)).unwrap();
+        if rows {
+            let row_cells = |j| kids(self.m.cells.cell(j)).unwrap_or_default();
             let width = row_cells(ch.start).len as usize;
-            let rectangular = ids.clone().all(|j| row_cells(j).len as usize == width);
-            let col = ids
-                .clone()
-                .take(shown)
-                .map(|j| self.tw(self.m.cells.get(self.m.cells.cell(j).name), DATA_PX) + 10. * k)
-                .fold(36. * k, f32::max);
+            let rectangular = width > 0 && ids.clone().all(|j| row_cells(j).len as usize == width);
+            let named = |j| self.tw(self.m.cells.get(self.m.cells.cell(j).name), DATA_PX);
+            let widest = ids.clone().take(shown).map(named).fold(0., f32::max);
+            // The rows of a set have no names.
+            let col = if widest == 0. {
+                8. * k
+            } else {
+                (widest + 10. * k).max(36. * k)
+            };
             // The names by the rows have a place of their own.
             let by_row = marks.map(|m| names_at(&m.first)).unwrap_or_default();
             let label_w = col;
@@ -1485,37 +1938,56 @@ impl Engine<'_, '_> {
             let columns = if rectangular {
                 ((available / pitch).floor() as usize).max(1)
             } else {
-                width
+                width.max(1)
             };
-            for first in (0..width).step_by(columns) {
+            for first in (0..if rectangular { width } else { 1 }).step_by(columns) {
                 if first > 0 {
                     top += 6. * k;
                 }
                 for j in ids.clone().take(shown) {
                     let start = top;
-                    let mut cells = kids(self.m.cells.cell(j)).unwrap();
-                    let header = !rectangular || j == ch.start;
+                    let row = self.m.cells.cell(j);
+                    let chars = is_string(self.m, row);
+                    let mut cells = row_cells(j);
                     if rectangular {
                         cells.start += first as u32;
                         cells.len = (width - first).min(columns) as u32;
                     }
-                    top += self.strip(
-                        j,
-                        ctx,
-                        cells,
-                        x + col,
-                        start,
-                        available,
-                        false,
-                        rectangular.then_some(MatrixStrip {
-                            pitch,
-                            first,
-                            header,
-                            columns: marks.filter(|_| j == ch.start).map(|m| m.second.as_slice()),
-                        }),
-                    );
-                    // The names of the columns stand over the first row.
-                    let line = self.out.boxes.last().map_or(start, |b| b.rect.top) + 3. * k;
+                    let line = if cells.len == 0 {
+                        let text = match plain(self.m.cells.get(row.display_value)) {
+                            "not set yet" => "not set yet",
+                            "destroyed" => "destroyed",
+                            _ => "empty",
+                        };
+                        let at = Point {
+                            x: x + col + 5. * k,
+                            y: start + 3. * k,
+                        };
+                        self.glyph(j, text, at, true, ctx.opacity);
+                        top += 24. * k;
+                        start + 3. * k
+                    } else {
+                        top += self.strip(
+                            j,
+                            ctx,
+                            cells,
+                            x + col,
+                            start,
+                            available,
+                            chars,
+                            Some(MatrixStrip {
+                                pitch,
+                                first,
+                                header: rectangular && j == ch.start,
+                                whole: rectangular,
+                                columns: marks
+                                    .filter(|_| j == ch.start)
+                                    .map(|m| m.second.as_slice()),
+                            }),
+                        );
+                        // The names of the columns stand over the first row.
+                        self.out.targets[&cells.start].top + 3. * k
+                    };
                     let label = rect(x, line, label_w, 18. * k);
                     let row = (j - ch.start) as usize;
                     if let Some((_, text)) = by_row.iter().find(|m| m.0 == row) {
@@ -1537,6 +2009,9 @@ impl Engine<'_, '_> {
                     }
                     let r = rect(x, start, w, top - start);
                     self.out.targets.insert(j, r);
+                    if self.incoming.contains(&j) {
+                        top += self.captions(&[j], x + col, top, available);
+                    }
                     self.out.boxes.push(BoxLayout {
                         cell: j,
                         rect: r,
@@ -1544,6 +2019,7 @@ impl Engine<'_, '_> {
                         name_rect: label,
                         caption: false,
                         type_rect: None,
+                        ty: None,
                         value_rect: rect(x, start, 0., 0.),
                         port: None,
                         badge: None,
@@ -1568,71 +2044,28 @@ impl Engine<'_, '_> {
         } else {
             None
         };
+        // As wide as the widest key that is drawn, within reason.
+        let key_w = if kv {
+            ids.clone()
+                .take(shown)
+                .filter_map(|j| self.inline(kids(self.m.cells.cell(j))?.start))
+                .map(|em| em * self.px(DATA_PX) + 20. * k)
+                .fold(104. * k, f32::max)
+                .min(w * 0.45)
+        } else {
+            0.
+        };
         for j in ids.take(shown) {
             let row = self.m.cells.cell(j);
             if let Some(columns) = &fields {
-                self.field_row(j, ctx, columns, x, top, w);
-                top += 26. * k;
+                top += self.field_row(j, ctx, columns, x, top, w);
                 continue;
             }
-            // Scalar map entries read across in key/value order. A pointer
-            // or targeted field keeps a full row and its routing channel.
-            if kv && !self.incoming.contains(&j) {
-                if let Some(pair) = kids(row).filter(|r| {
-                    r.len == 2
-                        && (r.start..r.start + 2)
-                            .all(|v| self.simple(v) && !self.incoming.contains(&v))
-                }) {
-                    let r = rect(x, top, w, 25. * k);
-                    let width = (w * 0.45).min(104. * k);
-                    for (v, left, ww) in [
-                        (pair.start, x, width),
-                        (pair.start + 1, x + width, w - width),
-                    ] {
-                        let span = self.body(v);
-                        let tile = rect(left, top, ww, 24. * k);
-                        self.out.targets.insert(v, tile);
-                        self.out.boxes.push(BoxLayout {
-                            cell: v,
-                            rect: tile,
-                            border: Border::None,
-                            name_rect: Rect::default(),
-                            caption: false,
-                            type_rect: None,
-                            value_rect: rect(left + 4. * k, top + 3. * k, ww - 8. * k, 18. * k),
-                            port: None,
-                            badge: None,
-                            children: None,
-                            char_box: false,
-                            opacity: ctx.opacity,
-                            tinted: (self.opts.changed)(v),
-                            clamped: false,
-                            span,
-                            index: None,
-                            hide_head: false,
-                        });
-                    }
-                    self.out.targets.insert(j, r);
-                    self.out.boxes.push(BoxLayout {
-                        cell: j,
-                        rect: r,
-                        border: Border::Bottom,
-                        name_rect: Rect::default(),
-                        caption: false,
-                        type_rect: None,
-                        value_rect: Rect::default(),
-                        port: None,
-                        badge: None,
-                        children: Some((r, Kv)),
-                        char_box: false,
-                        opacity: ctx.opacity,
-                        tinted: false,
-                        clamped: false,
-                        span: (0, 0),
-                        index: None,
-                        hide_head: true,
-                    });
-                    top = r.bottom;
+            // A map's entry reads across: its key, then its value, or the
+            // items of a list. Anything bigger keeps rows of its own.
+            if let Some(pair) = kids(row).filter(|r| kv && r.len == 2) {
+                if let Some(h) = self.entry(j, pair, ctx, x, top, w, key_w) {
+                    top += h;
                     continue;
                 }
             }
@@ -1650,6 +2083,136 @@ impl Engine<'_, '_> {
             top += self.more_line(i, x, top, n - shown, ctx.opacity);
         }
         (top - y, mode)
+    }
+    /// A map's entry on one line, or `None` when it does not fit there.
+    #[allow(clippy::too_many_arguments)]
+    fn entry(
+        &mut self,
+        j: u32,
+        pair: CellRange,
+        ctx: Ctx,
+        x: f32,
+        y: f32,
+        w: f32,
+        key_w: f32,
+    ) -> Option<f32> {
+        let k = self.k;
+        let (key, val) = (pair.start, pair.start + 1);
+        if self.incoming.contains(&j) || self.incoming.contains(&key) {
+            return None;
+        }
+        let compound = |e: &Self, v: u32| {
+            let c = e.m.cells.cell(v);
+            kids(c).is_some() && record(e.m, c)
+        };
+        let em = |e: &Self, v: u32| Some(e.inline(v)? * e.px(DATA_PX));
+        // Text is cut to its place; a pair is not.
+        let key_em = em(self, key)?;
+        if compound(self, key) && key_em > key_w - 8. * k {
+            return None;
+        }
+        let (left, room) = (x + key_w, w - key_w);
+        let cell = self.m.cells.cell(val);
+        let one = em(self, val);
+        if one.is_some_and(|v| compound(self, val) && v > room - 8. * k) {
+            return None;
+        }
+        let list = one.is_none();
+        let items = kids(cell).unwrap_or_default();
+        if list {
+            let fits = |v: usize| em(self, v as u32).is_some_and(|v| v + 10. * k <= room);
+            if !listlike(self.m, cell) || !items.indices().all(fits) {
+                return None;
+            }
+        }
+        let blank = BoxLayout {
+            cell: j,
+            rect: Rect::default(),
+            border: Border::None,
+            name_rect: Rect::default(),
+            caption: false,
+            type_rect: None,
+            ty: None,
+            value_rect: Rect::default(),
+            port: None,
+            badge: None,
+            children: None,
+            char_box: false,
+            opacity: ctx.opacity,
+            tinted: false,
+            clamped: false,
+            span: (0, 0),
+            index: None,
+            hide_head: false,
+        };
+        let mut height = 24. * k;
+        for (v, left, room) in [(key, x, key_w), (val, left, room)] {
+            let area = rect(left, y, room, 24. * k);
+            if v == val && list {
+                height = if items.len == 0 {
+                    let at = Point {
+                        x: left + 4. * k,
+                        y: y + 3. * k,
+                    };
+                    self.glyph(v, "empty", at, true, ctx.opacity);
+                    height
+                } else {
+                    let columns = MatrixStrip {
+                        pitch: self.pitch(items),
+                        first: 0,
+                        header: false,
+                        whole: false,
+                        columns: None,
+                    };
+                    self.strip(v, ctx, items, left, y, room, false, Some(columns))
+                };
+                let area = rect(left, y, room, height);
+                self.out.targets.insert(v, area);
+                self.out.boxes.push(BoxLayout {
+                    cell: v,
+                    rect: area,
+                    children: Some((area, ChildrenKind::Grid)),
+                    hide_head: true,
+                    ..blank
+                });
+            } else if compound(self, v) {
+                self.tile(v, ctx, left + 4. * k, y, None);
+                self.out.vertical.remove(&v);
+                self.out.targets.insert(v, area);
+            } else {
+                let span = self.body(v);
+                self.out.targets.insert(v, area);
+                self.out.boxes.push(BoxLayout {
+                    cell: v,
+                    rect: area,
+                    value_rect: rect(left + 4. * k, y + 3. * k, room - 8. * k, 18. * k),
+                    tinted: self.touched(v),
+                    span,
+                    ..blank
+                });
+            }
+        }
+        let mut landed = Vec::new();
+        if list {
+            // The strip wrote the addresses of its own.
+            landed.extend(self.incoming.contains(&val).then_some(val))
+        } else {
+            self.landed(val, &mut landed);
+            if landed.iter().any(|&v| v != val) {
+                height += crate::connectors::band(self.out.destinations.len(), k);
+            }
+        }
+        height += self.captions(&landed, left, y + height, room);
+        let r = rect(x, y, w, height + k);
+        self.out.targets.insert(j, r);
+        self.out.boxes.push(BoxLayout {
+            rect: r,
+            border: Border::Bottom,
+            children: Some((r, ChildrenKind::Kv)),
+            hide_head: true,
+            ..blank
+        });
+        Some(r.height())
     }
     /// A chip on its own line box after block children (`.more-toggle` is
     /// inline-block in a 12 px / 1.5 line): the box is 18.06 px tall at M
@@ -1897,7 +2460,11 @@ impl Engine<'_, '_> {
                 advance(&spec.show) * 11.,
                 min_content(&spec.show, 11.) + 14.,
             ),
-            (chip_w("raw"), chip_w("raw") - 14., chip_w("raw")),
+            (
+                chip_w(spec.back),
+                chip_w(spec.back) - 14.,
+                chip_w(spec.back),
+            ),
         ];
         let fixed = 4. * 8. + 2. * 6.;
         let wd = flex_shrink(&items, cw - fixed);
@@ -2032,6 +2599,7 @@ impl Engine<'_, '_> {
             show,
             show_lines,
             raw,
+            back: spec.back,
             grid: Point { x: gx, y: gy },
             pitch,
             col_heads,
@@ -2057,6 +2625,7 @@ pub fn layout_memory(
         k,
         opts,
         incoming: HashSet::default(),
+        lettered: HashSet::default(),
         out: MemoryLayout {
             k,
             ..Default::default()
@@ -2088,6 +2657,18 @@ pub fn layout_memory(
                 e.out.destinations.insert(i, j);
                 e.incoming.insert(j);
             }
+        }
+    }
+    for &j in &e.incoming {
+        let Some(&s) = e.out.parents.get(&j) else {
+            continue;
+        };
+        if is_string(m, m.cells.cell(s)) {
+            e.lettered.insert(s);
+            // The others of a list open with it.
+            let p = e.out.parents.get(&s);
+            e.lettered
+                .extend(p.filter(|&&p| listlike(m, m.cells.cell(p))));
         }
     }
     let mut peek = HashSet::default();
@@ -2169,7 +2750,7 @@ pub fn layout_memory(
     for (n, (frame, mut vis, mut int)) in boxes.into_iter().rev().enumerate() {
         let folded = frame.is_some_and(|f| f + 1 < m.frames.len() && !(opts.caller_open)(f));
         if folded {
-            vis.retain(|i| peek.contains(i));
+            vis.clear();
             int.clear();
         }
         let only_title = folded && vis.is_empty();
@@ -2227,22 +2808,7 @@ pub fn layout_memory(
         });
         y = rect.bottom;
     }
-    if !opts.dp_off.is_empty() {
-        // `.internals-toggle` after the frames: 11 px text, `padding: 2px 0`;
-        // the last frame is no longer `:last-child`, so its 10px margin stays.
-        if !e.out.frames.is_empty() {
-            y += px(10.);
-        }
-        let h = normal_line(TITLE_PX * k) + px(4.);
-        e.out.dp_off = Some(Rect {
-            left: fx,
-            top: y,
-            right: fx + advance(opts.dp_off) * TITLE_PX * k,
-            bottom: y + h,
-        });
-        y += h;
-    }
-    let stack_bottom = if e.out.frames.is_empty() && e.out.dp_off.is_none() {
+    let stack_bottom = if e.out.frames.is_empty() {
         content_top + px(10.)
     } else {
         y + px(10.)
@@ -2322,15 +2888,20 @@ pub fn layout_memory(
     // Hidden targets retain their own logical ids. Walk only their
     // ancestor chains to find the nearest visible disclosure control.
     let more: HashMap<_, _> = e.out.more.iter().map(|r| (r.cell, r.rect)).collect();
-    for &j in &e.incoming {
-        if e.out.targets.contains_key(&j) {
-            continue;
-        }
+    let hidden: Vec<u32> = e
+        .incoming
+        .iter()
+        .copied()
+        .filter(|j| !e.out.targets.contains_key(j))
+        .collect();
+    let mut found = Vec::with_capacity(hidden.len());
+    for j in hidden {
         let mut root = j;
         let mut hit = None;
         while let Some(&p) = e.out.parents.get(&root) {
             root = p;
-            if let Some(&r) = more.get(&p) {
+            // Or what is drawn of it: a closed string, a table.
+            if let Some(&r) = more.get(&p).or_else(|| e.out.targets.get(&p)) {
                 hit = Some(r);
                 break;
             }
@@ -2349,10 +2920,9 @@ pub fn layout_memory(
                     });
             }
         }
-        if let Some(r) = hit {
-            e.out.targets.insert(j, r);
-        }
+        found.extend(hit.map(|r| (j, r)));
     }
+    e.out.targets.extend(found);
     // An element drawn as a row of its own has the names by its own.
     if !opts.marks.is_empty() {
         let marked: HashSet<u32> = e.out.marks.iter().map(|x| x.cell).collect();

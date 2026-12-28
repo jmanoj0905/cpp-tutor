@@ -76,6 +76,10 @@ fn main() -> eframe::Result<()> {
             .with_inner_size(size)
             .with_min_inner_size(if test { size } else { MIN_WINDOW })
             .with_resizable(!test)
+            // The app's own strip is the title bar.
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
             .with_active(!test),
         persist_window: false,
         ..Default::default()

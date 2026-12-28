@@ -10,7 +10,6 @@ pub mod editor_pane;
 mod errors;
 pub(crate) mod files;
 pub mod graph_panel;
-pub mod heap_tree;
 mod help;
 pub mod input_pane;
 pub mod legend;

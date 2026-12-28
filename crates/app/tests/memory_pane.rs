@@ -193,9 +193,10 @@ fn frames_are_named_and_the_current_one_marked() {
     let l = layout_memory(&b.0, 12., 714., &MemoryOptions::default());
     let pane = Pane::new();
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
-    assert!(l.frames[0].active && l.frames[1].folded);
+    // The caller shows its variables too.
+    assert!(l.frames[0].active && !l.frames[1].folded);
     node(&nodes, "frame[0:main]/a/[2]");
-    assert!(nodes.iter().all(|n| n.id != "frame[0:main]/p"));
+    node(&nodes, "frame[0:main]/p");
     let caller = node(&nodes, "frame[0:main]/header");
     assert!(matches!(
         pane.click(&b.0, &l, 0, centre(caller)),
@@ -515,22 +516,40 @@ fn string(text: &str) -> B {
 }
 
 #[test]
-fn strings_show_glyphs_or_stay_behind_their_chip() {
-    // Short: the glyph run, 12px weight 400, one box per char.
+fn a_string_is_text_and_its_chip_opens_the_letters() {
     let b = string("abc");
     let s = b.0.frames[0].cells.start;
-    let on = |i: u32| (i == s).then_some(false);
-    let l = layout_memory(
-        &b.0,
-        12.,
-        714.,
-        &MemoryOptions {
-            char_view: &on,
+    let lay = |open: bool| {
+        let opts = MemoryOptions {
+            char_chip: &|i| i == s,
+            chars: &|i| (i == s).then_some(open),
             ..Default::default()
-        },
-    );
+        };
+        layout_memory(&b.0, 12., 714., &opts)
+    };
     let pane = Pane::new();
+    let l = lay(false);
     let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+    assert_eq!(
+        node(&nodes, "frame[0:main]/s/value").text.as_deref(),
+        Some("\"abc\"")
+    );
+    assert!(!nodes.iter().any(|n| n.id == "frame[0:main]/s/[1]"));
+    let chip = node(&nodes, "frame[0:main]/s/chip");
+    assert_eq!(
+        (chip.text.as_deref(), chip.color.as_deref()),
+        (Some("chars"), Some("#555555"))
+    );
+    assert_eq!(
+        pane.click(&b.0, &l, 0, centre(chip)),
+        Some(MemoryAction::Chip(s, Chip::CharView(false)))
+    );
+    // Open: one box per letter under its index. It is still a string.
+    let (nodes, _) = pane.frame(&b.0, &lay(true), 0, vec![]);
+    assert_eq!(
+        node(&nodes, "frame[0:main]/s/value").text.as_deref(),
+        Some("\"abc\"")
+    );
     let glyph = node(&nodes, "frame[0:main]/s/[1]");
     let index = node(&nodes, "frame[0:main]/s/[1]/label");
     assert_eq!(index.text.as_deref(), Some("1"));
@@ -539,61 +558,31 @@ fn strings_show_glyphs_or_stay_behind_their_chip() {
         (glyph.text.as_deref(), glyph.font.as_ref().unwrap().weight),
         (Some("b"), 400)
     );
-    // "⇄ chars" flips it.
     let chip = node(&nodes, "frame[0:main]/s/chip");
-    assert_eq!(
-        (chip.text.as_deref(), chip.color.as_deref()),
-        (Some("⇄ chars"), Some("#555555"))
-    );
-    assert_eq!(
-        pane.click(&b.0, &l, 0, centre(chip)),
-        Some(MemoryAction::Chip(s, Chip::CharView(false)))
-    );
-    let on = |i: u32| (i == s).then_some(true);
-    let l = layout_memory(
-        &b.0,
-        12.,
-        714.,
-        &MemoryOptions {
-            char_view: &on,
-            ..Default::default()
-        },
-    );
-    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
-    let chip = node(&nodes, "frame[0:main]/s/chip");
-    assert_eq!(chip.text.as_deref(), Some("⇄ string"));
+    assert_eq!(chip.text.as_deref(), Some("text"));
     assert_eq!(chip.border.clone().unwrap().color, "#2452cc");
     // A long string folds on a row boundary. Opening it or changing
     // the final character exposes its original index.
     let b = string(&"z".repeat(80));
-    let l = lay(&b.0);
-    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
-    assert!(node(&nodes, "frame[0:main]/s/more")
-        .text
-        .as_ref()
-        .unwrap()
-        .contains("more"));
-    let end = 80 - l.more[0].count - 1;
-    assert_eq!(
-        node(&nodes, &format!("frame[0:main]/s/[{end}]/label")).text,
-        Some(end.to_string())
-    );
     let last = b.0.cells.cell(s).children.unwrap().start + 79;
-    for expand in [false, true] {
-        let l = layout_memory(
-            &b.0,
-            12.,
-            714.,
-            &MemoryOptions {
-                changed: &|i| !expand && i == last,
-                expanded: &|_| expand,
-                ..Default::default()
-            },
-        );
+    for (expand, change, end) in [
+        (false, false, None),
+        (false, true, Some(79)),
+        (true, false, Some(79)),
+    ] {
+        let opts = MemoryOptions {
+            chars: &|_| Some(true),
+            changed: &|i| change && i == last,
+            expanded: &|_| expand,
+            ..Default::default()
+        };
+        let l = layout_memory(&b.0, 12., 714., &opts);
         let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+        assert_eq!(l.more.is_empty(), end.is_some());
+        let end = end.unwrap_or_else(|| 80 - l.more[0].count - 1);
         assert_eq!(
-            node(&nodes, "frame[0:main]/s/[79]/label").text.as_deref(),
-            Some("79")
+            node(&nodes, &format!("frame[0:main]/s/[{end}]/label")).text,
+            Some(end.to_string())
         );
     }
 }
@@ -696,7 +685,11 @@ fn container_shapes_keep_labels_and_hierarchy() {
         .unwrap()
         .len = 2;
     let (nodes, _) = Pane::new().frame(&jagged.0, &lay(&jagged.0), 0, vec![]);
-    node(&nodes, "frame[0:main]/m/[1]/[1]/label");
+    // Columns of rows that differ in length are not columns of a table.
+    node(&nodes, "frame[0:main]/m/[1]/[1]");
+    assert!(!nodes
+        .iter()
+        .any(|n| n.id == "frame[0:main]/m/[1]/[1]/label"));
     let wide = nested(&[2, 40]);
     let l = layout_memory(
         &wide.0,
@@ -764,10 +757,10 @@ fn priority_queue_has_a_badge_and_a_tree_chip() {
         Some("max-heap")
     );
     let chip = node(&nodes, "frame[0:main]/v/chip");
-    assert_eq!(chip.text.as_deref(), Some("⇄ tree"));
+    assert_eq!(chip.text.as_deref(), Some("tree"));
     assert_eq!(
         pane.click(&b.0, &l, 0, centre(chip)),
-        Some(MemoryAction::Chip(v, Chip::Tree))
+        Some(MemoryAction::Chip(v, Chip::Tree(false)))
     );
 }
 
@@ -858,37 +851,33 @@ fn strings(n: u32) -> B {
 
 #[test]
 fn ten_thousand_expanded_strings_stay_cheap() {
-    // Every string carries a "⇄ chars" chip; opened past "… N more", 10k of
-    // them must lay out in linear time and paint only the chips on screen.
+    // Opened past "… N more", 10k strings must lay out in linear time and
+    // paint only what is on screen, as words and as letters.
     let b = strings(10_000);
-    let strings = b.0.frames[0].cells.start + 1..b.0.frames[0].cells.start + 10_001;
-    let char_view = |i: u32| strings.contains(&i).then_some(false);
-    let opts = MemoryOptions {
-        char_view: &char_view,
-        expanded: &|_| true,
-        ..Default::default()
-    };
-    let t = std::time::Instant::now();
-    let l = layout_memory(&b.0, 12., 714., &opts);
-    let layout_ms = t.elapsed().as_secs_f64() * 1000.;
-    assert!(l.chips.len() >= 10_000, "{} chips", l.chips.len());
-    let pane = Pane::new();
-    pane.frame(&b.0, &l, 0, vec![]);
-    let t = std::time::Instant::now();
-    let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
-    let paint_ms = t.elapsed().as_secs_f64() * 1000.;
-    let chips = nodes.iter().filter(|n| n.id.ends_with("/chip")).count();
-    eprintln!(
-        "10k strings: layout {layout_ms:.1} ms, paint {paint_ms:.1} ms, {chips} chips on screen"
-    );
-    // An 800pt viewport holds a few dozen rows, not 10k.
-    assert!((1..200).contains(&chips), "{chips} chips painted");
-    // Linear: about 23 ms and 6 ms here. The quadratic versions (a chip's
-    // opacity found by scanning every box, every chip painted, a shift
-    // scanning every chip) took 138 ms and 101 ms. The bounds leave room
-    // for a loaded machine.
-    assert!(layout_ms < 80., "layout {layout_ms:.1} ms");
-    assert!(paint_ms < 40., "paint {paint_ms:.1} ms");
+    for open in [false, true] {
+        let opts = MemoryOptions {
+            char_chip: &|_| true,
+            chars: &|_| Some(open),
+            expanded: &|_| true,
+            ..Default::default()
+        };
+        let t = std::time::Instant::now();
+        let l = layout_memory(&b.0, 12., 714., &opts);
+        let layout_ms = t.elapsed().as_secs_f64() * 1000.;
+        assert!(l.boxes.len() > 10_000);
+        // One chip for all of them.
+        assert_eq!(l.chips.len(), 1);
+        let pane = Pane::new();
+        pane.frame(&b.0, &l, 0, vec![]);
+        let t = std::time::Instant::now();
+        let (nodes, _) = pane.frame(&b.0, &l, 0, vec![]);
+        let paint_ms = t.elapsed().as_secs_f64() * 1000.;
+        eprintln!("10k strings: layout {layout_ms:.1} ms, paint {paint_ms:.1} ms");
+        // An 800pt viewport holds a few dozen rows, not 10k.
+        assert!(nodes.len() < 2_000, "{} painted", nodes.len());
+        assert!(layout_ms < 80., "layout {layout_ms:.1} ms");
+        assert!(paint_ms < 40., "paint {paint_ms:.1} ms");
+    }
 }
 
 #[test]
@@ -1138,7 +1127,15 @@ fn a_folded_caller_separates_its_name_from_its_values() {
     b.set(top.start, "x", "x", "1", Some("int"), Kind::Scalar);
     b.frame("main", main);
     b.frame("f(int)", top);
-    let l = layout_memory(&b.0, 12., 714., &MemoryOptions::default());
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            caller_open: &|_| false,
+            ..Default::default()
+        },
+    );
     let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
     let head = node(&nodes, "frame[0:main]/header");
     assert_eq!(head.text.as_deref(), Some("▸ main()"));
@@ -1178,7 +1175,15 @@ fn folded_calls_of_one_function_say_first_what_tells_them_apart() {
         }
         b.frame("pay(int, int)", r);
     }
-    let l = layout_memory(&b.0, 12., 714., &MemoryOptions::default());
+    let l = layout_memory(
+        &b.0,
+        12.,
+        714.,
+        &MemoryOptions {
+            caller_open: &|_| false,
+            ..Default::default()
+        },
+    );
     let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
     for (frame, amount) in [(0, 5), (1, 3)] {
         let of =

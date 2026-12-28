@@ -65,6 +65,15 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - The table view (`⇄ dp`) is offered only where the program works entries out from other entries or keeps what a call found.
 - `auto [a, b]` shows `a` and `b` as variables.
 
+### Since 0.3.0
+
+- The title bar and the top strip are one: the name and the Visualize button. The file, the language and Open are in the menu bar.
+- The functions that wait for a call stay open. One that is folded by hand stays folded until the next run.
+- Every variable starts as a plain array or list, a DP table too. Its `dp` button shows the table.
+- Lists inside lists take one row each, pairs read `(1, 4)`, and the type is said once, as in "4 lists of (first, second)".
+- A string is its text, and opens into numbered characters on a click or while an index variable points into it.
+- The tree of a priority queue is drawn in its own box and stays while stepping.
+
 Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap.
 
 ## Reproduce the checks

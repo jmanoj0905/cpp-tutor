@@ -185,47 +185,30 @@ mod shell {
             .into()
     }
 
-    /// The top bar names the program and its language, and its one solid
-    /// button is what comes next: Visualize, Stop, or Edit code.
+    /// The top strip has the app's name and one solid button, which is what
+    /// comes next: Visualize, Stop, or Edit code. The file and its language
+    /// are not in it.
     #[test]
-    fn topbar_names_the_file_and_the_next_thing_to_do() {
+    fn the_top_strip_has_the_name_and_the_next_thing_to_do() {
         let (ctx, mut s, mut e) = app();
+        s.path = Some("/tmp/somewhere/two-sum.cpp".into());
         frame(&ctx, &mut s, &mut e, vec![]);
         let nodes = frame(&ctx, &mut s, &mut e, vec![]);
         let text = |nodes: &[Node], id: &str| node(nodes, id).text.clone().unwrap();
-        assert_eq!(text(&nodes, "topbar.file"), "untitled");
         assert_eq!(text(&nodes, "topbar.run"), "Visualize");
-        assert!(!nodes.iter().any(|n| n.id == "topbar.hint"));
-        s.path = Some("/tmp/somewhere/two-sum.cpp".into());
-        s.source.push(' ');
-        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
-        assert_eq!(text(&nodes, "topbar.file"), "two-sum.cpp ●");
-        // The language switch.
-        let c = centre(node(&nodes, "topbar.c"));
-        click(&ctx, &mut s, &mut e, c, 1);
-        assert_eq!(s.lang, Lang::C);
-        let nodes = frame(&ctx, &mut s, &mut e, vec![]);
-        assert_eq!(node(&nodes, "topbar.c").font.unwrap().weight, 700);
-        assert_eq!(node(&nodes, "topbar.cpp").font.unwrap().weight, 400);
-        // Help, and nothing to run.
-        let help = centre(node(&nodes, "topbar.help"));
-        click(&ctx, &mut s, &mut e, help, 1);
-        assert!(s.help);
-        s.help = false;
+        let ids = nodes.iter().filter(|n| n.id.starts_with("topbar."));
+        let ids: Vec<_> = ids.map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["topbar.name", "topbar.run"]);
+        assert_eq!(text(&nodes, "topbar.name"), "cpp-tutor");
+        // Nothing to run.
         s.source.clear();
         let nodes = frame(&ctx, &mut s, &mut e, vec![]);
         assert_eq!(node(&nodes, "topbar.run").opacity, 0.35);
-        // Recording: the button stops it, and nothing else is to be had.
+        // Recording: the button stops it.
         s.run = RunState::Recording;
         let nodes = frame(&ctx, &mut s, &mut e, vec![]);
         assert!(text(&nodes, "topbar.hint").starts_with("Recording… "));
         assert_eq!(text(&nodes, "topbar.run"), "Stop");
-        for id in ["topbar.open", "topbar.cpp"] {
-            assert_eq!(node(&nodes, id).opacity, 0.35, "{id}");
-            let at = centre(node(&nodes, id));
-            click(&ctx, &mut s, &mut e, at, 1);
-        }
-        assert!(s.run.busy() && s.lang == Lang::C && s.file_request.is_none());
         let stop = centre(node(&nodes, "topbar.run"));
         click(&ctx, &mut s, &mut e, stop, 1);
         assert!(matches!(s.run, RunState::Cancelled));
@@ -486,8 +469,8 @@ mod shell {
         s.focus = false;
         let nodes = frame(&ctx, &mut s, &mut e, vec![]);
         let d = node(&nodes, "divider");
-        assert_eq!(d.rect, [720., 44., 6., 856.]);
-        assert_eq!(node(&nodes, "start").rect, [726., 44., 714., 856.]);
+        assert_eq!(d.rect, [720., 36., 6., 864.]);
+        assert_eq!(node(&nodes, "start").rect, [726., 36., 714., 864.]);
         let drag = |ctx: &Context, s: &mut AppState, e: &mut Editor, to: Pos2| {
             let nodes = frame(ctx, s, e, vec![]);
             let from = centre(node(&nodes, "divider"));
@@ -1113,6 +1096,12 @@ mod traced {
             }
             self.settle()
         }
+        /// Draws the program's tables as tables: they start as arrays.
+        fn tables(&mut self) {
+            for id in self.session().dp().drawn.iter() {
+                self.s.frames.toggle_dp(id.clone())
+            }
+        }
         fn key(&mut self, key: Key) -> Vec<Node> {
             for pressed in [true, false] {
                 self.frame(vec![Event::Key {
@@ -1208,12 +1197,11 @@ mod traced {
         assert!(app.s.trace(), "…without stopping the trace");
     }
 
-    /// The heap-tree popup: opened by the queue's ⇄ tree chip, docked 8px
-    /// from the window's bottom-right over everything (z 40), edges painted
-    /// before the nodes (the site's nested `z-index: 1`); Esc closes it.
+    /// The tree chip draws the heap in the queue's own box, and it stays
+    /// there while the learner steps.
     #[test]
     #[ignore = "requires a recording"]
-    fn heap_tree_opens_as_popup_and_esc_closes() {
+    fn the_heap_tree_stays_in_the_queue_while_stepping() {
         if !docker() {
             return;
         }
@@ -1222,28 +1210,16 @@ mod traced {
         let step = (0..s.rows()).rev().find(|&i| s.row(i).line == 7).unwrap();
         app.s.player.goto(step);
         let nodes = app.click("frame[0:main]/pq/chip");
-        assert!(app.s.panels.heap.is_some());
-        let h = node(&nodes, "heaptree");
-        assert_eq!(h.z, 40);
-        assert!((h.rect[0] + h.rect[2] - 1432.).abs() < 0.01);
-        assert!((h.rect[1] + h.rect[3] - 892.).abs() < 0.01);
+        assert!(find(&nodes, "stack.tree-edge").is_some());
         assert_eq!(
-            node(&nodes, "heaptree.step").text.as_deref(),
-            Some(format!("step {}", step + 1).as_str())
+            node(&nodes, "frame[0:main]/pq/chip").text.as_deref(),
+            Some("list")
         );
-        let pos = |id: &str| nodes.iter().position(|n| n.id == id).unwrap();
-        assert!(
-            pos("heaptree.edge[0]") < pos("heaptree/[0]"),
-            "nodes paint over edges"
-        );
-        assert!(nodes
-            .iter()
-            .filter(|n| n.id.starts_with("heaptree"))
-            .all(|n| n.z == 40));
-        let nodes = app.key(Key::Escape);
-        assert!(app.s.panels.heap.is_none());
-        assert!(find(&nodes, "heaptree").is_none());
-        assert!(app.s.trace(), "Esc closed the popup, not the trace");
+        let nodes = app.key(Key::ArrowRight);
+        assert_eq!(app.s.player.index, step + 1);
+        assert!(find(&nodes, "stack.tree-edge").is_some());
+        let nodes = app.click("frame[0:main]/pq/chip");
+        assert!(find(&nodes, "stack.tree-edge").is_none());
     }
 
     /// `GraphPanel`: the Graph tab appears for a graph program; clicking a
@@ -1343,6 +1319,7 @@ mod traced {
             return;
         }
         let mut app = App::open("dp/climb-bottomup");
+        app.tables();
         for at in [0, 2] {
             app.s.player.goto(at);
             let nodes = app.settle();
@@ -1369,6 +1346,7 @@ mod traced {
             return;
         }
         let mut app = App::open("dp/coin-change");
+        app.tables();
         let s = app.session();
         let at = s
             .find_point(11, engine::steps::Event::StepLine, 16)
@@ -1426,7 +1404,7 @@ mod traced {
         assert!(find(&nodes, "frame[0:main]/dp/mode").is_none());
         assert_eq!(
             node(&nodes, "frame[0:main]/dp/chip").text.as_deref(),
-            Some("⇄ dp")
+            Some("dp")
         );
     }
 
@@ -1548,6 +1526,7 @@ mod traced {
             "{}/tests/data/lcs-wide.cpp",
             env!("CARGO_MANIFEST_DIR")
         ));
+        app.tables();
         let s = app.session();
         // The empty heap now gives the stack the entire memory pane.
         // Constrain that pane so even the minimum-width grid must scroll.
@@ -2027,10 +2006,10 @@ mod traced {
     }
 
     /// Edit code (the top bar's button) returns to the editor with the same
-    /// code and closes the heap popup. The popup also closes on × and when its queue leaves memory.
+    /// code, and what was opened in Memory starts afresh.
     #[test]
     #[ignore = "requires a recording"]
-    fn stop_and_heap_popup_closing() {
+    fn edit_code_returns_to_the_editor() {
         if !docker() {
             return;
         }
@@ -2039,28 +2018,12 @@ mod traced {
         let s = app.session();
         let step = (0..s.rows()).rev().find(|&i| s.row(i).line == 7).unwrap();
         app.s.player.goto(step);
-        let nodes = app.click("frame[0:main]/pq/chip");
-        assert!(app.s.panels.heap.is_some());
-        assert_eq!(
-            node(&nodes, "topbar.run").text.as_deref(),
-            Some("Edit code")
-        );
-        app.click("heaptree.close");
-        assert!(app.s.panels.heap.is_none(), "× closes");
         app.click("frame[0:main]/pq/chip");
-        assert!(app.s.panels.heap.is_some());
-        // A queue no longer in memory: the popup closes itself.
-        app.s.panels.heap = Some("no-such-queue".into());
-        let nodes = app.settle();
-        assert!(app.s.panels.heap.is_none());
-        assert!(find(&nodes, "heaptree").is_none());
-        app.click("frame[0:main]/pq/chip");
-        assert!(app.s.panels.heap.is_some());
+        assert_eq!(app.s.frames.view_state().trees.len(), 1);
         let nodes = app.click("topbar.run");
         assert!(app.s.editable(), "Edit code returns to the editor");
         assert_eq!(app.s.source, source);
-        assert!(app.s.panels.heap.is_none());
-        assert!(find(&nodes, "heaptree").is_none());
+        assert!(app.s.frames.view_state().trees.is_empty());
         assert_eq!(
             node(&nodes, "topbar.run").text.as_deref(),
             Some("Visualize")
@@ -2338,7 +2301,7 @@ mod traced {
         assert!(find(&nodes, "frame[0:main]/a/mode").is_none());
         assert_eq!(
             node(&nodes, "frame[0:main]/a/chip").text.as_deref(),
-            Some("⇄ dp")
+            Some("dp")
         );
         let nodes = app.click("frame[0:main]/a/chip");
         assert_eq!(
@@ -2353,12 +2316,11 @@ mod traced {
         );
     }
 
-    /// `MemoryView`: a table demoted with `raw` is listed in "▸ DP view off
-    /// for … — restore" under the frames; clicking it brings the table back.
+    /// A table starts as an array, even one the program fills by recurrence;
+    /// its chips switch between the two, at every step.
     #[test]
     #[ignore = "requires a recording"]
-    fn dp_restore_row_brings_demoted_tables_back() {
-        use cpp_tutor_app::{scene::css, theme::Theme};
+    fn tables_start_as_arrays() {
         if !docker() {
             return;
         }
@@ -2369,20 +2331,18 @@ mod traced {
             .unwrap();
         app.s.player.goto(at);
         let nodes = app.settle();
-        assert!(find(&nodes, "stack.dp-off").is_none());
+        assert!(find(&nodes, "frame[0:main]/dp/mode").is_none());
+        assert_eq!(
+            node(&nodes, "frame[0:main]/dp/chip").text.as_deref(),
+            Some("dp")
+        );
+        let nodes = app.click("frame[0:main]/dp/chip");
+        assert!(find(&nodes, "frame[0:main]/dp/mode").is_some());
+        app.s.player.goto(at + 1);
+        let nodes = app.settle();
+        assert!(find(&nodes, "frame[0:main]/dp/mode").is_some());
         let nodes = app.click("frame[0:main]/dp/chip.raw");
         assert!(find(&nodes, "frame[0:main]/dp/mode").is_none());
-        let row = node(&nodes, "stack.dp-off");
-        assert_eq!(row.text.as_deref(), Some("▸ DP view off for dp — restore"));
-        assert_eq!(row.color, Some(css(Theme::INK_SOFT)));
-        let frame = node(&nodes, "frame[0:main]");
-        assert!(
-            row.rect[1] >= frame.rect[1] + frame.rect[3] + 10. - 0.5,
-            "after the frames"
-        );
-        let nodes = app.click("stack.dp-off");
-        assert!(find(&nodes, "frame[0:main]/dp/mode").is_some(), "restored");
-        assert!(find(&nodes, "stack.dp-off").is_none());
     }
 
     /// `CallTreePanel`'s follow runs on a step change only: a manual pan

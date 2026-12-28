@@ -14,7 +14,6 @@ pub struct ShortcutContext {
     pub editable: bool,
     pub palette: bool,
     pub help: bool,
-    pub heap: bool,
     pub loading: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +32,6 @@ pub enum Action {
     Stop,
     ToggleHelp,
     CloseHelp,
-    CloseHeap,
     TogglePalette,
     ClosePalette,
     ToggleTree,
@@ -128,8 +126,6 @@ pub fn resolve_shortcut(e: &KeyDescriptor<'_>, c: &ShortcutContext) -> Option<Ac
             Some(ClosePalette)
         } else if c.help {
             Some(CloseHelp)
-        } else if c.heap {
-            Some(CloseHeap)
         } else if c.trace || c.loading {
             Some(Stop)
         } else {
@@ -155,7 +151,7 @@ pub fn resolve_shortcut(e: &KeyDescriptor<'_>, c: &ShortcutContext) -> Option<Ac
     if e.key == "?" && !c.editable && !e.meta && !e.ctrl && !e.repeat {
         return Some(ToggleHelp);
     }
-    if c.help || c.heap {
+    if c.help {
         return None;
     }
     if e.key == "Enter" && (e.ctrl ^ e.meta) && !e.shift && !e.repeat && !c.trace && !c.loading {

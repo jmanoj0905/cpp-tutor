@@ -241,10 +241,11 @@ ghcr.io/jmanoj0905/cpp-tutor:latest`) if disk is short.
 
 During playback, press T to switch between Memory and Call Tree (whose
 tree / log strip switches to the call log); a Graph tab appears for
-graph-shaped programs. Shapes draw at the top of the heap pane, DP tables
-inline in their cell, and a priority queue's heap tree opens as a popup from
-its chip. Click to inspect without seeking; Esc closes an inspector. DP and raw
-display choices persist in `~/Library/Application Support/cpp-tutor/dp-chips.json`.
+graph-shaped programs. Shapes draw at the top of the heap pane. Every variable
+starts as a plain array or list; its chips show it as a DP table (`dp`), a
+heap's tree (`tree`) or a string's characters (`chars`), in its own box. Click
+to inspect without seeking; Esc closes an inspector. These choices, and the
+functions folded by hand, last until the program runs again.
 
 The screenshot command accepts a fixture name or source path. Steps start at
 one. Use `--view calls|log|graph` to capture the Call Tree (tree or log) or

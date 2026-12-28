@@ -81,22 +81,26 @@ pub struct Frame {
 /// cell / frame id), the stack/heap split, and each table's dp chip.
 #[derive(Clone, Default)]
 pub struct ViewState {
-    pub on: HashSet<String>,
+    /// Strings whose letters were opened or closed by hand.
+    pub chars: HashMap<String, bool>,
+    /// Priority queues drawn as a tree.
+    pub trees: HashSet<String>,
     pub expanded: HashSet<String>,
-    pub callers: HashSet<String>,
+    /// Callers closed by hand: every other one shows its variables.
+    pub closed: HashSet<String>,
     pub caller_page: usize,
     pub addresses: HashSet<String>,
     pub internals: HashSet<String>,
     pub split: Option<f32>,
     pub dp: HashMap<String, DpChip>,
+    /// Tables the learner asked to see as one. The rest are plain arrays.
+    pub dp_on: HashSet<String>,
     /// Whether arrays show which variables point into them.
     pub marks: bool,
     /// Whether the whole-trace shape confirmation is in (shapes draw).
     pub shapes: bool,
     /// Types whose shape view was turned off with its `raw` chip.
     pub shapes_off: HashSet<String>,
-    /// "▸ DP view off for … — restore" (empty: no row).
-    pub dp_off: String,
     /// The selected shape node's cell id (`ShapePanel`'s `selected`).
     pub shape_selected: Option<String>,
     /// Each promoted table's chips and detail.
@@ -104,7 +108,6 @@ pub struct ViewState {
 }
 
 fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) -> Frame {
-    let on = &view.on;
     let t = Instant::now();
     let (mut arena, mut spare) = old
         .map(|f| (f.model.into_arena(), f.spare))
@@ -141,16 +144,6 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
     let toggles: HashMap<u32, CellRange> = (0..model.cells.len() as u32)
         .filter_map(|i| Some((i, charview::toggle_range(&model, i)?)))
         .collect();
-    charview::apply(&mut model, on);
-    let char_view = |i: u32| {
-        toggles.get(&i).map(|r| {
-            model
-                .cells
-                .cells(*r)
-                .iter()
-                .all(|c| on.contains(model.cells.get(c.id)))
-        })
-    };
     let id = |i: u32| model.cells.get(model.cells.cell(i).id);
     let dp = |i: u32| view.dp.get(id(i)).copied();
     let expanded = |i: u32| view.expanded.contains(id(i));
@@ -300,9 +293,6 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             else {
                 continue;
             };
-            if !targets.is_empty() && targeted(&model, &targets, cell) {
-                continue;
-            }
             let (spec, mut paint) = crate::views::dp_panel::prepare(
                 session,
                 &c,
@@ -330,10 +320,12 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
                 top - end - drawn(end..top),
                 callers.start - 1 - drawn(1..callers.start),
             ),
-            caller_open: &|i| view.callers.contains(model.cells.get(model.frames[i].id)),
+            caller_open: &|i| !view.closed.contains(model.cells.get(model.frames[i].id)),
             address: &|i| view.addresses.contains(id(i)),
             event_step: &|raw| session.event_step(raw),
-            char_view: &char_view,
+            char_chip: &|i| toggles.contains_key(&i),
+            chars: &|i| view.chars.get(id(i)).copied(),
+            tree: &|i| view.trees.contains(id(i)),
             dp: &dp,
             expanded: &expanded,
             internals: &internals,
@@ -341,7 +333,6 @@ fn compute(session: &Session, key: Key, view: &ViewState, old: Option<Frame>) ->
             shapes: &specs,
             consumed: &consumed,
             shapes_off: &off,
-            dp_off: &view.dp_off,
             dp_table: &dp_table,
             window_h: key.height,
             marks: &marks,
@@ -377,8 +368,8 @@ impl Frames {
         self.revision += 1;
     }
     pub fn toggle_caller(&mut self, id: String) {
-        if !self.view.callers.remove(&id) {
-            self.view.callers.insert(id);
+        if !self.view.closed.remove(&id) {
+            self.view.closed.insert(id);
         }
         self.revision += 1;
     }
@@ -388,22 +379,31 @@ impl Frames {
         }
         self.revision += 1;
     }
-    pub fn toggle(&mut self, index: u32) {
-        if let Some(f) = &self.current {
-            let Some(ids) = f.toggles.get(&index) else {
-                return;
-            };
-            let a = &f.model.cells;
-            let keys = || a.cells(*ids).iter().map(|c| a.get(c.id));
-            if keys().all(|id| self.view.on.contains(id)) {
-                for id in keys() {
-                    self.view.on.remove(id);
-                }
-            } else {
-                self.view.on.extend(keys().map(str::to_owned));
-            }
-            self.revision += 1
+    /// Opens or closes the letters of the string at `index`, or of every
+    /// string in the list there.
+    pub fn show_chars(&mut self, index: u32, open: bool) {
+        let Some(f) = &self.current else { return };
+        let Some(ids) = f.toggles.get(&index) else {
+            return;
+        };
+        let a = &f.model.cells;
+        let ids = a.cells(*ids).iter().map(|c| (a.get(c.id).to_owned(), open));
+        self.view.chars.extend(ids);
+        self.revision += 1
+    }
+    pub fn toggle_tree(&mut self, id: String) {
+        if !self.view.trees.remove(&id) {
+            self.view.trees.insert(id);
         }
+        self.revision += 1;
+    }
+    /// Draws a table as one, or as the array it is.
+    pub fn toggle_dp(&mut self, id: String) {
+        self.view.dp_ui.detail.remove(&id);
+        if !self.view.dp_on.remove(&id) {
+            self.view.dp_on.insert(id);
+        }
+        self.revision += 1;
     }
     /// Opens a "… N more" chip for good (the site has no
     /// way to fold it again).
@@ -435,13 +435,6 @@ impl Frames {
     pub fn set_dp(&mut self, dp: HashMap<String, DpChip>) {
         if self.view.dp != dp {
             self.view.dp = dp;
-            self.revision += 1
-        }
-    }
-    /// The DP restore row's text (empty: none).
-    pub fn set_dp_off(&mut self, text: String) {
-        if self.view.dp_off != text {
-            self.view.dp_off = text;
             self.revision += 1
         }
     }

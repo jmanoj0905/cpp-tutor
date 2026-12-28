@@ -79,21 +79,15 @@ fn escape_and_palette_priority() {
         trace: true,
         editable: true,
         help: true,
-        heap: true,
         palette: true,
         ..Default::default()
     };
-    for a in [
-        Action::ClosePalette,
-        Action::CloseHelp,
-        Action::CloseHeap,
-        Action::Stop,
-    ] {
+    for a in [Action::ClosePalette, Action::CloseHelp, Action::Stop] {
         assert_eq!(resolve_shortcut(&key("Escape"), &c), Some(a));
         match a {
             Action::ClosePalette => c.palette = false,
             Action::CloseHelp => c.help = false,
-            _ => c.heap = false,
+            _ => {}
         }
     }
     c.trace = false;

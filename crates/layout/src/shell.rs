@@ -5,8 +5,12 @@
 //! every glyph 0.6 em.
 use crate::Rect;
 
-/// `.topbar`: 44 high including its 1px bottom border.
-pub const TOPBAR_H: f32 = 44.;
+/// The top strip, which is the window's title bar too, with its 1px border.
+pub const TOPBAR_H: f32 = 36.;
+/// Where the strip's text starts, past the window's three buttons.
+pub const LIGHTS_W: f32 = 80.;
+/// What the strip says.
+pub const APP_NAME: &str = "cpp-tutor";
 /// `.topbar` horizontal padding.
 pub const TOPBAR_PAD_X: f32 = 16.;
 /// `.divider` and `.divider-h`: 6px.
@@ -32,68 +36,35 @@ pub fn button_width(label: &str, pad: f32) -> f32 {
     text_width(label.chars().count(), 13., 0.) + 2. * pad + 2.
 }
 /// The height of the top bar's buttons.
-pub const BAR_BUTTON_H: f32 = 28.;
-/// The space between two of its groups, and inside a group.
+pub const BAR_BUTTON_H: f32 = 26.;
+/// The space between two of its parts.
 const BAR_GAP: f32 = 12.;
-const BAR_NEAR: f32 = 6.;
 
-/// The top bar: the file's name and the language on the left; Open, the help
-/// and the run button on the right.
+/// The top strip: the app's name after the window's buttons, and the run
+/// button at the right.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TopBar {
-    /// As wide as the name, or as there is room for.
     pub name: Rect,
-    /// C, then C++, sharing an edge.
-    pub languages: [Rect; 2],
-    /// What is left between the two sides, for a word about the recording.
+    /// What is left between the two, for a word about the recording.
     pub hint: Rect,
-    pub open: Rect,
-    pub help: Rect,
     pub run: Rect,
 }
-/// The least a long file name is cut to.
-const NAME_MIN: f32 = 80.;
 
-/// The bar in a window `window_w` wide, for a name of `name` characters at
-/// 13px bold and the run button's `label`.
-pub fn top_bar(window_w: f32, name: usize, label: &str) -> TopBar {
-    let (top, bottom) = {
-        let top = bar_centre_top(BAR_BUTTON_H);
-        (top, top + BAR_BUTTON_H)
-    };
-    let mut right = window_w - TOPBAR_PAD_X;
-    let mut from_right = |w: f32, gap: f32| {
-        let r = Rect {
-            left: right - w,
-            top,
-            right,
-            bottom,
-        };
-        right = r.left - gap;
-        r
-    };
-    let run = from_right(button_width(label, 14.), BAR_NEAR);
-    let help = from_right(button_width("?", 10.), BAR_NEAR);
-    let open = from_right(button_width("Open", 10.), BAR_GAP);
-    let [c, cpp] = ["C", "C++"].map(|l| button_width(l, 8.));
-    let room = right - TOPBAR_PAD_X - BAR_GAP - c - cpp + 1.;
-    let name = text_width(name, 13., 0.).min(room.max(NAME_MIN));
-    let at = |left: f32, w: f32| Rect {
+/// The strip in a window `window_w` wide, for the run button's `label`.
+pub fn top_bar(window_w: f32, label: &str) -> TopBar {
+    let top = bar_centre_top(BAR_BUTTON_H);
+    let at = |left: f32, right: f32| Rect {
         left,
         top,
-        right: left + w,
-        bottom,
+        right: right.max(left),
+        bottom: top + BAR_BUTTON_H,
     };
-    let name = at(TOPBAR_PAD_X, name);
-    let first = at(name.right + BAR_GAP, c);
-    let second = at(first.right - 1., cpp);
-    let left = second.right + BAR_GAP;
+    let end = window_w - TOPBAR_PAD_X;
+    let run = at(end - button_width(label, 14.), end);
+    let name = at(LIGHTS_W, LIGHTS_W + text_width(APP_NAME.len(), 13., 0.));
     TopBar {
         name,
-        languages: [first, second],
-        hint: at(left, (right - left).max(0.)),
-        open,
-        help,
+        hint: at(name.right + BAR_GAP, run.left - BAR_GAP),
         run,
     }
 }
@@ -270,31 +241,13 @@ pub fn flex_shrink(items: &[FlexItem], available: f32) -> Vec<f32> {
 #[test]
 fn the_top_bar_fits_every_window() {
     for w in [740., 1024., 1440., 2560.] {
-        for name in [1, 8, 25, 200] {
-            for label in ["Visualize", "Edit code", "Stopping…"] {
-                let b = top_bar(w, name, label);
-                let row = [
-                    b.name,
-                    b.languages[0],
-                    b.languages[1],
-                    b.hint,
-                    b.open,
-                    b.help,
-                    b.run,
-                ];
-                assert_eq!(row[0].left, TOPBAR_PAD_X);
-                assert_eq!(b.run.right, w - TOPBAR_PAD_X);
-                for p in row.windows(2) {
-                    assert!(p[0].right <= p[1].left + 1., "{w} {name} {label}: {p:?}");
-                }
-                assert!(
-                    b.name.right - b.name.left >= text_width(name, 13., 0.).min(NAME_MIN) - 0.01
-                );
-            }
+        for label in ["Visualize", "Edit code", "Stopping…"] {
+            let b = top_bar(w, label);
+            assert!(b.name.left >= LIGHTS_W);
+            assert_eq!(b.run.right, w - TOPBAR_PAD_X);
+            assert!(b.name.right < b.hint.left && b.hint.right < b.run.left);
+            // Room for "Recording… waiting for the call to return".
+            assert!(b.hint.right - b.hint.left > text_width(42, 12., 0.));
         }
     }
-    // A short name takes what it needs, and the language follows it.
-    let b = top_bar(1440., 11, "Visualize");
-    assert!((b.name.right - 16. - 11. * 7.8).abs() < 0.01);
-    assert_eq!(b.languages[0].left, b.name.right + 12.);
 }

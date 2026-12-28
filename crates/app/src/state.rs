@@ -162,7 +162,6 @@ pub struct Panels {
     pub tree_seen: bool,
     pub found: Found,
     pub calls: crate::views::call_tree::State,
-    pub heap: Option<String>,
     /// The step the shape selection was made on.
     pub shape_step: Option<usize>,
     pub graph: crate::views::graph_panel::State,
@@ -261,7 +260,6 @@ pub struct AppState {
     pub panels: Panels,
     /// Off except under `--dump-scene`.
     pub scene: crate::scene::SceneRecorder,
-    pub chips: crate::views::dp_panel::ChipStore,
     /// Changed at will: [`AppState::autosave`] writes what differs.
     pub settings: Settings,
     store: Store,
@@ -374,7 +372,6 @@ impl AppState {
         let mut state = Self {
             panels: Panels::default(),
             scene: crate::scene::SceneRecorder::off(),
-            chips: crate::views::dp_panel::ChipStore::open(automated),
             store: Store {
                 path: store,
                 saved: settings.clone(),
@@ -797,7 +794,6 @@ impl AppState {
             } else {
                 View::Memory
             }),
-            CloseHeap => self.panels.heap = None,
             FontBigger | FontSmaller | FontReset => {
                 let f = self.settings.font_size;
                 self.settings.font_size = match a {

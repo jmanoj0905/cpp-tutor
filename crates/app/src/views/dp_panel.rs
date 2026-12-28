@@ -1,9 +1,8 @@
 //! The site's `DpTablePanel`, drawn in place of a promoted table's cell in
-//! the memory view, plus the per-program store of each table's dp/raw chip.
+//! the memory view.
 use super::node_detail::close_button;
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
-    settings::Settings,
     theme::{css_text, dotted, Theme as T},
 };
 use eframe::egui::{
@@ -16,115 +15,7 @@ use layout::{
     panels::step_number,
     DpLayout, DpSpec,
 };
-use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    fs, io,
-    path::Path,
-};
-
-#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub enum Chip {
-    Promoted,
-    Demoted,
-}
-#[derive(Default, Serialize, Deserialize)]
-pub struct ChipStore(BTreeMap<String, Chip>);
-
-fn key(source: &str, id: &str) -> String {
-    // FNV-1a gives the same key across processes. A stack frame's address can
-    // move between recordings, but the invocation suffix is significant.
-    let hash = source.bytes().fold(0xcbf29ce484222325u64, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x100000001b3)
-    });
-    if id.starts_with("stack-") {
-        if let Some((name, tail)) = id.split_once("_0x") {
-            let suffix = tail.trim_start_matches(|c: char| c.is_ascii_hexdigit());
-            if suffix.starts_with('_') {
-                return format!("{hash:x}/{name}{suffix}");
-            }
-        }
-    }
-    format!("{hash:x}/{id}")
-}
-impl ChipStore {
-    pub fn get(&self, src: &str, id: &str) -> Option<Chip> {
-        self.0.get(&key(src, id)).copied()
-    }
-    pub fn set(&mut self, src: &str, id: &str, c: Chip) {
-        self.0.insert(key(src, id), c);
-    }
-    pub fn load(path: &Path) -> Self {
-        fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
-    }
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, serde_json::to_vec(self)?)?;
-        fs::rename(tmp, path)
-    }
-    pub fn open(automated: bool) -> Self {
-        Settings::path()
-            .filter(|_| !automated)
-            .map(|p| Self::load(&p.with_file_name("dp-chips.json")))
-            .unwrap_or_default()
-    }
-    pub fn label(&self, s: &Session, id: &str) -> Option<&'static str> {
-        if !s.dp().tables.contains_key(id) {
-            return None;
-        }
-        let enabled = match self.get(s.source(), id) {
-            Some(c) => c == Chip::Promoted,
-            None if !s.dp().drawn.contains(id) => return None,
-            None => s.dp().candidates.iter().any(|c| c.cell_id == id),
-        };
-        Some(if enabled { "raw" } else { "dp" })
-    }
-    /// The tables this program's user demoted with `raw` (the site's
-    /// `disabledDp`), by name, for the "DP view off — restore" row.
-    pub fn demoted(&self, s: &Session) -> Vec<(String, String)> {
-        let mut v: Vec<_> = s
-            .dp()
-            .tables
-            .iter()
-            .filter(|(id, _)| self.get(s.source(), id) == Some(Chip::Demoted))
-            .map(|(id, t)| (id.clone(), t.name.clone()))
-            .collect();
-        v.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
-        v
-    }
-    /// "restore": every demoted table shows as a DP table again.
-    pub fn restore(&mut self, s: &Session, automated: bool) -> io::Result<()> {
-        for (id, _) in self.demoted(s) {
-            self.set(s.source(), &id, Chip::Promoted);
-        }
-        if let Some(path) = Settings::path().filter(|_| !automated) {
-            self.save(&path.with_file_name("dp-chips.json"))?;
-        }
-        Ok(())
-    }
-    pub fn toggle(&mut self, s: &Session, id: &str, automated: bool) -> io::Result<bool> {
-        let enable = self.label(s, id) == Some("dp");
-        self.set(
-            s.source(),
-            id,
-            if enable {
-                Chip::Promoted
-            } else {
-                Chip::Demoted
-            },
-        );
-        if let Some(path) = Settings::path().filter(|_| !automated) {
-            self.save(&path.with_file_name("dp-chips.json"))?;
-        }
-        Ok(enable)
-    }
-}
+use std::collections::{HashMap, HashSet};
 
 /// What the memory view remembers of each promoted table (by cell id):
 /// its heat and show chips and the open detail.
@@ -408,6 +299,7 @@ pub fn prepare(
         .to_owned(),
         heat: format!("heat: {}", if reads_mode { "reads" } else { "writes" }),
         show: format!("show: {}", if order.is_some() { "order" } else { "value" }),
+        back: if view.keyed { "map" } else { "array" },
         rows,
         cols,
         headers: two_d && !view.keyed,
@@ -551,7 +443,7 @@ pub fn paint(
     if chip(rec, "chip.show", at(l.show), &l.show_lines, show_on) {
         action = Some(DpAction::Show(d.id.clone()));
     }
-    if chip(rec, "chip.raw", at(l.raw), &["raw".to_owned()], false) {
+    if chip(rec, "chip.raw", at(l.raw), &[l.back.to_owned()], false) {
         action = Some(DpAction::Raw(d.id.clone()));
     }
     // A 2-D table scrolls inside `.dp-headed` with sticky headers; a 1-D

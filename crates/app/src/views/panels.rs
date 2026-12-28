@@ -368,11 +368,9 @@ fn memory(
             .tables
             .keys()
             .filter_map(|id| {
-                let chip = match s.chips.label(session, id)? {
-                    "dp" => DpChip::Promote,
-                    _ => DpChip::Demote,
-                };
-                Some((id.clone(), chip))
+                let on = s.frames.view_state().dp_on.contains(id);
+                let chip = if on { DpChip::Demote } else { DpChip::Promote };
+                session.dp().drawn.contains(id).then(|| (id.clone(), chip))
             })
             .collect()
     } else {
@@ -381,17 +379,6 @@ fn memory(
     s.frames.set_split(s.settings.heap_split);
     s.frames.set_marks(s.settings.index_marks);
     s.frames.set_dp(dp);
-    let dp_off = if panels.ready {
-        let names: Vec<String> = s.chips.demoted(session).into_iter().map(|d| d.1).collect();
-        if names.is_empty() {
-            String::new()
-        } else {
-            format!("▸ DP view off for {} — restore", names.join(", "))
-        }
-    } else {
-        String::new()
-    };
-    s.frames.set_dp_off(dp_off.clone());
     s.frames.set_shapes(panels.ready);
     // A shape node is a heap cell at this step: stepping drops the
     // selection (the site drops it when the line changes).
@@ -445,37 +432,21 @@ fn memory(
             selected: selected.as_deref(),
             steps,
             off: off_text,
-            dp_off,
             dp: &frame.dp,
         },
     );
-    if let Some(id) = panels.heap.as_ref() {
-        let window = ctx.content_rect();
-        if super::heap_tree::popup(
-            ui,
-            window,
-            &frame.model,
-            &frame.changes,
-            id,
-            step,
-            &mut s.scene,
-        ) {
-            panels.heap = None;
-        }
-    }
     if let Some(action) = clicked {
         match action {
-            MemoryAction::Chip(i, Chip::CharView(_)) => s.frames.toggle(i),
-            MemoryAction::Chip(i, Chip::Tree) => {
+            MemoryAction::Chip(i, Chip::CharView(on)) => s.frames.show_chars(i, !on),
+            MemoryAction::Chip(i, Chip::Tree(_)) => {
                 let cell = frame.model.cells.cell(i);
-                panels.heap = Some(frame.model.cells.get(cell.id).to_owned());
+                let id = frame.model.cells.get(cell.id).to_owned();
+                s.frames.toggle_tree(id)
             }
             MemoryAction::Chip(i, Chip::Dp | Chip::Raw) => {
                 let cell = frame.model.cells.cell(i);
                 let id = frame.model.cells.get(cell.id).to_owned();
-                if let Err(e) = s.chips.toggle(session, &id, s.automated) {
-                    s.error = Some(format!("Saving table preference failed · {e}"))
-                }
+                s.frames.toggle_dp(id)
             }
             MemoryAction::CallerPage(page) => s.frames.set_caller_page(page),
             MemoryAction::Caller(id) => s.frames.toggle_caller(id),
@@ -491,11 +462,6 @@ fn memory(
                 s.frames.select_shape(None);
             }
             MemoryAction::Shape(ShapeAction::Restore) => s.frames.restore_shapes(),
-            MemoryAction::DpRestore => {
-                if let Err(e) = s.chips.restore(session, s.automated) {
-                    s.error = Some(format!("Saving table preference failed · {e}"))
-                }
-            }
             MemoryAction::Dp(a) => match a {
                 DpAction::Heat(id) => s.frames.dp_ui(|u| {
                     if !u.reads.remove(&id) {
@@ -513,14 +479,7 @@ fn memory(
                 DpAction::Close(id) => s.frames.dp_ui(|u| {
                     u.detail.remove(&id);
                 }),
-                DpAction::Raw(id) => {
-                    s.frames.dp_ui(|u| {
-                        u.detail.remove(&id);
-                    });
-                    if let Err(e) = s.chips.toggle(session, &id, s.automated) {
-                        s.error = Some(format!("Saving table preference failed · {e}"))
-                    }
-                }
+                DpAction::Raw(id) => s.frames.toggle_dp(id),
             },
         }
         ctx.request_repaint()

@@ -37,7 +37,6 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
         editable: ctx.wants_keyboard_input(),
         palette: s.palette.is_some(),
         help: s.help,
-        heap: s.panels.heap.is_some(),
         loading: s.run.busy(),
     };
     let mut actions = vec![];
