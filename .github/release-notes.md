@@ -27,7 +27,9 @@ This release fixes what got in a learner's way in 73 practice programs, and make
 - A run that ends early says how: no value returned, an impossible division, or a program that gave up.
 - When `main` finishes, the heap says how many blocks were never freed.
 
-**Updating from an older version:** quit the app, run the `docker rmi` command under Remove to free the old recorder (about 650 MB), then replace the app. The new version downloads its own recorder on the first run. Run the command before you open the new version: it removes every version of the recorder, the new one too.
+**Updating from 0.3.0:** quit the app and replace it. The recorder is the same, so there is nothing to download.
+
+**Updating from 0.2.1 or older:** quit the app, run the `docker rmi` command under Remove to free the old recorder (about 650 MB), then replace the app. It downloads the new recorder on the first run.
 
 ## Install
 
