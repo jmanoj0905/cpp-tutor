@@ -32,8 +32,8 @@ def runs():
     home = pathlib.Path.home()
     cache = (pathlib.Path(os.environ["LOCALAPPDATA"], "cpp-tutor") if os.name == "nt"
              else pathlib.Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache", "cpp-tutor"))
-    return {p.parent.name for p in (cache / "runs").glob("*/run.tlog")
-            if not p.parent.name.startswith(".")}
+    return {p.parent.name for p in (cache / "runs").glob("*/status")
+            if p.read_text().strip() == "ok" and (p.parent / "run.tlog").exists()}
 
 
 def main(app, folder, image="cpp-tutor-recorder:dev"):
@@ -87,8 +87,12 @@ def main(app, folder, image="cpp-tutor-recorder:dev"):
     if docker:
         time.sleep(5)
         do("look", "recorded")
+        seen = {(d / "screen.png").read_bytes()}
         for _ in range(14):
             do("key Right", "step")
+            seen.add((d / "screen.png").read_bytes())
+        if len(seen) < 10:
+            sys.exit(f"14 steps look like {len(seen)}")
     do("key cmd+k", "palette")
     do("key Escape", "closed")
     do("quit")

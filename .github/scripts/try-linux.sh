@@ -3,6 +3,9 @@
 #   try-linux.sh deb|appimage|wayland <recorder image>
 set -euo pipefail
 cd /home/student
+# As private as a system makes a user's files. The pictures are for all.
+umask 077
+trap 'kill $(jobs -p) 2>/dev/null; chmod -R a+rX /tmp/out/* 2>/dev/null || true' EXIT
 case $1 in
   deb) app=/usr/bin/cpp-tutor-app ;;
   wayland) app=/usr/bin/cpp-tutor-app ;;
@@ -17,7 +20,6 @@ if [[ $1 = wayland ]]; then
   unset DISPLAY
   weston --backend=headless --socket=try --width=1400 --height=1000 --idle-time=0 \
     > /tmp/out/weston.log 2>&1 &
-  trap 'kill %1' EXIT
   sleep 3
   python3 scripts/try-app.py "$app" /tmp/out/wayland "$2"
 else

@@ -28,7 +28,8 @@ if ($real -like "$env:SystemRoot\*") {
 $env:REAL_DOCKER = $real
 rustc -O .github/scripts/docker-shim.rs -o "$bin\docker.exe"
 "REAL_DOCKER=$real" >> $env:GITHUB_ENV
-$bin >> $env:GITHUB_PATH
+# First on the PATH, system32 would hide Git's bash behind WSL's.
+if ($bin -like "$env:RUNNER_TEMP*") { $bin >> $env:GITHUB_PATH }
 foreach ($i in 1..60) {
   & "$bin\docker.exe" version --format '{{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
   if (-not $LASTEXITCODE) { exit 0 }

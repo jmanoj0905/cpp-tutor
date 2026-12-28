@@ -3,6 +3,7 @@
 # for GitHub to build the recorder and the Windows and Linux packages, package
 # the Mac app and draft the release.
 # After a failure, fix the cause and run it again: it goes on from the tag.
+# Arguments go to `gh release create`: --prerelease for one.
 # Without a Mac at hand: gh workflow run release.yml --ref v<version>
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -76,5 +77,5 @@ sums="cpp-tutor-$version-sha256.txt"
   [[ -f cpp-tutor-$version-$a ]] || die "GitHub made no cpp-tutor-$version-$a."
 done && shasum -a 256 -- * > "$work/$sums")
 gh release create "$tag" --verify-tag --draft --title "CPP-TUTOR $version" \
-  --notes-file .github/release-notes.md "$assets"/* "$work/$sums"
+  --notes-file .github/release-notes.md "$assets"/* "$work/$sums" "$@"
 echo "Drafted $tag. Test the downloads, then: gh release edit $tag --draft=false"
