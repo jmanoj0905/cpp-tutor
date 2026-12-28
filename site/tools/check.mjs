@@ -30,7 +30,8 @@ const yes = (is, what) => {
 }
 
 const checks = []
-/** `options`: of the browser's context, and `film`: not seen yet; `path`; `quiet`: what the console may say. */
+/** `options`: of the browser's context, and `film`: not seen yet; `path`; `quiet`: what the console may say;
+ * `until`: what to wait for before it runs. */
 const check = (name, options, run) => checks.push({ name, options, run })
 
 /** What the visitor sees now. */
@@ -48,6 +49,21 @@ const now = (page) =>
   })
 const upOn = (page, beat) => page.waitForSelector(`.beat[data-beat=${beat}].up`, { timeout: 6000, state: 'attached' })
 const live = (page) => page.waitForSelector('.world[data-world=ready]', { timeout: 20000, state: 'attached' })
+
+/** The picture alone, without the page in front of it. */
+const worldAlone = async (page, also = '') => {
+  const style = await page.addStyleTag({ content: `main, .bar, .reel { visibility: hidden } ${also}` })
+  const picture = await page.locator('.world').screenshot()
+  await style.evaluate((s) => s.remove())
+  return picture
+}
+/** Scrolls to where a beat is in place. */
+const to = (page, beat) =>
+  page.evaluate((b) => {
+    const e = document.querySelector(`[data-beat=${b}]`)
+    const room = e.offsetHeight - e.firstElementChild.offsetHeight
+    scrollTo({ top: e.offsetTop + Math.max(0, room) / 2, behavior: 'instant' })
+  }, beat)
 
 // Links to the chapters
 
@@ -114,6 +130,113 @@ check('links are reached with the keyboard, words and all', {}, async (page) => 
     equal(clear, { inView: true, onTop: true, seen: true }, `${is.text} under the keyboard`)
   }
   yes(['Try it here', 'Watch it again', 'Portfolio', 'LinkedIn', 'Read the source'].every((t) => seen.includes(t)), `Only reached ${seen.join(', ')}`)
+})
+
+// The film
+
+const filmAt = (page, t) => page.waitForFunction((t) => document.querySelector('.world video').currentTime > t, t, { timeout: 15000 })
+const filmOver = (page, timeout = 15000) => page.waitForFunction(() => !document.documentElement.classList.contains('film'), null, { timeout })
+/** How far two pictures are apart, 0 to 255: on average, and the worst pixel in a hundred. */
+const apart = (page, a, b) =>
+  page.evaluate(
+    async (both) => {
+      const [p, q] = await Promise.all(
+        both.map(async (data) => {
+          const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob())
+          const paper = new OffscreenCanvas(image.width, image.height).getContext('2d')
+          paper.drawImage(image, 0, 0)
+          return paper.getImageData(0, 0, image.width, image.height).data
+        }),
+      )
+      const off = new Uint32Array(256)
+      let sum = 0
+      for (let i = 0; i < p.length; i += 4) {
+        const d = Math.max(Math.abs(p[i] - q[i]), Math.abs(p[i + 1] - q[i + 1]), Math.abs(p[i + 2] - q[i + 2]))
+        off[d]++
+        sum += d
+      }
+      let [worst, left] = [255, p.length / 400]
+      while ((left -= off[worst]) > 0) worst--
+      return [sum / (p.length / 4), worst]
+    },
+    [a.toString('base64'), b.toString('base64')],
+  )
+
+for (const [shape, options] of [['wide', {}], ['tall', { size: [390, 844], isMobile: true, hasTouch: true }]])
+  check(`film, ${shape}: it plays, and the page goes on from its last picture`, { film: true, ...options }, async (page) => {
+    yes((await now(page)).film, 'No film')
+    equal(await page.evaluate(() => [...document.querySelectorAll('.bar .brand, .bar .get')].map((e) => +getComputedStyle(e).opacity)), [0, 0], 'The bar during the film')
+    await filmAt(page, 2.5)
+    equal(await page.evaluate(() => document.querySelector('.world video').currentSrc.includes(innerWidth > innerHeight ? 'wide' : 'tall')), true, 'The cut for this shape')
+    equal(await page.locator('.caption').textContent(), 'int* p = new int[3];', 'The line it runs')
+    await upOn(page, 'landing').catch(() => upOn(page, 'landing'))
+    const at = await page.evaluate(() => document.querySelector('.world video').currentTime)
+    yes(at > 8.6 && at < 9.4, `The words came at ${at}`)
+    await filmOver(page)
+    await live(page)
+    await page.waitForTimeout(2500)
+    const last = await worldAlone(page, '.world video { opacity: 1 !important; visibility: visible !important; transition: none !important }')
+    const first = await worldAlone(page, '.world video { display: none }')
+    const [mean, worst] = await apart(page, last, first)
+    yes(mean < 3 && worst < 26, `The pictures are ${mean.toFixed(1)} apart, the worst ${worst}`)
+    equal(await now(page).then(({ beat, y, tone }) => [beat, y, tone]), ['landing', 0, 'pink'], 'Where it leaves off')
+  })
+
+for (const [how, skip] of [
+  ['the space bar', (page) => page.keyboard.press('Space')],
+  ['scrolling', (page) => page.mouse.wheel(0, 200)],
+  ['its button', (page) => page.getByRole('button', { name: 'Skip' }).click()],
+])
+  check(`film: ${how} skips it, and nothing moves later`, { film: true }, async (page) => {
+    await filmAt(page, 0.8)
+    await skip(page)
+    await filmOver(page, 700)
+    await live(page)
+    await upOn(page, 'landing')
+    const { y } = await now(page)
+    yes(y < 260, `It is at ${y}`)
+    await page.waitForTimeout(1500)
+    equal((await now(page)).y, y, 'The place')
+    equal(await page.evaluate(() => document.querySelector('.world video').paused), true, 'The film has stopped')
+    // Once a visit is enough.
+    await page.reload()
+    equal((await now(page)).film, false, 'The film again')
+  })
+
+check('film: the keyboard reaches the sound without ending it', { film: true }, async (page) => {
+  await filmAt(page, 0.3)
+  for (let i = 0; i < 12 && !(await page.evaluate(() => document.activeElement.matches('.sound'))); i++) await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  equal(await page.locator('.sound').getAttribute('aria-pressed'), 'true', 'The sound')
+  equal((await now(page)).film, true, 'The film goes on')
+})
+
+check('film: the page opens without it when it does not come', { film: true, until: 'commit', before: (page) => page.route(/film\/\w[\w-]*\.(mp4|webp)/, () => {}) }, async (page) => {
+  await filmOver(page, 5500)
+  await live(page)
+  await upOn(page, 'landing')
+})
+
+check('film: the page opens without it when the browser will not play it', {
+  film: true,
+  before: (page) => page.addInitScript(() => { HTMLMediaElement.prototype.play = () => Promise.reject(new DOMException('No', 'NotAllowedError')) }),
+}, async (page) => {
+  await filmOver(page, 1500)
+  await live(page)
+  await upOn(page, 'landing')
+})
+
+check('film: it can be seen again, from the page', {}, async (page) => {
+  await live(page)
+  await to(page, 'film')
+  await upOn(page, 'film')
+  await page.waitForTimeout(1200)
+  await page.getByRole('button', { name: 'Watch it again' }).click()
+  await filmAt(page, 0.5)
+  const is = await now(page)
+  equal([is.film, is.y], [true, 0], 'The film, from the top')
+  await filmOver(page)
+  await upOn(page, 'landing')
 })
 
 // Sound
@@ -251,14 +374,6 @@ check('still pictures without script', { film: true, javaScriptEnabled: false },
   equal(await page.locator('.reel button, .sound').evaluateAll((all) => all.filter((b) => b.getClientRects().length).length), 0, 'Buttons that do nothing')
 })
 
-/** The live picture alone, without the page in front of it. */
-const worldAlone = async (page) => {
-  const style = await page.addStyleTag({ content: 'main, .bar, .reel { visibility: hidden }' })
-  const picture = await page.locator('.world').screenshot()
-  await style.evaluate((s) => s.remove())
-  return picture
-}
-
 check('graphics that are too slow get less to do, and still draw', {
   before: (page) =>
     page.addInitScript(() => {
@@ -323,14 +438,6 @@ check('graphics that stay away leave still pictures, at the same place', { path:
 // The words
 
 const STORY = ['landing', 'int', 'copy', 'move', 'write', 'free', 'error', 'nodes', 'list', 'reverse', 'calls', 'table', 'window', 'try', 'made', 'film', 'maker', 'download']
-/** Scrolls to where a beat is in place. */
-const to = (page, beat) =>
-  page.evaluate((b) => {
-    const e = document.querySelector(`[data-beat=${b}]`)
-    const room = e.offsetHeight - e.firstElementChild.offsetHeight
-    scrollTo({ top: e.offsetTop + Math.max(0, room) / 2, behavior: 'instant' })
-  }, beat)
-
 /** Every line of text that is up now: where it is, its colour, and how much
  * contrast it needs. */
 const lines = (page) =>
@@ -461,7 +568,7 @@ for (const reducedMotion of ['no-preference', 'reduce'])
 let failed = 0
 const picked = checks.filter((c) => c.name.includes(wanted))
 for (const { name, options, run } of picked) {
-  const { film = false, path = '', quiet, size = [1440, 900], before, ...context } = options
+  const { film = false, path = '', quiet, size = [1440, 900], before, until = 'load', ...context } = options
   const place = await chrome.newContext({ viewport: { width: size[0], height: size[1] }, ...context })
   const page = await place.newPage()
   const said = []
@@ -472,7 +579,7 @@ for (const { name, options, run } of picked) {
   const from = Date.now()
   try {
     await before?.(page)
-    await page.goto(home + path)
+    await page.goto(home + path, { waitUntil: until })
     await run(page)
     if (said.length) throw new Wrong(`The console says:\n    ${said.slice(0, 6).join('\n    ')}`)
     console.log(`ok    ${name}  ${((Date.now() - from) / 1000).toFixed(1)} s`)

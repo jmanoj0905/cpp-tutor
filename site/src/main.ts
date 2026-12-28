@@ -263,8 +263,14 @@ addEventListener(
   { passive: true },
 )
 $('.skip').addEventListener('click', () => tell({ type: 'skip' }))
+const SKIPS = ['Escape', 'Enter', ' ', 'ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'PageDown', 'PageUp', 'Home', 'End']
 addEventListener('keydown', (e) => {
-  if (state.phase === 'film' && !['Tab', 'Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) tell({ type: 'skip' })
+  if (state.phase !== 'film' || !SKIPS.includes(e.key) || e.metaKey || e.ctrlKey || e.altKey) return
+  // The buttons have their own use for the others.
+  if (e.key !== 'Escape' && (e.target as Element).closest('a, button')) return
+  // It must not scroll as well.
+  e.preventDefault()
+  tell({ type: 'skip' })
 })
 for (const b of document.querySelectorAll('.replay')) {
   b.addEventListener('click', () => {
