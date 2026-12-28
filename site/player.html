@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+    Player bench
+  </title>
+  <style>
+    body {
+      background: #f8eeee;
+    }
+    main {
+      margin: auto;
+      max-width: 100%;
+    }
+  </style>
+  <main></main>
+  <script type="module">
+    import './src/styles/base.css'
+    import { mountPlayer } from './src/player'
+    import { expand } from './src/player/trace'
+    const main = document.querySelector('main')
+    main.style.width =
+      (Number(new URLSearchParams(location.search).get('w')) || 1200) + 'px'
+    window.player = mountPlayer(main, () =>
+      Promise.all(
+        [
+          'story',
+          'binary-search',
+          'reverse-list',
+          'recursion',
+          'edit-distance',
+        ].map(async (id) =>
+          expand(await (await fetch('/src/data/' + id + '.json')).json()),
+        ),
+      ),
+    )
+  </script>
+</html>
