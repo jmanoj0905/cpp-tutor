@@ -1,8 +1,8 @@
 use crate::{
     parse_timings, recording_at, servable,
     stream::{plain_len, Growth, Pump, LIVE_AFTER},
-    CancelToken, Lang, Phase, RecordError, RecordRequest, Recording, StageTimes, StopReason,
-    WallLimit, WALL_TIMEOUT,
+    CancelToken, Phase, RecordError, RecordRequest, Recording, StageTimes, StopReason, WallLimit,
+    WALL_TIMEOUT,
 };
 use std::{
     fs,
@@ -87,10 +87,7 @@ impl WarmContainer {
             scratch.file_name().unwrap().to_string_lossy()
         ));
         fs::create_dir(&ctl)?;
-        for name in ["stdin", Lang::C.file_name(), Lang::Cpp.file_name()] {
-            fs::write(ctl.join(name), "")?;
-            super::platform::share_file(&ctl.join(name))?;
-        }
+        fs::write(ctl.join("stdin"), "")?;
         let name = format!(
             "cpp-tutor-recorder-warm-{}-{}",
             std::process::id(),
@@ -285,8 +282,12 @@ impl WarmContainer {
             .join(format!("{key}.tmp-warm-{}-{suffix}", std::process::id()));
         fs::create_dir(&target)?;
         fs::write(target.join(req.lang.file_name()), &req.src)?;
-        fs::write(self.ctl.join("stdin"), &req.stdin)?;
-        fs::write(self.ctl.join(req.lang.file_name()), &req.src)?;
+        // Not made ahead of the first run: OrbStack shows a file it has already
+        // seen empty as still empty for a moment after it is written.
+        for (name, text) in [("stdin", &req.stdin), (req.lang.file_name(), &req.src)] {
+            fs::write(self.ctl.join(name), text)?;
+            super::platform::share_file(&self.ctl.join(name))?;
+        }
         progress(Phase::Compiling);
         // An agent that died between runs (or mid-run, before reporting)
         // is restarted and the job sent again, once.
