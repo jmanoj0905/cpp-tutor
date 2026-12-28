@@ -1,0 +1,241 @@
+name: Packages
+
+# The Windows and Linux downloads: built, then installed and used on a clean
+# machine of each kind. Pictures of that are in the `try-*` artifacts.
+on:
+  workflow_call:
+    inputs:
+      recorder:
+        description: The published recorder image to pin; empty builds one here
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ${{ inputs.recorder || 'cpp-tutor-recorder:dev' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  recorder:
+    if: inputs.recorder == ''
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: recorder
+          load: true
+          tags: cpp-tutor-recorder:dev
+          cache-from: type=gha,scope=recorder-${{ matrix.arch }}
+          cache-to: type=gha,scope=recorder-${{ matrix.arch }},mode=max
+      - run: docker save cpp-tutor-recorder:dev | zstd -3 -T0 -o recorder.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recorder-${{ matrix.arch }}
+          path: recorder.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    # The oldest Linux here: the packages run on it and on newer ones.
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-22.04' || 'ubuntu-22.04-arm' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: package-linux-${{ matrix.arch }}
+          cache-bin: false
+      - name: Package
+        env:
+          CPP_TUTOR_RECORDER_IMAGE: ${{ inputs.recorder }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          DIST: ${{ github.workspace }}/dist
+        run: |
+          [ -n "$CPP_TUTOR_RECORDER_IMAGE" ] || unset CPP_TUTOR_RECORDER_IMAGE
+          scripts/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: package-windows-${{ matrix.arch }}
+          cache-bin: false
+      - name: Package
+        env:
+          CPP_TUTOR_RECORDER_IMAGE: ${{ inputs.recorder }}
+        run: |
+          [ -n "$CPP_TUTOR_RECORDER_IMAGE" ] || unset CPP_TUTOR_RECORDER_IMAGE
+          scripts/package-windows.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-windows-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  try-linux:
+    needs: [recorder, linux]
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-linux-${{ matrix.arch }}
+          path: dist
+      - uses: actions/download-artifact@v4
+        if: inputs.recorder == ''
+        with:
+          name: recorder-${{ matrix.arch }}
+      - if: inputs.recorder == ''
+        run: zstd -dc recorder.tar.zst | docker load
+      - name: Install
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy xvfb xauth desktop-file-utils weston ./dist/*.deb
+          desktop-file-validate /usr/share/applications/cpp-tutor.desktop
+          # Someone whose number is not the recorder's own, as on most computers.
+          sudo useradd -m -u 1777 -G docker student
+          sudo install -d -o student /tmp/out
+          sudo cp -r scripts dist /home/student/ && sudo chown -R student /home/student
+      - name: The .deb on X11
+        run: >
+          sudo -iu student xvfb-run -a -s "-screen 0 1400x1000x24"
+          python3 scripts/try-app.py /usr/bin/cpp-tutor-app /tmp/out/deb "$IMAGE"
+      - name: The AppImage
+        if: ${{ !cancelled() }}
+        run: >
+          sudo -iu student xvfb-run -a -s "-screen 0 1400x1000x24"
+          python3 scripts/try-app.py /home/student/dist/*.AppImage /tmp/out/appimage "$IMAGE"
+      - name: The .deb on Wayland
+        if: ${{ !cancelled() }}
+        run: |
+          sudo -iu student bash -c '
+            export XDG_RUNTIME_DIR=$(mktemp -d) WAYLAND_DISPLAY=try
+            weston --backend=headless --socket=try --width=1400 --height=1000 --idle-time=0 >/tmp/out/weston.log 2>&1 &
+            sleep 3
+            python3 scripts/try-app.py /usr/bin/cpp-tutor-app /tmp/out/wayland '"$IMAGE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: try-linux-${{ matrix.arch }}
+          path: /tmp/out
+          retention-days: 7
+
+  try-windows:
+    needs: [recorder, windows]
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    runs-on: ${{ matrix.arch == 'x64' && 'windows-2025' || 'windows-11-arm' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-windows-${{ matrix.arch }}
+          path: dist
+      - name: Install
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist\*-setup.exe).FullName
+          $p = Start-Process -Wait -PassThru $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=setup.log'
+          if ($p.ExitCode) { Get-Content setup.log; exit 1 }
+          $app = "$env:LOCALAPPDATA\Programs\cpp-tutor\cpp-tutor-app.exe"
+          Get-Item $app, "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\CPP-TUTOR.lnk"
+          (Get-Item $app).VersionInfo | Format-List ProductName, ProductVersion, FileDescription
+          "APP=$app" >> $env:GITHUB_ENV
+      - name: Opens without Docker
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out\plain | Out-Null
+          $p = Start-Process -PassThru $env:APP
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $b = New-Object System.Drawing.Bitmap $s.Width, $s.Height
+          [System.Drawing.Graphics]::FromImage($b).CopyFromScreen($s.Location, [System.Drawing.Point]::Empty, $s.Size)
+          $b.Save("$pwd\out\plain\desktop.png")
+          if ($p.HasExited) { throw "it closed: $($p.ExitCode)" }
+          Stop-Process $p
+      - name: A Linux Docker
+        id: docker
+        # GitHub's ARM machines may not run WSL 2.
+        continue-on-error: ${{ matrix.arch == 'arm64' }}
+        shell: pwsh
+        run: .github/scripts/windows-docker.ps1
+      - uses: actions/download-artifact@v4
+        if: inputs.recorder == '' && steps.docker.outcome == 'success'
+        with:
+          name: recorder-${{ matrix.arch }}
+      - if: inputs.recorder == '' && steps.docker.outcome == 'success'
+        run: zstd -d recorder.tar.zst && docker load -i recorder.tar
+      - name: Use it
+        if: steps.docker.outcome == 'success'
+        run: python scripts/try-app.py "$APP" out/setup "$IMAGE"
+      - name: Use the zip
+        if: steps.docker.outcome == 'success'
+        run: |
+          unzip -q dist/*.zip -d unzipped
+          python scripts/try-app.py unzipped/cpp-tutor-app.exe out/zip "$IMAGE"
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          Start-Process -Wait "$env:LOCALAPPDATA\Programs\cpp-tutor\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          Start-Sleep 3
+          if (Test-Path $env:APP) { throw 'still there' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: try-windows-${{ matrix.arch }}
+          path: out
+          retention-days: 7

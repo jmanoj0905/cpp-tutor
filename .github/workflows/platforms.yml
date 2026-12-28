@@ -58,8 +58,8 @@ jobs:
           context: recorder
           load: true
           tags: cpp-tutor-recorder:dev
-          cache-from: type=gha,scope=recorder-${{ matrix.os }}
-          cache-to: type=gha,scope=recorder-${{ matrix.os }},mode=max
+          cache-from: type=gha,scope=recorder-${{ matrix.os == 'ubuntu-24.04' && 'x64' || 'arm64' }}
+          cache-to: type=gha,scope=recorder-${{ matrix.os == 'ubuntu-24.04' && 'x64' || 'arm64' }},mode=max
       - name: Every step of every program
         run: |
           cargo build --release --locked -p cpp-tutor-cli
@@ -88,28 +88,42 @@ jobs:
           path: test.log
           retention-days: 3
 
-  windows-docker:
-    # Can this machine run Linux containers at all?
+  packages:
+    uses: ./.github/workflows/packages.yml
+
+  windows-recordings:
+    needs: packages
+    if: ${{ !cancelled() }}
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: What is here
-        shell: pwsh
-        continue-on-error: true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-2025
+          save-if: false
+          cache-bin: false
+      - shell: pwsh
+        run: .github/scripts/windows-docker.ps1
+      - uses: actions/download-artifact@v4
+        with:
+          name: recorder-x64
+      - run: zstd -d recorder.tar.zst && docker load -i recorder.tar
+      - name: Everything, recordings included
+        env:
+          CPP_TUTOR_DOCKER: 1
         run: |
-          $env:WSL_UTF8 = 1
-          wsl --version
-          wsl --status
-          wsl --list --verbose
-          docker version
-          (Get-CimInstance Win32_Processor).VirtualizationFirmwareEnabled
-          (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
-          Get-Command iscc, makensis, candle -ErrorAction SilentlyContinue | Format-Table Name, Source
-      - name: A Linux under WSL 2
-        shell: pwsh
-        run: |
-          $env:WSL_UTF8 = 1
-          wsl --install --no-launch -d Ubuntu-24.04 --web-download
-          wsl --list --verbose
-          wsl -d Ubuntu-24.04 -u root -- uname -a
-          wsl -d Ubuntu-24.04 -u root -- sh -c "mount | grep -i /mnt/c"
+          cargo test --release --locked --workspace --no-fail-fast -- --include-ignored \
+            --skip gate --skip snapshot --skip improvements --skip compare_user_calls \
+            --skip frames_stay_cheap 2>&1 | tee test.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-windows
+          path: test.log
+          retention-days: 3

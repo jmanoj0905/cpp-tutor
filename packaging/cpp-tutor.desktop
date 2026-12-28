@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CPP-TUTOR
+Comment=Step through C and C++ programs and see their memory
+Exec=cpp-tutor-app
+Icon=cpp-tutor
+Terminal=false
+Categories=Development;Education;
+Keywords=C;C++;debugger;visualizer;memory;
+StartupWMClass=cpp-tutor
