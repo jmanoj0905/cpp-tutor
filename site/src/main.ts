@@ -102,7 +102,7 @@ async function raise(): Promise<void> {
   }
   stage.panel = panel
   stage.drawn = (u) => place.classList.toggle('behind', !tall.matches && u < HANDED_OVER && u > 12)
-  stage.to(clockAt(rests, scrollY), true)
+  stage.cut(clockAt(rests, scrollY))
   // The film hands over to a finished picture. Whoever skips it is not kept waiting.
   if (state.phase === 'film') await Promise.race([stage.rest(), leaving])
   tell({ type: 'ready' })
@@ -129,6 +129,39 @@ new IntersectionObserver((seen, o) => {
   o.disconnect()
   bring()
 }, { rootMargin: '400% 0px' }).observe(place)
+
+/** Cuts to a beat, softly, instead of flying past all that is in between. */
+function go(i: number): void {
+  const cut = () => {
+    scrollTo({ top: rests[i]![0], behavior: 'instant' })
+    stage?.cut(i)
+    update()
+    beats[i]!.querySelector<HTMLElement>('h1, h2')!.focus({ preventScroll: true })
+  }
+  if (!document.startViewTransition) return cut()
+  // The new words wait until the old ones are gone.
+  html.style.setProperty('--late', '0.28s')
+  const change = document.startViewTransition(cut)
+  change.ready.catch(() => {})
+  void change.finished.finally(() => html.style.removeProperty('--late'))
+}
+document.addEventListener('click', (e) => {
+  const a = (e.target as Element).closest<HTMLAnchorElement>('a[href^="#"]')
+  const i = a ? beats.findIndex((b) => `#${b.id}` === a.hash) : -1
+  // With still pictures the browser's own way is right.
+  if (i < 0 || !html.classList.contains('live') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+  e.preventDefault()
+  const to = i ? a!.hash : ''
+  if (location.hash !== to) history.pushState(null, '', to || location.pathname + location.search)
+  go(i)
+})
+// Whoever comes to a link with the keyboard gets the whole beat it is in.
+$('main').addEventListener('focusin', (e) => {
+  const at = e.target as HTMLElement
+  const i = beats.findIndex((b) => b.contains(at))
+  if (!html.classList.contains('live') || !at.matches(':focus-visible') || rests[i]![0] !== rests[i]![1]) return
+  if (Math.abs(clockAt(rests, scrollY) - i) > 0.15) scrollTo({ top: rests[i]![0], behavior: 'instant' })
+})
 
 for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-dmg]')) {
   const more = document.createElement('span')

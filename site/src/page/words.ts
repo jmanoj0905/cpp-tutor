@@ -17,6 +17,8 @@ export function prepare(words: HTMLElement): void {
       continue
     }
     e.setAttribute('aria-label', e.textContent!.trim().replace(/\s+/g, ' '))
+    // A link to the chapter takes the reader here.
+    e.tabIndex = -1
     const lines = e.innerHTML.split(/<br ?\/?>/)
     e.replaceChildren(
       ...lines.flatMap((line, l) => [

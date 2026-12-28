@@ -13,6 +13,8 @@ import { Governor } from './governor'
 /** About 1.4 pixels for each CSS pixel on a 1440x900 screen. */
 const PIXELS = 2.6e6
 const FLOOR = 0.6
+/** Further than this is a jump, not a scroll. */
+const FAR = 2.5
 
 const crispness = (w: number, h: number) => Math.min(devicePixelRatio, 2, Math.max(1, Math.sqrt(PIXELS / (w * h))))
 
@@ -57,13 +59,26 @@ export class Stage {
     return new Stage(canvas, renderer, glyphs)
   }
 
-  /** Where the page is. `now`: without a way there. */
-  to(u: number, now = false): void {
-    if (now) this.clock.jump(u)
-    else this.clock.target = u
-    this.stale ||= now
-    if (u > 9 && !this.shots) void this.dress()
+  /** Where the page is. It follows, or cuts when that is far away: nobody
+   * wants to fly past ten beats in half a second. */
+  to(u: number): void {
+    if (Math.abs(u - this.clock.value) > FAR) return this.cut(u)
+    this.clock.target = u
+    this.dressed(u)
     this.wake()
+  }
+
+  /** Shows `u` at once, without a way there. */
+  cut(u: number): void {
+    this.clock.jump(u)
+    this.dressed(u)
+    this.redraw()
+    cancelAnimationFrame(this.frame)
+    this.tick(this.last)
+  }
+
+  private dressed(u: number): void {
+    if (u > 9 && u < 14 && !this.shots) void this.dress()
   }
 
   /** Gets the pictures of the app, a few beats before they are needed. */

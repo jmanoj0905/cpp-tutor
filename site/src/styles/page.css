@@ -41,6 +41,16 @@ html {
   border-radius: 3px;
 }
 
+:is(h1, h2):focus {
+  outline: none;
+}
+
+/* A link to a chapter: one picture gives way to the other. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.55s;
+}
+
 /* Words */
 
 h1,
@@ -350,6 +360,10 @@ details p {
   background: none;
   height: calc(var(--screen) * var(--long, 1.65));
 }
+/* A link from elsewhere ends where the words are up. */
+.live .beat:not([data-beat='try']) {
+  scroll-margin-top: calc(var(--screen) * (1 - var(--long, 1.65)) / 2);
+}
 .live .held {
   position: sticky;
   top: 0;
@@ -366,7 +380,7 @@ details p {
 }
 .live .words > *,
 .live .w {
-  --wait: calc(var(--n, 0) * 65ms);
+  --wait: calc(var(--n, 0) * 65ms + var(--late, 0s));
 }
 .live .w {
   display: inline-block;
@@ -376,20 +390,18 @@ details p {
     opacity 0.28s,
     translate 0s 0.28s;
 }
-.live .up .words > *,
-.live .words:focus-within > * {
+.live .up .words > * {
   opacity: 1;
   transition: opacity 1s var(--settle) var(--wait);
 }
-.live .up .w,
-.live .words:focus-within .w {
+.live .up .w {
   opacity: 1;
   translate: 0 0;
   transition:
     opacity 0.9s var(--settle) var(--wait),
     translate 1.1s var(--settle) var(--wait);
 }
-.live .beat:not(.up) .words:not(:focus-within) {
+.live .beat:not(.up) .words {
   pointer-events: none;
 }
 /* Should the script never come, the words do. */
