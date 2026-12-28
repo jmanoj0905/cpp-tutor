@@ -185,6 +185,141 @@ check('sound: a step in the player is a tile', { path: '#try', before: counting 
   yes((await page.evaluate(() => window.played)) > before, 'Nothing was heard')
 })
 
+// Without the live world
+
+/** Every beat in turn: its picture is there and its words can be read. */
+const pictures = async (page) => {
+  const beats = await page.$$eval('.beat', (all) => all.map((b) => b.dataset.beat))
+  equal(beats.length, 18, 'Beats')
+  for (const beat of beats) {
+    const at = page.locator(`.beat[data-beat=${beat}]`)
+    await at.evaluate((b) => b.scrollIntoView())
+    if (beat !== 'try') {
+      const picture = at.locator('picture img')
+      yes(await picture.isVisible(), `No picture at ${beat}`)
+      await page.waitForFunction((b) => document.querySelector(`.beat[data-beat=${b}] picture img`).naturalWidth > 1000, beat, { timeout: 5000 }).catch(() => {
+        throw new Wrong(`The picture at ${beat} is not there`)
+      })
+    }
+    await page.waitForFunction(
+      (b) => {
+        let seen = 1
+        for (let e = document.querySelector(`.beat[data-beat=${b}] :is(h1, h2)`); e; e = e.parentElement) seen *= +getComputedStyle(e).opacity
+        return seen === 1
+      },
+      beat,
+      { timeout: 2500 },
+    ).catch(() => {
+      throw new Wrong(`The words at ${beat} cannot be read`)
+    })
+  }
+  equal(await page.locator('.world').isVisible() && (await page.locator('.world canvas').isVisible() || await page.locator('.world video').isVisible()), false, 'Something live')
+}
+/** Notes what is fetched. */
+const fetching = (page) => {
+  page.fetched = []
+  page.on('request', (r) => page.fetched.push(new URL(r.url()).pathname))
+}
+
+check('still pictures for whoever wants less motion', { film: true, reducedMotion: 'reduce', before: fetching }, async (page) => {
+  await pictures(page)
+  equal(page.fetched.filter((f) => /film\/\w+\.(mp4|webp)|renderer|stage/.test(f)), [], 'Fetched for nothing')
+  const step = page.getByRole('button', { name: 'Step →' })
+  await step.click()
+  yes((await page.locator('.player .result').textContent()).includes('Invalid read'), 'The player does not step')
+  await page.locator('.bar .get').click()
+  await page.waitForTimeout(200)
+  equal(await page.evaluate(() => Math.abs(document.querySelector('#download').getBoundingClientRect().top) < 3), true, 'The link to the download')
+})
+
+check('still pictures without WebGL 2', { film: true, before: (page) => page.addInitScript(() => { delete window.WebGL2RenderingContext }) }, pictures)
+
+check('still pictures when WebGL 2 is there but does not work', {
+  quiet: /still pictures|WebGL/i,
+  before: (page) => page.addInitScript(() => { const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, ...a) { return kind === 'webgl2' ? null : get.call(this, kind, ...a) } }),
+}, async (page) => {
+  await page.waitForSelector('html.still', { state: 'attached' })
+  await pictures(page)
+})
+
+check('still pictures without script', { film: true, javaScriptEnabled: false }, async (page) => {
+  for (const img of await page.locator('picture img').all()) {
+    await img.scrollIntoViewIfNeeded()
+    yes(await img.isVisible(), 'A picture is hidden')
+  }
+  yes(await page.locator('.player-place img').isVisible(), 'No picture of the app')
+  equal(await page.locator('.reel button, .sound').evaluateAll((all) => all.filter((b) => b.getClientRects().length).length), 0, 'Buttons that do nothing')
+})
+
+/** The live picture alone, without the page in front of it. */
+const worldAlone = async (page) => {
+  const style = await page.addStyleTag({ content: 'main, .bar, .reel { visibility: hidden }' })
+  const picture = await page.locator('.world').screenshot()
+  await style.evaluate((s) => s.remove())
+  return picture
+}
+
+check('graphics that are too slow get less to do, and still draw', {
+  before: (page) =>
+    page.addInitScript(() => {
+      const real = window.requestAnimationFrame.bind(window)
+      window.requestAnimationFrame = (f) => real(() => setTimeout(() => f(performance.now()), 40))
+    }),
+}, async (page) => {
+  await live(page)
+  const wide = () => page.evaluate(() => document.querySelector('.world canvas').width)
+  const before = await wide()
+  for (let i = 0; i < 260 && (await wide()) > 870; i++) {
+    await page.mouse.wheel(0, i % 40 < 20 ? 60 : -60)
+    await page.waitForTimeout(40)
+  }
+  const after = await wide()
+  yes(after < before && after <= 870, `The picture went from ${before} to ${after} pixels across`)
+  // And then the lighter way of drawing.
+  for (let i = 0; i < 200 && !(await page.locator('.world canvas[data-light]').count()); i++) {
+    await page.mouse.wheel(0, i % 40 < 20 ? 60 : -60)
+    await page.waitForTimeout(40)
+  }
+  yes(await page.locator('.world canvas[data-light]').count(), 'It never got the lighter way of drawing')
+  const pictures = []
+  for (const at of ['#memory', '#shapes']) {
+    await page.evaluate((at) => document.querySelector(`.bar a[href="${at}"]`).click(), at)
+    await page.waitForTimeout(2500)
+    pictures.push(await worldAlone(page))
+  }
+  yes(!pictures[0].equals(pictures[1]), 'The picture is frozen')
+  yes(pictures.every((p) => p.length > 100000), `The picture is empty: ${pictures.map((p) => p.length)} bytes`)
+})
+
+const lose = (page, back) =>
+  page.evaluate((back) => {
+    const e = document.querySelector('.world canvas').getContext('webgl2').getExtension('WEBGL_lose_context')
+    e.loseContext()
+    if (back) setTimeout(() => e.restoreContext(), 400)
+  }, back)
+
+check('graphics that come back go on where they were', { path: '#shapes', quiet: /CONTEXT_LOST|context lost/i }, async (page) => {
+  await live(page)
+  await upOn(page, 'nodes')
+  await page.waitForTimeout(1200)
+  const before = await worldAlone(page)
+  await lose(page, true)
+  await page.waitForTimeout(3500)
+  equal(await page.evaluate(() => document.documentElement.classList.contains('live')), true, 'Live')
+  const after = await worldAlone(page)
+  // Two pictures of the same moment are as large as each other.
+  yes(Math.abs(after.length / before.length - 1) < 0.02, `The picture is another: ${before.length} and ${after.length} bytes`)
+})
+
+check('graphics that stay away leave still pictures, at the same place', { path: '#shapes', quiet: /CONTEXT_LOST|context lost|still pictures/i }, async (page) => {
+  await live(page)
+  await upOn(page, 'nodes')
+  await lose(page, false)
+  await page.waitForSelector('html.still', { timeout: 9000, state: 'attached' })
+  equal(await page.evaluate(() => Math.abs(document.querySelector('[data-beat=nodes]').getBoundingClientRect().top) < 3), true, 'The place')
+  await pictures(page)
+})
+
 // The words
 
 const STORY = ['landing', 'int', 'copy', 'move', 'write', 'free', 'error', 'nodes', 'list', 'reverse', 'calls', 'table', 'window', 'try', 'made', 'film', 'maker', 'download']

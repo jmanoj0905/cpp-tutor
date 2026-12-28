@@ -2,7 +2,7 @@
  * better picture once nothing does, and then rests. */
 
 import glyphsUrl from '../assets/glyphs.png'
-import { FULL, LIGHT, Renderer } from '../render/renderer'
+import { FULL, LIGHT, type Quality, Renderer } from '../render/renderer'
 import { loadShots } from '../render/shots'
 import { type Block, taller } from '../world/camera'
 import { Follow, ease } from '../world/clock'
@@ -14,6 +14,8 @@ import { Governor } from './governor'
 /** About 1.4 pixels for each CSS pixel on a 1440x900 screen. */
 const PIXELS = 2.6e6
 const FLOOR = 0.6
+/** Seconds the graphics card has to come back after it dropped everything. */
+const GONE = 5
 /** Further than this is a jump, not a scroll. */
 const FAR = 2.5
 
@@ -44,7 +46,10 @@ export class Stage {
   share: () => number = () => 1
   /** Called whenever a new picture is up: where the clock is, and what it shows. */
   drawn: (u: number, state: WorldState) => void = () => {}
+  /** Called when there is nothing to draw with any more. */
+  gone: () => void = () => {}
   private readonly rested: (() => void)[] = []
+  private away = 0
 
   private constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -53,6 +58,28 @@ export class Stage {
   ) {
     this.watch = new ResizeObserver(() => this.redraw())
     this.watch.observe(canvas)
+    canvas.addEventListener('webglcontextlost', this.lost)
+    canvas.addEventListener('webglcontextrestored', this.found)
+  }
+
+  /** A phone takes the graphics card away from a page nobody looks at, and
+   * gives it back later. Then everything has to be made again. */
+  private readonly lost = (e: Event) => {
+    // Without this it never comes back.
+    e.preventDefault()
+    this.canvas.style.visibility = 'hidden'
+    clearInterval(this.away)
+    let waited = 0
+    this.away = window.setInterval(() => {
+      if (!document.hidden && ++waited >= GONE) this.gone()
+    }, 1000)
+  }
+  private readonly found = () => {
+    clearInterval(this.away)
+    this.change(this.renderer.quality).then(
+      () => (this.canvas.style.visibility = ''),
+      () => this.gone(),
+    )
   }
 
   /** Fails without WebGL 2. */
@@ -121,7 +148,10 @@ export class Stage {
 
   destroy(): void {
     cancelAnimationFrame(this.frame)
+    clearInterval(this.away)
     this.watch.disconnect()
+    this.canvas.removeEventListener('webglcontextlost', this.lost)
+    this.canvas.removeEventListener('webglcontextrestored', this.found)
     this.renderer.destroy()
   }
 
@@ -167,7 +197,8 @@ export class Stage {
       this.drawn(this.clock.value, this.state)
       this.shown = 0
       if (moving && this.wasMoving && this.governor.note(gone)) this.stale = true
-      if (this.governor.beaten && this.renderer.quality !== LIGHT) void this.lighten()
+      // Too slow even at the lowest resolution.
+      if (this.governor.beaten && this.renderer.quality !== LIGHT) void this.change(LIGHT)
     } else if (!this.renderer.refine(this.state!, this.pace)) {
       this.pace = gone < 19 ? Math.min(4, this.pace + 1) : Math.max(1, this.pace - 1)
     } else if (this.shown < 1 && this.renderer.quality.still) {
@@ -181,12 +212,15 @@ export class Stage {
     this.frame = requestAnimationFrame(this.tick)
   }
 
-  /** For a graphics card that is too slow even at the lowest resolution. */
-  private async lighten(): Promise<void> {
-    const light = new Renderer(this.canvas, LIGHT, this.glyphs)
+  /** Draws with a new renderer from here on. */
+  private async change(quality: Quality): Promise<void> {
+    const next = new Renderer(this.canvas, quality, this.glyphs)
     this.governor.beaten = false
-    await light.ready()
-    this.renderer = light
+    await next.ready()
+    if (!this.renderer.lost) this.renderer.release()
+    this.renderer = next
+    next.resize(this.canvas.width, this.canvas.height)
+    this.canvas.toggleAttribute('data-light', quality === LIGHT)
     this.resized = 0
     if (this.shots) void this.dress()
     this.redraw()

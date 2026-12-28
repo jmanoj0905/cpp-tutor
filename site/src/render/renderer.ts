@@ -231,7 +231,8 @@ export class Renderer {
     }
   }
 
-  private release(): void {
+  /** Lets go of everything that is as large as the picture. */
+  release(): void {
     this.live_?.destroy()
     this.half?.forEach((t) => t.destroy())
     this.blooms.forEach((t) => t.destroy())

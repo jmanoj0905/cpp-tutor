@@ -153,6 +153,12 @@ async function raise(): Promise<void> {
   stage.panel = panel
   stage.words = room
   stage.share = () => screenBox.clientHeight / $('.world canvas').clientHeight
+  stage.gone = () => {
+    console.warn('The page goes on with still pictures: the graphics card is gone.')
+    stage?.destroy()
+    stage = null
+    tell({ type: 'lost' })
+  }
   stage.drawn = (u, world) => {
     place.classList.toggle('behind', !tall.matches && u < HANDED_OVER && u > 12)
     if (loud) sound?.drawn(world)
