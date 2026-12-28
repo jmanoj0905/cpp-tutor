@@ -209,3 +209,16 @@ fn index_marks_are_on_until_turned_off() {
     let off: Settings = serde_json::from_str(r#"{"indexMarks":false}"#).unwrap();
     assert!(!off.index_marks);
 }
+
+#[test]
+fn a_window_larger_than_the_screen_fills_it_instead() {
+    use cpp_tutor_app::settings::overflows;
+    use eframe::egui::{pos2, vec2, Rect};
+    let at = |x, y, w, h| Rect::from_min_size(pos2(x, y), vec2(w, h));
+    let laptop = vec2(1366., 768.);
+    assert!(overflows(at(0., 0., 1366., 799.), laptop));
+    assert!(overflows(at(40., 40., 1400., 600.), laptop));
+    // As tall as the screen, under the taskbar.
+    assert!(overflows(at(0., 0., 1200., 768.), laptop));
+    assert!(!overflows(at(240., 75., 1440., 931.), vec2(1920., 1080.)));
+}

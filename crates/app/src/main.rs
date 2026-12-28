@@ -4,7 +4,7 @@ mod drive;
 mod grid;
 mod shot;
 use cpp_tutor_app::{
-    settings::{Settings, MIN_WINDOW},
+    settings::{overflows, Settings, MIN_WINDOW},
     state::AppState,
     views::{editor_pane::Editor, root},
 };
@@ -14,6 +14,8 @@ struct Tutor {
     state: AppState,
     editor: Editor,
     automation: shot::Automation,
+    /// Whether the new window has yet to be found small enough for the screen.
+    unplaced: bool,
     #[cfg(target_os = "macos")]
     menu: Option<cpp_tutor_app::menu::MenuBar>,
 }
@@ -32,6 +34,7 @@ impl eframe::App for Tutor {
         if !self.automation.active() {
             self.state.closing()
         }
+        self.place(ctx);
         root::show(ctx, &mut self.state, &mut self.editor);
         self.state.window(ctx);
         self.state.autosave(ctx);
@@ -42,6 +45,20 @@ impl eframe::App for Tutor {
     }
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
         self.automation.raw_input(raw)
+    }
+}
+impl Tutor {
+    /// Windows opens a window as large as asked for, its lower end with the
+    /// step controls off a small screen. Such a window fills the screen.
+    fn place(&mut self, ctx: &Context) {
+        let place = ctx.input(|i| i.viewport().outer_rect.zip(i.viewport().monitor_size));
+        let Some((window, screen)) = place.filter(|_| self.unplaced) else {
+            return;
+        };
+        self.unplaced = false;
+        if overflows(window, screen) {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(true))
+        }
     }
 }
 /// The window's icon. A Mac takes it from the bundle: an empty one keeps
@@ -88,6 +105,7 @@ fn main() -> eframe::Result<()> {
             .with_title_shown(false)
             .with_active(!test),
         persist_window: false,
+        centered: cfg!(windows),
         ..Default::default()
     };
     options.wgpu_options.present_mode = wgpu::PresentMode::AutoNoVsync;
@@ -136,6 +154,7 @@ fn main() -> eframe::Result<()> {
                 state,
                 editor: Editor::default(),
                 automation,
+                unplaced: cfg!(windows) && !test,
                 // Scripted runs (dumps, benches) keep the default menu.
                 #[cfg(target_os = "macos")]
                 menu: (!test).then(|| cpp_tutor_app::menu::MenuBar::install(ctx)),

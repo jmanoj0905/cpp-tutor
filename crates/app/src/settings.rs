@@ -71,6 +71,13 @@ impl From<Language> for runner::Lang {
 }
 /// The smallest window, which a remembered size is held to.
 pub const MIN_WINDOW: [f32; 2] = [740., 480.];
+/// Room for the taskbar of Windows.
+const TASKBAR: f32 = 48.;
+
+/// Whether a window has no room on a screen this large beside the taskbar.
+pub fn overflows(window: eframe::egui::Rect, screen: eframe::egui::Vec2) -> bool {
+    window.width() > screen.x || window.height() > screen.y - TASKBAR
+}
 /// How many files the start screen offers to open again.
 const RECENT_FILES: usize = 6;
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
