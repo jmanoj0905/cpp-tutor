@@ -1,32 +1,31 @@
 Step through C17 and C++17 programs on your Mac and see the stack, heap, pointers, output and memory errors.
 
-## What's new in 0.3.0
+## What's new in 0.4.0
 
-This release makes arrays, containers, lists, graphs and calls much easier to read, and records programs that 0.2.1 could not.
+This release fixes what got in a learner's way in 73 practice programs, and makes the window calmer.
 
-**See where your variables point**
-- Arrays show the names of the variables that point into them, such as `l`, `r`, `mid` or `i`. The rows and columns of tables do too.
-- An array used as a stack shows its `top` in every function.
-- To turn the names off, choose *Mark indices on arrays* in the command palette.
+**A calmer window**
+- The title bar holds the name and the Visualize button. The file, the language and Open are in the menu bar.
+- Functions that wait for a call stay open until you fold them.
+- Every variable starts as a plain array or list. Press its `dp` button to see a DP table.
+- Lists inside lists take one row each, pairs read `(1, 4)`, and a string is shown as its text.
+- **Esc** no longer leaves the run. **⌘ E** goes back to your code.
 
-**More programs work**
-- Programs that read input get an input field. The app says when a program read past the end of what you typed.
-- Programs that start threads finish recording.
+**Values you can trust**
+- A variable declared inside a loop says "not set yet" in each round until its line has run, instead of showing the value of the round before.
+- In `for (auto i : a)`, `i` is no longer drawn as an index into the array.
+- What has no value yet is never marked as changed, and a function's closing brace is a step only when the function ends.
+- Variables that the compiler makes are hidden.
 
-**Clearer memory**
-- Containers inside containers show all they hold, also while a loop goes through them.
-- When a set, map or heap changes, only the new item lights up, not everything that moved.
-- The variable a function returns shows while the function runs. A variable whose line has not run yet says "not set yet".
-- `auto [a, b]` shows `a` and `b` as variables.
+**Clearer trees and graphs**
+- **Fit** always shows the whole call tree, and names the running call below it.
+- Trees in the heap shrink until all of them show. The end of a word in a trie has a double border.
+- In the Graph tab, only the nodes the running function works on are yellow.
 
-**Clearer lists, graphs and calls**
-- Doubly linked and multilevel lists are drawn as lists, in rows that fit the pane. Trie nodes show their letters.
-- The Graph tab keeps to one subject for the whole run and marks the node, cell or edge your program is at.
-- Calls are labelled with the values they were given instead of addresses.
-- A big call tree opens on the current call, at a size you can read.
-- The table view is offered only where a program works a table out.
-
-**Faster:** many long programs with large containers are ready sooner. Near the limit of 200,000 steps they can still take 10 to 30 seconds. You can step through the program meanwhile.
+**Plainer messages**
+- When your code uses something from C++20 or C++23, such as `contains` on a set, the compile error says that cpp-tutor compiles C++17.
+- A run that ends early says how: no value returned, an impossible division, or a program that gave up.
+- When `main` finishes, the heap says how many blocks were never freed.
 
 **Updating from an older version:** quit the app, run the `docker rmi` command under Remove to free the old recorder (about 650 MB), then replace the app. The new version downloads its own recorder on the first run. Run the command before you open the new version: it removes every version of the recorder, the new one too.
 
