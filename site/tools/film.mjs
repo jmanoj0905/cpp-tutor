@@ -7,7 +7,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { mkdirSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { bench, site } from './bench.mjs'
 
@@ -38,21 +38,39 @@ const ffmpeg = (options, input) =>
     input?.(p.stdin)
   })
 
-async function render(cut) {
-  const [width, height] = SIZE[cut].map((n) => (draft ? n / 3 : n))
-  const samples = draft ? 6 : 72
-  const { page, close } = await bench('lab.html?quality=best', { width: 640, height: 640 })
-  // Frames come in here one at a time and go out to ffmpeg.
-  let take
+/** The bench's page, and a place where it leaves what it made. */
+async function lab(query, take) {
+  const { page, close } = await bench(`lab.html${query}`, { width: 640, height: 640 })
   const server = createServer((request, response) => {
     const parts = []
     request.on('data', (p) => parts.push(p))
     request.on('end', () => take(Buffer.concat(parts)).then(() => response.end()))
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  await page.waitForSelector('html[data-ready]', { timeout: 60000, state: 'attached' })
+  return { page, url: `http://127.0.0.1:${server.address().port}/`, close: () => (server.close(), close()) }
+}
+
+/** The sound is worked out from the wide film. The tall one has the same times. */
+async function sound() {
+  let heard
+  const { page, url, close } = await lab('', async (bytes) => void (heard = bytes))
   try {
-    await page.waitForSelector('html[data-ready]', { timeout: 60000, state: 'attached' })
-    const film = await page.evaluate(([w, h]) => (lab.size(w, h), lab.film), [width, height])
+    const rate = await page.evaluate((url) => window.lab.sound('wide', url), url)
+    await ffmpeg(['-f', 'f32le', '-ar', `${rate}`, '-ac', '2', '-i', '-', '-c:a', 'pcm_s24le', `${work}/sound.wav`], (stdin) => stdin.end(heard))
+  } finally {
+    await close()
+  }
+}
+
+async function render(cut) {
+  const [width, height] = SIZE[cut].map((n) => (draft ? n / 3 : n))
+  const samples = draft ? 6 : 72
+  // Frames come in here one at a time and go out to ffmpeg.
+  let take
+  const { page, url, close } = await lab('?quality=best', (frame) => take(frame))
+  try {
+    const film = await page.evaluate(([w, h]) => (window.lab.size(w, h), window.lab.film), [width, height])
     const fps = draft ? 30 : film.fps
     const frames = Math.round(film.seconds * fps)
     const from = Date.now()
@@ -67,10 +85,10 @@ async function render(cut) {
         for (let i = 0; i < frames; i++) {
           await page.evaluate(
             ([t, cut, samples, shutter, grain, url]) => {
-              lab.frame(t, cut, samples, shutter, grain)
-              return lab.send(url)
+              window.lab.frame(t, cut, samples, shutter, grain)
+              return window.lab.send(url)
             },
-            [i / fps, cut, samples, SHUTTER / fps, GRAIN, `http://127.0.0.1:${server.address().port}/`],
+            [i / fps, cut, samples, SHUTTER / fps, GRAIN, url],
           )
           if (i % 60 === 59 || i === frames - 1) console.log(`${cut} ${i + 1}/${frames}  ${((Date.now() - from) / 1000).toFixed(0)} s`)
         }
@@ -78,17 +96,14 @@ async function render(cut) {
       },
     )
   } finally {
-    server.close()
     await close()
   }
 }
 
 async function encode(cut) {
   const master = `${work}/${cut}.mkv`
-  const track = `${work}/sound.wav`
-  const sound = existsSync(track)
-  const inputs = ['-i', master, ...(sound ? ['-i', track, '-map', '0:v', '-map', '1:a'] : [])]
-  const common = [...(sound ? ['-c:a', 'aac', '-b:a', '128k', '-shortest'] : ['-an']), '-movflags', '+faststart']
+  const inputs = ['-i', master, '-i', `${work}/sound.wav`, '-map', '0:v', '-map', '1:a']
+  const common = ['-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart']
   const to = (format) => ['-vf', `scale=flags=lanczos+accurate_rnd,format=${format},${COLOR}`]
   await ffmpeg([...inputs, ...to('yuv420p'), '-c:v', 'libx264', '-preset', 'veryslow', '-profile:v', 'high', '-crf', '21', '-g', '120', ...common, `${out}/${cut}.mp4`])
   await ffmpeg([
@@ -102,6 +117,7 @@ async function encode(cut) {
   for (const f of [`${cut}.mp4`, `${cut}-av1.mp4`, `${cut}.webp`]) console.log(f, `${(statSync(`${out}/${f}`).size / 1e6).toFixed(2)} MB`)
 }
 
+if (!draft) await sound()
 for (const cut of cuts) {
   if (!again) await render(cut)
   if (!draft) await encode(cut)

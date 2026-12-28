@@ -37,8 +37,8 @@ export class Stage {
   private shots = false
   /** Where on the screen the page's own player is, for the window to go to. */
   panel: () => Panel | undefined = () => undefined
-  /** Called with where the clock is whenever a new picture is up. */
-  drawn: (u: number) => void = () => {}
+  /** Called whenever a new picture is up: where the clock is, and what it shows. */
+  drawn: (u: number, state: WorldState) => void = () => {}
   private readonly rested: (() => void)[] = []
 
   private constructor(
@@ -155,7 +155,7 @@ export class Stage {
       for (const p of parts) p.step(dt)
       this.state = worldAt(this.clock.value, this.renderer.aspect, { x: this.x.value, y: this.y.value, force: this.force.value }, this.panel())
       this.renderer.live(this.state)
-      this.drawn(this.clock.value)
+      this.drawn(this.clock.value, this.state)
       this.shown = 0
       if (moving && this.wasMoving && this.governor.note(gone)) this.stale = true
       if (this.governor.beaten && this.renderer.quality !== LIGHT) void this.lighten()

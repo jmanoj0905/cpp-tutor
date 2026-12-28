@@ -6,6 +6,7 @@ import { FILM } from './film/cues'
 import { type FilmState, filmState } from './film/timeline'
 import { BEST, FULL, LIGHT, Renderer } from './render/renderer'
 import { loadShots } from './render/shots'
+import { filmTrack } from './sound/film'
 import { type Cut, landing } from './world/landing'
 import type { WorldState } from './world/state'
 import { worldAt } from './world/story'
@@ -48,6 +49,15 @@ const lab = {
   /** One frame of the film, the shutter open for `shutter` seconds. */
   frame(t: number, cut: Cut, samples: number, shutter: number, grain: number): void {
     renderer.film((at) => filmState(Math.max(at, 0), cut), t, t < FILM.join ? shutter : 0, samples, (target ??= renderer.filmTarget()), grain)
+  },
+  /** The film's sound: both sides, one number after the other. */
+  async sound(cut: Cut, url: string): Promise<number> {
+    const track = await filmTrack(cut)
+    const [l, r] = [track.getChannelData(0), track.getChannelData(1)]
+    const both = new Float32Array(l.length * 2)
+    for (let i = 0; i < l.length; i++) both.set([l[i]!, r[i]!], i * 2)
+    await fetch(url, { method: 'POST', body: both, mode: 'no-cors' })
+    return track.sampleRate
   },
   /** Tiles of the field in the last picture. */
   count: (): number => renderer.field.near.count + renderer.field.far.count,

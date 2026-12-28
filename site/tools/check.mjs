@@ -116,6 +116,75 @@ check('links are reached with the keyboard, words and all', {}, async (page) => 
   yes(['Try it here', 'Watch it again', 'Portfolio', 'LinkedIn', 'Read the source'].every((t) => seen.includes(t)), `Only reached ${seen.join(', ')}`)
 })
 
+// Sound
+
+/** Counts what is played, before the page can. */
+const counting = async (page) =>
+  page.addInitScript(() => {
+    window.played = 0
+    window.contexts = []
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...a) {
+      window.played++
+      return start.apply(this, a)
+    }
+    window.AudioContext = class extends AudioContext {
+      constructor(...a) {
+        super(...a)
+        window.contexts.push(this)
+      }
+    }
+  })
+const button = (page) => page.locator('.sound')
+const label = async (page) => [(await button(page).textContent()).trim(), await button(page).getAttribute('aria-pressed')]
+
+check('sound: the page is silent until it is asked for', { before: counting }, async (page) => {
+  await live(page)
+  equal(await label(page), ['Sound off', 'false'], 'The button')
+  await page.mouse.wheel(0, 1500)
+  await page.waitForTimeout(600)
+  equal(await page.evaluate(() => [window.contexts.length, window.played]), [0, 0], 'Contexts made, sounds played')
+})
+
+check('sound: scrolling is heard once it is on, and not once it is off', { before: counting }, async (page) => {
+  await live(page)
+  await button(page).click()
+  equal(await label(page), ['Sound on', 'true'], 'The button')
+  await page.waitForFunction(() => window.contexts[0]?.state === 'running')
+  // The wind runs all the time; what comes on top is what counts.
+  await page.waitForTimeout(500)
+  const before = await page.evaluate(() => window.played)
+  for (let i = 0; i < 30; i++) {
+    await page.mouse.wheel(0, 200)
+    await page.waitForTimeout(30)
+  }
+  const after = await page.evaluate(() => window.played)
+  yes(after - before > 8, `Only ${after - before} sounds on the way`)
+  await button(page).click()
+  equal(await label(page), ['Sound off', 'false'], 'The button after')
+  await page.waitForFunction(() => window.contexts[0].state === 'suspended', null, { timeout: 4000 })
+})
+
+check('sound: the film has some, and hands over to the page', { film: true, before: counting }, async (page) => {
+  await page.waitForFunction(() => document.querySelector('.world video').currentTime > 0.3)
+  equal(await page.evaluate(() => document.querySelector('.world video').muted), true, 'Muted at first')
+  await button(page).click()
+  equal(await page.evaluate(() => document.querySelector('.world video').muted), false, 'Muted after the click')
+  equal((await now(page)).film, true, 'The film goes on')
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => document.querySelector('.world video').paused, null, { timeout: 2000 })
+  equal(await label(page), ['Sound on', 'true'], 'The button after the film')
+})
+
+check('sound: a step in the player is a tile', { path: '#try', before: counting }, async (page) => {
+  await page.waitForSelector('.player .controls span:text("Step")', { timeout: 10000 }).catch(() => {})
+  await button(page).click()
+  await page.waitForTimeout(500)
+  const before = await page.evaluate(() => window.played)
+  await page.getByRole('button', { name: 'Step →' }).click()
+  yes((await page.evaluate(() => window.played)) > before, 'Nothing was heard')
+})
+
 // The run
 
 let failed = 0

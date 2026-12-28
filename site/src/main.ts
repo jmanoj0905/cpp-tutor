@@ -5,8 +5,10 @@ import { type Signal, next, opening, screen } from './page/boot'
 import { Film, TALL } from './page/film'
 import { bringPlayer } from './page/player'
 import { type Rest, clockAt, measure, scrollFor } from './page/scroll'
+import type { Sound } from './page/sound'
 import type { Stage } from './page/stage'
 import { Words } from './page/words'
+import type { Tone } from './sound/voices'
 import { HANDED_OVER, type Panel } from './world/scenes/window'
 
 const html = document.documentElement
@@ -26,6 +28,7 @@ const film = new Film($('.world video'), $('.caption'), tell, () => {
   if (arrived) return
   arrived = true
   update()
+  if (loud) sound?.arrive()
 })
 
 function tell(signal: Signal): void {
@@ -68,7 +71,33 @@ function update(): void {
   // The window and the player pass under the bar.
   html.classList.toggle('under', u > (tall.matches ? 12.35 : 12.9) && u < 13.85)
   stage?.to(u)
+  // The film brings its own sound, up to the page's words.
+  sound?.day(state.phase === 'film' && !arrived ? null : (html.dataset.tone as Tone))
 }
+
+const button = $('.sound')
+let loud = false
+let sound: Sound | null = null
+let speaker: AudioContext | null = null
+/** Only ever from a click: nothing else may start sound. */
+async function listenTo(on: boolean): Promise<void> {
+  loud = on
+  film.loud = on
+  button.setAttribute('aria-pressed', String(on))
+  button.lastElementChild!.textContent = on ? ' on' : ' off'
+  if (!speaker) {
+    speaker = new AudioContext()
+    void speaker.resume()
+    const { Sound } = await import('./page/sound')
+    sound = new Sound(speaker)
+    update()
+  }
+  sound?.turn(loud)
+}
+button.addEventListener('click', () => {
+  listenTo(!loud).catch((e) => console.warn('The page stays silent.', e))
+})
+document.addEventListener('visibilitychange', () => loud && sound?.turn(!document.hidden))
 
 function layout(): void {
   rests = measure(beats, innerHeight)
@@ -101,7 +130,10 @@ async function raise(): Promise<void> {
     return
   }
   stage.panel = panel
-  stage.drawn = (u) => place.classList.toggle('behind', !tall.matches && u < HANDED_OVER && u > 12)
+  stage.drawn = (u, world) => {
+    place.classList.toggle('behind', !tall.matches && u < HANDED_OVER && u > 12)
+    if (loud) sound?.drawn(world)
+  }
   stage.cut(clockAt(rests, scrollY))
   // The film hands over to a finished picture. Whoever skips it is not kept waiting.
   if (state.phase === 'film') await Promise.race([stage.rest(), leaving])
@@ -118,7 +150,12 @@ let brought = false
 function bring(): void {
   if (brought) return
   brought = true
-  bringPlayer(place).catch((e) => {
+  let opened = false
+  bringPlayer(place, (bad) => {
+    // Its first step is not the visitor's.
+    if (opened && loud) sound?.step(bad)
+    opened = true
+  }).catch((e) => {
     console.warn('The player did not load.', e)
     place.textContent = 'The player did not load. Reload the page to try again.'
   })
@@ -192,7 +229,7 @@ for (const b of document.querySelectorAll('.replay')) {
     scrollTo({ top: 0, behavior: 'instant' })
     arrived = false
     tell({ type: 'replay' })
-    void film.play(false)
+    void film.play()
   })
 }
 html.classList.add('ready')
@@ -201,7 +238,7 @@ if (import.meta.env.DEV) Object.assign(window, { site: { go: (u: number) => scro
 if (state.phase === 'film') {
   // The film's first pictures go first.
   $('.world video').addEventListener('playing', () => void raise(), { once: true })
-  void film.play(false)
+  void film.play()
 } else {
   listen()
   void raise()

@@ -34,7 +34,12 @@ export class Film {
     return this.video.currentTime
   }
 
-  async play(sound: boolean): Promise<void> {
+  /** Whether it is heard. Turning it on takes a click. */
+  set loud(on: boolean) {
+    this.video.muted = !on
+  }
+
+  async play(): Promise<void> {
     const { video } = this
     this.watch()
     if (!video.src) {
@@ -43,8 +48,8 @@ export class Film {
       video.src = await source(cut)
     }
     video.preload = 'auto'
+    video.volume = 1
     video.currentTime = 0
-    video.muted = !sound
     try {
       await video.play()
     } catch {
@@ -53,12 +58,20 @@ export class Film {
     }
   }
 
-  /** Stands on its last picture. */
+  /** Fades out, and stands on its last picture. */
   leave(): void {
+    const { video } = this
     clearInterval(this.timer)
-    cancelAnimationFrame(this.frame)
-    this.video.pause()
     this.say('')
+    const from = performance.now()
+    const fade = () => {
+      const left = 1 - (performance.now() - from) / 260
+      if (video.muted || left <= 0) return video.pause()
+      video.volume = left
+      this.frame = requestAnimationFrame(fade)
+    }
+    cancelAnimationFrame(this.frame)
+    fade()
   }
 
   private watch(): void {
