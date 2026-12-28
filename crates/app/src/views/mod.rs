@@ -24,3 +24,4 @@ pub mod stdout_pane;
 mod topbar;
 pub mod ub_pane;
 pub mod vcr;
+pub mod window_menu;

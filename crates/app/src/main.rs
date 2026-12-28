@@ -1,3 +1,5 @@
+// No console window beside the app's own.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod drive;
 mod grid;
 mod shot;
@@ -42,22 +44,24 @@ impl eframe::App for Tutor {
         self.automation.raw_input(raw)
     }
 }
+/// The window's icon. A Mac takes it from the bundle: an empty one keeps
+/// eframe from setting its own.
+fn icon() -> IconData {
+    if cfg!(target_os = "macos") {
+        return IconData::default();
+    }
+    let png = include_bytes!("../assets/icon/logo-256.png");
+    eframe::icon_data::from_png_bytes(png).expect("a valid icon")
+}
+
 fn main() -> eframe::Result<()> {
     let start = Instant::now();
-    // Finder launches do not inherit the interactive shell's PATH.
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = std::path::PathBuf::from(home);
-        let mut paths: Vec<_> =
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-        paths.extend([
-            "/opt/homebrew/bin".into(),
-            "/usr/local/bin".into(),
-            home.join(".docker/bin"),
-            home.join(".orbstack/bin"),
-        ]);
-        if let Ok(path) = std::env::join_paths(paths) {
-            std::env::set_var("PATH", path)
-        }
+    // An app started from the desktop does not have the shell's PATH.
+    let mut paths: Vec<_> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    paths.extend(runner::docker_dirs());
+    if let Ok(path) = std::env::join_paths(paths) {
+        std::env::set_var("PATH", path)
     }
     let automation = shot::Automation::parse(start);
     let test = automation.active();
@@ -72,8 +76,9 @@ fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: ViewportBuilder::default()
-            // Empty: keep the bundle's icon, not eframe's stock one.
-            .with_icon(IconData::default())
+            .with_icon(icon())
+            // Linux finds the icon and the name in the .desktop file by this.
+            .with_app_id("cpp-tutor")
             .with_inner_size(size)
             .with_min_inner_size(if test { size } else { MIN_WINDOW })
             .with_resizable(!test)

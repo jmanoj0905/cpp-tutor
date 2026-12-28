@@ -1,6 +1,6 @@
 use super::{
     ask, code_pane, divider, editor_pane::Editor, errors, help, input_pane, palette, start, topbar,
-    vcr,
+    vcr, window_menu,
 };
 use crate::{
     keymap::*,
@@ -24,6 +24,11 @@ fn pane(ui: &mut Ui, r: Rect, id: &str) -> Ui {
     child
 }
 fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
+    if window_menu::is_open(ctx)
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, eframe::egui::Key::Escape))
+    {
+        window_menu::close(ctx)
+    }
     // What the focused editor or find bar takes first, as CodeMirror's
     // keymap (and the browser's find bar) does before the window's
     // listener: Esc with a list open or text selected, Shift-Cmd-K
@@ -47,6 +52,7 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
             ),
     };
     let mut actions = vec![];
+    let mut menu = None;
     ctx.input_mut(|i| {
         i.events.retain(|e| {
             let Event::Key {
@@ -59,6 +65,15 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
             else {
                 return true;
             };
+            if s.window_menus {
+                if let Some(id) = menu_key(*key, m) {
+                    if !repeat {
+                        menu = Some(id)
+                    }
+                    return false;
+                }
+            }
+            let (meta, ctrl) = held(m, !s.window_menus);
             let key = match key {
                 Key::ArrowLeft => "ArrowLeft",
                 Key::ArrowRight => "ArrowRight",
@@ -81,14 +96,14 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
             };
             let d = KeyDescriptor {
                 key,
-                meta: m.mac_cmd,
-                ctrl: m.ctrl,
+                meta,
+                ctrl,
                 shift: m.shift,
                 alt: m.alt,
                 repeat: *repeat,
                 prevented: match key {
                     "Escape" => find || editor_escape,
-                    "k" => source && m.shift && m.mac_cmd,
+                    "k" => source && m.shift && meta,
                     _ => false,
                 },
             };
@@ -103,6 +118,10 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
             }
         })
     });
+    if let Some(id) = menu.filter(|id| crate::menu::enabled(id, s)) {
+        window_menu::close(ctx);
+        s.menu(id)
+    }
     for (a, escape) in actions {
         // Esc takes what is open first; ⌘E means the run.
         if escape && matches!(a, Action::Stop | Action::Dismiss) {
@@ -165,9 +184,13 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 };
                 let bar = Rect::from_min_size(area.min, vec2(area.width(), 45.));
                 ui.painter().rect_filled(bar, 0., fill);
+                let get = status.get_docker();
                 let mut banner = pane(
                     ui,
-                    Rect::from_min_max(bar.min + vec2(14., 5.), bar.max - vec2(100., 2.)),
+                    Rect::from_min_max(
+                        bar.min + vec2(14., 5.),
+                        bar.max - vec2(if get.is_some() { 204. } else { 100. }, 2.),
+                    ),
                     "banner",
                 );
                 let font = FontSpec::ui_mono(&banner);
@@ -191,6 +214,13 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                     )
                 {
                     s.retry()
+                }
+                if let Some(url) = get {
+                    let at = Rect::from_min_size(bar.right_top() + vec2(-188., 7.), vec2(96., 30.));
+                    let id = || "env.get".into();
+                    if scene::button(ui, &mut s.scene, id, at, "Get Docker", None) {
+                        ctx.open_url(OpenUrl::new_tab(url))
+                    }
                 }
                 area.min.y += 45.;
             }

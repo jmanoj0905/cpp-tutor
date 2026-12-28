@@ -7,7 +7,6 @@ use runner::{
     WarmContainer,
 };
 use std::cell::RefCell;
-use std::os::unix::fs::FileExt;
 use std::time::{Duration, Instant};
 use tracelog::{LogReader, Record};
 
@@ -41,7 +40,7 @@ fn steps(log: &[u8]) -> (usize, bool) {
 
 fn prefix(g: &Growth) -> Vec<u8> {
     let mut buf = vec![0; g.available as usize];
-    g.files.log.read_exact_at(&mut buf, 0).unwrap();
+    runner::read_exact_at(&g.files.log, &mut buf, 0).unwrap();
     buf
 }
 

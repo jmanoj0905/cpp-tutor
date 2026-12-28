@@ -37,6 +37,45 @@ pub enum Answer {
 /// How long the clipboard may take to answer.
 const CLIPBOARD: Duration = Duration::from_millis(1500);
 
+/// How a file writes its text, kept through opening and saving: the editor
+/// and the compiler's columns only know plain `\n` lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Form {
+    /// Lines end in `\r\n`, as many Windows editors write them.
+    crlf: bool,
+    /// It starts with a byte order mark.
+    bom: bool,
+}
+impl Form {
+    const BOM: char = '\u{feff}';
+    /// The text of a file, and its form. A file that mixes line ends is
+    /// left as it is.
+    fn read(text: &str) -> (Form, String) {
+        let plain = text.strip_prefix(Self::BOM);
+        let (bom, text) = (plain.is_some(), plain.unwrap_or(text));
+        let ends = text.matches('\n').count();
+        let crlf = ends > 0 && text.matches("\r\n").count() == ends;
+        let source = if crlf {
+            text.replace("\r\n", "\n")
+        } else {
+            text.to_owned()
+        };
+        (Form { crlf, bom }, source)
+    }
+    fn write(self, source: &str) -> String {
+        let text = if self.crlf {
+            source.replace('\n', "\r\n")
+        } else {
+            source.to_owned()
+        };
+        if self.bom {
+            format!("{}{text}", Self::BOM)
+        } else {
+            text
+        }
+    }
+}
+
 /// Replaces the file in one go, so that a full disk costs neither version.
 fn write_whole(path: &Path, text: &[u8]) -> io::Result<()> {
     // Through a link, to the file itself.
@@ -176,12 +215,14 @@ impl AppState {
     /// Whether the open file no longer holds what was read from it or last
     /// saved to it.
     fn changed_elsewhere(&self, path: &Path) -> bool {
-        fs::read(path)
-            .is_ok_and(|now| now != self.saved.as_bytes() && now != self.source.as_bytes())
+        fs::read(path).is_ok_and(|now| {
+            let now = std::str::from_utf8(&now).map(|text| Form::read(text).1);
+            now.map_or(true, |now| now != self.saved && now != self.source)
+        })
     }
     /// False when it could not be written; the reason is on screen.
     pub fn save_file(&mut self, path: &Path) -> bool {
-        if let Err(e) = write_whole(path, self.source.as_bytes()) {
+        if let Err(e) = write_whole(path, self.form.write(&self.source).as_bytes()) {
             self.error = Some(format!("Could not save {} · {e}", path.display()));
             return false;
         }
@@ -217,8 +258,10 @@ impl AppState {
     }
     pub fn open_file(&mut self, path: &Path) {
         match fs::read_to_string(path) {
-            Ok(source) => {
+            Ok(text) => {
+                let (form, source) = Form::read(&text);
                 self.replace(source, Lang::from_path(path));
+                self.form = form;
                 self.path = Some(path.to_owned());
                 self.settings.remember_file(path);
                 self.edited()
@@ -262,6 +305,7 @@ impl AppState {
         self.stdin.clear();
         self.lang = lang;
         self.path = None;
+        self.form = Form::default();
         self.suggested = None;
         self.error = None;
         self.old_errors = None;

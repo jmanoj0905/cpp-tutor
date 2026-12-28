@@ -274,11 +274,20 @@ fn every_shown_shortcut_runs_its_command() {
     // Keys only the menu bar has.
     let menu = ["open", "save", "save-as", "quit"];
     for (id, shown) in SHORTCUTS.iter().flat_map(|s| s.keys) {
+        // Elsewhere the keys are written out: Ctrl+Shift+S.
+        let mac = shown
+            .replace("Ctrl+Shift+", "⇧⌘")
+            .replace("Ctrl+", "⌘")
+            .replace("Shift+", "⇧");
         if menu.contains(id) {
-            assert!(cpp_tutor_app::menu::accelerator(id).is_some(), "{id}");
+            if MAC {
+                assert!(cpp_tutor_app::menu::accelerator(id).is_some(), "{id}");
+            } else {
+                assert!(shown.starts_with("Ctrl+"), "{id}");
+            }
             continue;
         }
-        let (mut name, mut e) = (*shown, key(""));
+        let (mut name, mut e) = (mac.as_str(), key(""));
         while let Some(c) = name.chars().next().filter(|c| "⌘⇧".contains(*c)) {
             match c {
                 '⌘' => e.meta = true,
@@ -308,4 +317,26 @@ fn every_shown_shortcut_runs_its_command() {
         tip("Remove all breakpoints", "clear-bp"),
         "Remove all breakpoints"
     );
+}
+
+#[test]
+fn the_key_for_commands_is_command_on_a_mac_and_ctrl_elsewhere() {
+    use eframe::egui::{Key, Modifiers};
+    let command = Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+    let ctrl = Modifiers::CTRL;
+    assert_eq!(held(&command, true), (true, false));
+    assert_eq!(held(&ctrl, true), (false, true));
+    assert_eq!(held(&(ctrl | Modifiers::COMMAND), false), (true, false));
+    assert_eq!(held(&Modifiers::SHIFT, false), (false, false));
+    assert_eq!(menu_key(Key::S, &ctrl), Some("save"));
+    assert_eq!(
+        menu_key(Key::S, &(ctrl | Modifiers::SHIFT)),
+        Some("save-as")
+    );
+    assert_eq!(menu_key(Key::S, &(ctrl | Modifiers::ALT)), None);
+    assert_eq!(menu_key(Key::S, &Modifiers::NONE), None);
 }

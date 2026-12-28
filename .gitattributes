@@ -1,0 +1,7 @@
+# The recorder's scripts, the examples and the fixtures need plain line ends,
+# also in a checkout on Windows.
+* text=auto eol=lf
+*.gz binary
+*.ico binary
+*.icns binary
+*.car binary

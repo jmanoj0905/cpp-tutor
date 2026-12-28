@@ -1,3 +1,42 @@
+/// The keys of a Mac. Elsewhere Ctrl does what ⌘ does there, and Shift is
+/// written out.
+pub const MAC: bool = cfg!(target_os = "macos");
+
+/// Names a key for this computer.
+const fn on(mac: &'static str, other: &'static str) -> &'static str {
+    if MAC {
+        mac
+    } else {
+        other
+    }
+}
+
+/// Whether the key that commands are given with is held (⌘ on a Mac, Ctrl
+/// elsewhere), and whether a Mac's own Ctrl is.
+pub fn held(m: &eframe::egui::Modifiers, mac: bool) -> (bool, bool) {
+    if mac {
+        (m.mac_cmd || m.command, m.ctrl)
+    } else {
+        (m.ctrl || m.command || m.mac_cmd, false)
+    }
+}
+
+/// A command only the menus have a key for, where the window draws them
+/// itself: a Mac's menu bar listens for its own.
+pub fn menu_key(key: eframe::egui::Key, m: &eframe::egui::Modifiers) -> Option<&'static str> {
+    use eframe::egui::Key;
+    if !held(m, false).0 || m.alt {
+        return None;
+    }
+    match (key, m.shift) {
+        (Key::O, false) => Some("open"),
+        (Key::S, false) => Some("save"),
+        (Key::S, true) => Some("save-as"),
+        (Key::Q, false) => Some("quit"),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct KeyDescriptor<'a> {
     pub key: &'a str,
@@ -57,7 +96,7 @@ pub struct Shortcut {
 pub const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         does: "Visualize",
-        keys: &[("visualize", "⌘Enter")],
+        keys: &[("visualize", on("⌘Enter", "Ctrl+Enter"))],
     },
     Shortcut {
         does: "Step forward / back",
@@ -69,7 +108,10 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         does: "Next / previous breakpoint",
-        keys: &[("next-hit", "⇧→"), ("prev-hit", "⇧←")],
+        keys: &[
+            ("next-hit", on("⇧→", "Shift+→")),
+            ("prev-hit", on("⇧←", "Shift+←")),
+        ],
     },
     Shortcut {
         does: "First / last step",
@@ -77,7 +119,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         does: "Back to the code",
-        keys: &[("stop", "⌘E")],
+        keys: &[("stop", on("⌘E", "Ctrl+E"))],
     },
     Shortcut {
         does: "Close a popup, or stop recording",
@@ -89,23 +131,27 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         does: "Open / save / save as",
-        keys: &[("open", "⌘O"), ("save", "⌘S"), ("save-as", "⇧⌘S")],
+        keys: &[
+            ("open", on("⌘O", "Ctrl+O")),
+            ("save", on("⌘S", "Ctrl+S")),
+            ("save-as", on("⇧⌘S", "Ctrl+Shift+S")),
+        ],
     },
     Shortcut {
         does: "All commands / this help",
-        keys: &[("palette", "⌘K"), ("help", "?")],
+        keys: &[("palette", on("⌘K", "Ctrl+K")), ("help", "?")],
     },
     Shortcut {
         does: "Bigger / smaller / normal text",
         keys: &[
-            ("font-bigger", "⌘+"),
-            ("font-smaller", "⌘-"),
-            ("font-reset", "⌘0"),
+            ("font-bigger", on("⌘+", "Ctrl++")),
+            ("font-smaller", on("⌘-", "Ctrl+-")),
+            ("font-reset", on("⌘0", "Ctrl+0")),
         ],
     },
     Shortcut {
         does: "Quit",
-        keys: &[("quit", "⌘Q")],
+        keys: &[("quit", on("⌘Q", "Ctrl+Q"))],
     },
 ];
 /// The keys of a command, as shown (empty: it has none).

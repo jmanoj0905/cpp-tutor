@@ -142,10 +142,7 @@ pub fn split(n: f32) -> f32 {
 }
 impl Settings {
     pub fn path() -> Option<PathBuf> {
-        Some(
-            PathBuf::from(std::env::var_os("HOME")?)
-                .join("Library/Application Support/cpp-tutor/settings.json"),
-        )
+        Some(runner::config_dir()?.join("settings.json"))
     }
     /// What the file says, setting by setting: one it cannot read keeps its
     /// default and costs none of the others.

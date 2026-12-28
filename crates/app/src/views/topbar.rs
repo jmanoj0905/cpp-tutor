@@ -1,6 +1,9 @@
 //! The top strip, which is the window's title bar too: the app's name and the
 //! button that runs the program or goes back to it.
-use super::button::{self, Look};
+use super::{
+    button::{self, Look},
+    window_menu,
+};
 use crate::{
     keymap::{keys_for, tip, Action},
     player::Until,
@@ -44,8 +47,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState, r: Rect) {
     let bar = Rect::from_min_size(r.min, vec2(r.width(), shell::TOPBAR_H));
     ui.painter()
         .hline(r.x_range(), bar.bottom() - 0.5, Stroke::new(1., T::INK));
-    // There is no other title bar to take hold of the window by.
-    let hold = ui.interact(bar, Id::new("topbar"), Sense::click_and_drag());
+    // On a Mac there is no other title bar to take hold of the window by.
+    let sense = if s.window_menus {
+        Sense::hover()
+    } else {
+        Sense::click_and_drag()
+    };
+    let hold = ui.interact(bar, Id::new("topbar"), sense);
     if hold.double_clicked() {
         let full = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         ui.ctx()
@@ -65,9 +73,18 @@ pub fn show(ui: &mut Ui, s: &mut AppState, r: Rect) {
         Rect::from_min_max(pos2(b.left, b.top), pos2(b.right, b.bottom)).translate(r.min.to_vec2())
     };
     let stopping = matches!(s.run, RunState::Streaming { stopping: true, .. });
+    let finishing;
     let (label, what, id, look) = if stopping {
-        let why = "Finishing. ⌘E drops the steps recorded so far";
-        ("Stopping…", why, "", Look::SOLID.enabled(false))
+        finishing = format!(
+            "Finishing. {} drops the steps recorded so far",
+            keys_for("stop")
+        );
+        (
+            "Stopping…",
+            finishing.as_str(),
+            "",
+            Look::SOLID.enabled(false),
+        )
     } else if s.run.live() {
         let why = "Stop recording and keep the steps so far";
         ("Stop", why, "dismiss", Look::SOLID)
@@ -83,7 +100,11 @@ pub fn show(ui: &mut Ui, s: &mut AppState, r: Rect) {
         ("Visualize", what, "visualize", Look::SOLID)
     };
     let unsaved = s.unsaved();
-    let b = shell::top_bar(r.width(), label);
+    let (b, menus) = if s.window_menus {
+        shell::top_bar_with_menus(r.width(), label, &window_menu::titles())
+    } else {
+        (shell::top_bar(r.width(), label), vec![])
+    };
 
     let font = FontSpec::new(13., 700);
     let at = er(b.name);
@@ -135,6 +156,11 @@ pub fn show(ui: &mut Ui, s: &mut AppState, r: Rect) {
             at,
             NodeStyle::new().text(&shown, font, T::INK_SOFT),
         );
+    }
+
+    if s.window_menus {
+        let at: Vec<Rect> = menus.into_iter().map(er).collect();
+        window_menu::show(ui, s, &at)
     }
 
     let what = tip(what, id);

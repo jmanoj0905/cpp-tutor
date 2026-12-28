@@ -267,6 +267,8 @@ pub struct AppState {
     /// The program as its file has it (or as it was before any change).
     pub saved: String,
     pub path: Option<PathBuf>,
+    /// How that file ends its lines.
+    pub(crate) form: crate::files::Form,
     /// The name to suggest for a program that is no file yet.
     pub suggested: Option<&'static str>,
     /// The editor holds another program than in the last frame.
@@ -306,6 +308,8 @@ pub struct AppState {
     pub started: Option<Instant>,
     pub rendered: bool,
     pub automated: bool,
+    /// The window has the menus: this system has no menu bar of its own.
+    pub window_menus: bool,
     /// When the editor last changed; cleared once record-ahead fires.
     pub last_edit: Option<Instant>,
     /// The background recording of the editor's contents (see `run`).
@@ -381,6 +385,7 @@ impl AppState {
             lang,
             saved: sample(lang).into(),
             path: None,
+            form: Default::default(),
             suggested: None,
             replaced: false,
             ask: None,
@@ -408,6 +413,7 @@ impl AppState {
             started: None,
             rendered: false,
             automated,
+            window_menus: !crate::keymap::MAC,
             last_edit: None,
             spec: None,
             spec_job: None,

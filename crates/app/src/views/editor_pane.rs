@@ -4,6 +4,7 @@
 //! selection, the clipboard and forward deletion).
 use crate::{
     edit::{self, Folds, Key as EK, Kind, Model, Sel},
+    keymap::{held, MAC},
     scene::{FontSpec, NodeStyle, SceneRecorder},
     theme::{dotted, Theme},
 };
@@ -449,7 +450,7 @@ pub struct Editor {
 enum Act {
     Text(String),
     Key(EK),
-    /// Cmd-Y: not redo on macOS; swallowed so the text widget's own
+    /// Cmd-Y: not redo on macOS (elsewhere Ctrl-Y is); swallowed so the text widget's own
     /// history never runs.
     Nothing,
 }
@@ -696,8 +697,10 @@ impl Editor {
                 modifiers: m,
                 ..
             } => {
-                let cmd = m.mac_cmd || m.command;
-                let plain = !cmd && !m.ctrl && !m.alt;
+                let (cmd, ctrl) = held(m, MAC);
+                let plain = !cmd && !ctrl && !m.alt;
+                // What a Mac has on Ctrl because ⌘ means something else.
+                let mac_ctrl = if MAC { ctrl && !cmd } else { cmd };
                 let k = match key {
                     Key::Enter if plain => EK::Enter,
                     Key::Tab if plain && !m.shift => EK::Tab,
@@ -708,16 +711,16 @@ impl Editor {
                     Key::ArrowDown if plain && !m.shift && self.list_open() => EK::Down,
                     Key::PageUp if plain && !m.shift && self.list_open() => EK::PageUp,
                     Key::PageDown if plain && !m.shift && self.list_open() => EK::PageDown,
-                    Key::Space if m.ctrl && !cmd && !m.alt => EK::StartCompletion,
+                    Key::Space if mac_ctrl && !m.alt => EK::StartCompletion,
                     Key::Slash if cmd && !m.shift && !m.alt => EK::ToggleComment,
-                    Key::ArrowUp if m.alt && !cmd && !m.ctrl => {
+                    Key::ArrowUp if m.alt && !cmd && !ctrl => {
                         if m.shift {
                             EK::CopyLineUp
                         } else {
                             EK::MoveLineUp
                         }
                     }
-                    Key::ArrowDown if m.alt && !cmd && !m.ctrl => {
+                    Key::ArrowDown if m.alt && !cmd && !ctrl => {
                         if m.shift {
                             EK::CopyLineDown
                         } else {
@@ -727,10 +730,11 @@ impl Editor {
                     Key::K if cmd && m.shift && !m.alt => EK::DeleteLine,
                     Key::CloseBracket if cmd && !m.shift && !m.alt => EK::IndentMore,
                     Key::OpenBracket if cmd && !m.shift && !m.alt => EK::IndentLess,
-                    Key::L if m.ctrl && !cmd && !m.alt && !m.shift => EK::SelectLine,
+                    Key::L if mac_ctrl && !m.alt && !m.shift => EK::SelectLine,
                     Key::Backslash if cmd && m.shift && !m.alt => EK::MatchingBracket,
                     Key::Home if !cmd && !m.alt => EK::Home { extend: m.shift },
-                    Key::ArrowLeft if cmd && !m.alt && !m.ctrl => EK::Home { extend: m.shift },
+                    // Elsewhere Ctrl goes by words, which the text widget does.
+                    Key::ArrowLeft if MAC && cmd && !m.alt && !ctrl => EK::Home { extend: m.shift },
                     Key::Z if cmd && !m.alt => {
                         if m.shift {
                             EK::Redo
@@ -738,6 +742,7 @@ impl Editor {
                             EK::Undo
                         }
                     }
+                    Key::Y if cmd && !m.alt && !MAC => EK::Redo,
                     Key::Y if cmd && !m.alt => return Some(Act::Nothing),
                     _ => return None,
                 };

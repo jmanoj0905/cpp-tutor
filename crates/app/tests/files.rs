@@ -439,3 +439,111 @@ fn the_examples_run() {
         );
     }
 }
+
+/// Windows editors end lines in `\r\n`. The program is plain lines here, and
+/// the file keeps its own.
+#[test]
+fn a_file_keeps_its_line_ends() {
+    let mut a = App::new("ends");
+    for (name, text, plain) in [
+        ("dos.cpp", "int a;\r\nint b;\r\n", "int a;\nint b;\n"),
+        ("bom.cpp", "\u{feff}int a;\r\n", "int a;\n"),
+        ("unix.cpp", "int a;\n", "int a;\n"),
+        ("mixed.cpp", "int a;\r\nint b;\n", "int a;\r\nint b;\n"),
+        ("none.cpp", "int a;", "int a;"),
+    ] {
+        let path = a.file(name, text);
+        a.s.open_file(&path);
+        assert_eq!(a.s.source, plain, "{name}");
+        assert!(!a.s.unsaved());
+        a.s.save();
+        assert_eq!(a.s.ask, None, "{name}: nobody else changed it");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{name}");
+    }
+    // An edit is written the way the rest of the file is.
+    let path = a.file("dos.cpp", "int a;\r\n");
+    a.s.open_file(&path);
+    a.s.source.push_str("int b;\n");
+    a.s.save();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(saved, "int a;\r\nint b;\r\n");
+    // Changed elsewhere is still noticed.
+    std::fs::write(&path, "int c;\r\n").unwrap();
+    a.s.source.push(' ');
+    a.s.save();
+    assert!(matches!(a.s.ask.take(), Some(Intent::Replace(..))));
+    // The next program starts plain.
+    a.s.load_example(&EXAMPLES[0]);
+    let path = a.dir.join("example.cpp");
+    assert!(a.s.save_file(&path));
+    assert!(!std::fs::read_to_string(&path).unwrap().contains('\r'));
+}
+
+/// Windows and Linux have the menus in the window.
+#[test]
+fn the_window_menus_run_what_the_menu_bar_does() {
+    let mut a = App::new("menus");
+    a.s.window_menus = false;
+    assert!(find(&a.frame(vec![]), "menu.file").is_none());
+    a.s.window_menus = true;
+    let nodes = a.frame(vec![]);
+    assert!(find(&nodes, "menu.file").is_some() && find(&nodes, "menu.list").is_none());
+    let nodes = a.click("menu.file");
+    for id in ["open", "save", "save-as", "quit"] {
+        assert!(find(&nodes, &format!("menu.item.{id}")).is_some(), "{id}");
+    }
+    let nodes = a.click("menu.item.open");
+    assert_eq!(a.s.file_request.take(), Some(FileRequest::Open));
+    assert!(find(&nodes, "menu.list").is_none(), "it closes");
+    // From one menu to the next with the pointer, and a tick at the language.
+    a.click("menu.file");
+    let at = centre(&a.frame(vec![]), "menu.language");
+    a.frame(vec![Event::PointerMoved(at)]);
+    let nodes = a.frame(vec![]);
+    assert!(find(&nodes, "menu.item.lang-c").is_some());
+    assert!(find(&nodes, "menu.item.open").is_none());
+    a.click("menu.item.lang-c");
+    assert_eq!(a.s.lang, Lang::C);
+    // Esc and a click elsewhere put it away, and do nothing more.
+    a.click("menu.view");
+    a.press(Key::Escape);
+    assert!(find(&a.frame(vec![]), "menu.list").is_none());
+    a.click("menu.view");
+    let nodes = a.click("start.hint");
+    assert!(find(&nodes, "menu.list").is_none());
+}
+
+#[test]
+fn ctrl_does_what_command_does_on_a_mac() {
+    let mut a = App::new("ctrl");
+    a.s.window_menus = true;
+    let ctrl = Modifiers {
+        ctrl: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+    let press = |a: &mut App, key, modifiers| {
+        for pressed in [true, false] {
+            a.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            }]);
+        }
+    };
+    press(&mut a, Key::O, ctrl);
+    assert_eq!(a.s.file_request.take(), Some(FileRequest::Open));
+    press(&mut a, Key::S, ctrl | Modifiers::SHIFT);
+    assert_eq!(a.s.file_request.take(), Some(FileRequest::Save));
+    press(&mut a, Key::K, ctrl);
+    assert!(a.s.palette.is_some());
+    press(&mut a, Key::K, ctrl);
+    assert!(a.s.palette.is_none());
+    // AltGr is Ctrl and Alt on Windows, and types characters.
+    press(&mut a, Key::Q, ctrl | Modifiers::ALT);
+    assert!(!a.s.quitting);
+    press(&mut a, Key::Q, ctrl);
+    assert!(a.s.quitting);
+}

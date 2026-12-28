@@ -1,14 +1,14 @@
 use crate::{
     parse_timings, recording_at, servable,
     stream::{plain_len, Growth, Pump, LIVE_AFTER},
-    CancelToken, Phase, RecordError, RecordRequest, Recording, StageTimes, StopReason, WallLimit,
-    WALL_TIMEOUT,
+    CancelToken, Lang, Phase, RecordError, RecordRequest, Recording, StageTimes, StopReason,
+    WallLimit, WALL_TIMEOUT,
 };
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
@@ -81,20 +81,25 @@ impl WarmContainer {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&scratch)?;
+        super::platform::share(&runs, &scratch)?;
         let ctl = scratch.with_file_name(format!(
             "{}-ctl",
             scratch.file_name().unwrap().to_string_lossy()
         ));
         fs::create_dir(&ctl)?;
-        fs::write(ctl.join("stdin"), "")?;
+        for name in ["stdin", Lang::C.file_name(), Lang::Cpp.file_name()] {
+            fs::write(ctl.join(name), "")?;
+            super::platform::share_file(&ctl.join(name))?;
+        }
         let name = format!(
             "cpp-tutor-recorder-warm-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         );
-        let mount = format!("{}:/work", scratch.display());
-        let ctl_mount = format!("{}:/ctl:ro", ctl.display());
-        let started = super::preflight::control(&[
+        let mount = super::platform::mount(&scratch, "/work", false);
+        let ctl_mount = super::platform::mount(&ctl, "/ctl", true);
+        // Docker Desktop can take a while over its first container.
+        let start = [
             "run",
             "-d",
             "--name",
@@ -117,7 +122,8 @@ impl WarmContainer {
             "--ignore-signal=CHLD",
             "sleep",
             "infinity",
-        ]);
+        ];
+        let started = super::preflight::control_within(&start, Duration::from_secs(30));
         if !started.as_ref().is_ok_and(|out| out.status.success()) {
             // A timed-out client may have created the container already.
             if started.is_err() {
@@ -150,7 +156,7 @@ impl WarmContainer {
     /// starts a fresh agent.
     fn start_agent(&self) -> Result<Agent, RecordError> {
         kill_guest_processes(&self.name, None);
-        let mut child = Command::new("docker")
+        let mut child = super::platform::command("docker")
             .args(["exec", "-i", &self.name, "/recorder/agent.sh"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -435,8 +441,16 @@ impl WarmContainer {
         // for whoever stopped it.
         let mut dir = target;
         if use_cache && word != super::STOPPED_STATUS {
-            if !final_dir.exists() && fs::rename(&dir, &final_dir).is_ok() {
+            let open = live.pump.is_some();
+            if !open && !final_dir.exists() && super::platform::rename(&dir, &final_dir).is_ok() {
                 dir = final_dir;
+            } else if open
+                && !final_dir.exists()
+                && super::platform::publish_open(&dir, &final_dir).is_ok()
+            {
+                if !dir.exists() {
+                    dir = final_dir;
+                }
             } else if live.pump.is_none() && final_dir.join(super::STATUS_FILE).is_file() {
                 let _ = fs::remove_dir_all(&dir);
                 dir = final_dir;

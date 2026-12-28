@@ -71,8 +71,14 @@ pub fn enforce_cap(root: &Path, max_bytes: u64) -> io::Result<()> {
         if total <= max_bytes {
             break;
         }
-        if_present(fs::remove_dir_all(path))?;
-        total = total.saturating_sub(bytes);
+        match if_present(fs::remove_dir_all(path)) {
+            // Open somewhere, which Windows does not allow: it goes later.
+            Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => {}
+            done => {
+                done?;
+                total = total.saturating_sub(bytes);
+            }
+        }
     }
     Ok(())
 }

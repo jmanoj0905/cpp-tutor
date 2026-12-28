@@ -1,9 +1,9 @@
 //! Downloading the published recorder image: the first run of a released app.
-use super::{preflight::docker, CancelToken};
+use super::{platform::command, preflight::docker, CancelToken};
 use std::{
     collections::HashSet,
     io::{BufRead, BufReader, Read},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::Duration,
@@ -21,7 +21,7 @@ pub fn pull(
     cancel: &CancelToken,
     progress: &dyn Fn(usize, usize),
 ) -> Result<(), String> {
-    let mut child = Command::new(docker())
+    let mut child = command(docker())
         .args(["pull", image])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

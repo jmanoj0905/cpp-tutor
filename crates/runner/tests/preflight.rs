@@ -1,3 +1,5 @@
+// The stand-in for Docker is a shell script.
+#![cfg(unix)]
 use runner::{can_pull, preflight, pull, CancelToken, EnvStatus};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Mutex};
 
@@ -45,6 +47,17 @@ fn preflight_reports_daemon_down() {
     let fake = FakeDocker::new("if [ \"$1\" = --version ]; then exit 0; fi\nexit 1");
     fake.set();
     assert_eq!(preflight(), EnvStatus::DaemonDown);
+}
+
+#[test]
+fn preflight_reports_a_user_docker_does_not_let_in() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = FakeDocker::new(
+        "[ \"$1\" = --version ] && exit 0
+echo 'permission denied while trying to connect to the Docker daemon socket' >&2; exit 1",
+    );
+    fake.set();
+    assert_eq!(preflight(), EnvStatus::NotAllowed);
 }
 
 #[test]

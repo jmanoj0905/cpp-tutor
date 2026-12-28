@@ -6,6 +6,7 @@
 //! append-only and becomes the finished recording's log, so whoever mapped
 //! or opened it keeps a valid file.
 
+use crate::platform::open_plain;
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -51,27 +52,6 @@ pub(crate) fn plain_len(path: &Path) -> Option<u64> {
         .ok()
         .filter(|m| m.file_type().is_file())
         .map(|m| m.len())
-}
-
-/// Opens a plain file, never through a link.
-fn open_plain(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    const O_NOFOLLOW: i32 = if cfg!(target_os = "macos") {
-        0x100
-    } else if cfg!(target_arch = "aarch64") {
-        0x8000
-    } else {
-        0x20000
-    };
-    let f = File::options()
-        .read(true)
-        .custom_flags(O_NOFOLLOW)
-        .open(path)?;
-    if f.metadata()?.is_file() {
-        Ok(f)
-    } else {
-        Err(io::ErrorKind::InvalidInput.into())
-    }
 }
 
 impl Pump {
@@ -131,7 +111,6 @@ impl Pump {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::FileExt;
     use std::path::PathBuf;
 
     fn dirs(name: &str) -> (PathBuf, PathBuf) {
@@ -163,11 +142,12 @@ mod tests {
         let moved = host.with_file_name("moved");
         fs::rename(&host, &moved).unwrap();
         let mut got = [0; 6];
-        first.files.log.read_exact_at(&mut got, 0).unwrap();
+        crate::platform::read_exact_at(&first.files.log, &mut got, 0).unwrap();
         assert_eq!(&got, b"abcdef");
         fs::remove_dir_all(moved.parent().unwrap()).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_a_linked_log() {
         let (guest, host) = dirs("link");

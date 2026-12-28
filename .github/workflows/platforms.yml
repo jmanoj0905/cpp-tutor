@@ -8,16 +8,40 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
 jobs:
-  recorder:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm, ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ${{ matrix.os }}
+          cache-bin: false
+      - run: cargo test --release --locked --workspace --no-fail-fast
+
+  recordings:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,21 +52,51 @@ jobs:
           cache-bin: false
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
         with:
           context: recorder
           load: true
           tags: cpp-tutor-recorder:dev
           cache-from: type=gha,scope=recorder-${{ matrix.os }}
           cache-to: type=gha,scope=recorder-${{ matrix.os }},mode=max
+      # Not the recorder's own user id, as on most computers.
       - name: Everything, recordings included
         env:
           CPP_TUTOR_DOCKER: 1
         run: |
+          id
           cargo test --release --locked --workspace --no-fail-fast -- --include-ignored \
-            --skip gate --skip snapshot 2>&1 | tee test.log | grep -vE '^test .* \.\.\. ok$'
+            --skip gate --skip snapshot 2>&1 | tee test.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: test-${{ matrix.os }}
           path: test.log
           retention-days: 3
+
+  windows-docker:
+    # Can this machine run Linux containers at all?
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - name: What is here
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:WSL_UTF8 = 1
+          wsl --version
+          wsl --status
+          wsl --list --verbose
+          docker version
+          (Get-CimInstance Win32_Processor).VirtualizationFirmwareEnabled
+          (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
+          Get-Command iscc, makensis, candle -ErrorAction SilentlyContinue | Format-Table Name, Source
+      - name: A Linux under WSL 2
+        shell: pwsh
+        run: |
+          $env:WSL_UTF8 = 1
+          wsl --install --no-launch -d Ubuntu-24.04 --web-download
+          wsl --list --verbose
+          wsl -d Ubuntu-24.04 -u root -- uname -a
+          wsl -d Ubuntu-24.04 -u root -- sh -c "mount | grep -i /mnt/c"

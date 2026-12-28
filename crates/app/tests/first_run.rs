@@ -42,3 +42,16 @@ fn a_failed_download_says_why_and_can_be_retried() {
     assert!(text(&nodes).contains("no such host"));
     assert!(can_retry(&nodes));
 }
+
+#[test]
+fn without_docker_there_is_a_way_to_get_it() {
+    let get = |env| draw(env).iter().any(|n| n.id == "env.get");
+    assert!(get(EnvStatus::DockerMissing));
+    for env in [
+        EnvStatus::DaemonDown,
+        EnvStatus::NotAllowed,
+        EnvStatus::WindowsContainers,
+    ] {
+        assert!(!get(env.clone()) && can_retry(&draw(env)));
+    }
+}

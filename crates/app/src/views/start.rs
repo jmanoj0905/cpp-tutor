@@ -189,8 +189,8 @@ pub fn show(ui: &mut Ui, s: &mut AppState, pane: Rect) {
 
 /// A folder as people write it, with `~` for the home folder.
 fn home(folder: &std::path::Path) -> String {
-    let inside = std::env::var_os("HOME")
-        .and_then(|home| folder.strip_prefix(home).ok().map(|p| p.to_owned()));
+    let inside =
+        runner::home_dir().and_then(|home| folder.strip_prefix(home).ok().map(|p| p.to_owned()));
     match inside {
         Some(p) if p.as_os_str().is_empty() => "~".into(),
         Some(p) => format!("~/{}", p.display()),

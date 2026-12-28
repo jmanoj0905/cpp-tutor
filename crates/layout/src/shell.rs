@@ -52,6 +52,33 @@ pub struct TopBar {
 
 /// The strip in a window `window_w` wide, for the run button's `label`.
 pub fn top_bar(window_w: f32, label: &str) -> TopBar {
+    bar(window_w, label, LIGHTS_W, 0.)
+}
+
+/// Before and after a menu's name in the strip.
+const MENU_PAD_X: f32 = 9.;
+
+/// The strip of a window with a title bar of its own above it, as on Windows
+/// and Linux: the menus stand after the app's name.
+pub fn top_bar_with_menus(window_w: f32, label: &str, menus: &[&str]) -> (TopBar, Vec<Rect>) {
+    let width = |title: &&str| text_width(title.chars().count(), 12., 0.) + 2. * MENU_PAD_X;
+    let all: f32 = menus.iter().map(width).sum();
+    let bar = bar(window_w, label, TOPBAR_PAD_X, BAR_GAP + all);
+    let mut left = bar.name.right + BAR_GAP;
+    let menus = menus.iter().map(|title| {
+        let r = Rect {
+            left,
+            right: left + width(title),
+            ..bar.name
+        };
+        left = r.right;
+        r
+    });
+    (bar, menus.collect())
+}
+
+/// `after`: what stands between the name and the hint.
+fn bar(window_w: f32, label: &str, left: f32, after: f32) -> TopBar {
     let top = bar_centre_top(BAR_BUTTON_H);
     let at = |left: f32, right: f32| Rect {
         left,
@@ -61,10 +88,10 @@ pub fn top_bar(window_w: f32, label: &str) -> TopBar {
     };
     let end = window_w - TOPBAR_PAD_X;
     let run = at(end - button_width(label, 14.), end);
-    let name = at(LIGHTS_W, LIGHTS_W + text_width(APP_NAME.len(), 13., 0.));
+    let name = at(left, left + text_width(APP_NAME.len(), 13., 0.));
     TopBar {
         name,
-        hint: at(name.right + BAR_GAP, run.left - BAR_GAP),
+        hint: at(name.right + after + BAR_GAP, run.left - BAR_GAP),
         run,
     }
 }
@@ -183,6 +210,21 @@ fn the_top_bar_fits_every_window() {
             assert!(b.name.left >= LIGHTS_W);
             assert_eq!(b.run.right, w - TOPBAR_PAD_X);
             assert!(b.name.right < b.hint.left && b.hint.right < b.run.left);
+            // Room for "Recording… waiting for the call to return".
+            assert!(b.hint.right - b.hint.left > text_width(42, 12., 0.));
+        }
+    }
+}
+
+#[test]
+fn the_menus_fit_every_window() {
+    for w in [740., 1024., 2560.] {
+        for label in ["Visualize", "Edit code", "Stopping…"] {
+            let (b, menus) = top_bar_with_menus(w, label, &["File", "Language", "View"]);
+            assert_eq!((b.name.left, menus.len()), (TOPBAR_PAD_X, 3));
+            assert!(b.name.right < menus[0].left);
+            assert!(menus.windows(2).all(|m| m[0].right == m[1].left));
+            assert!(menus[2].right < b.hint.left);
             // Room for "Recording… waiting for the call to return".
             assert!(b.hint.right - b.hint.left > text_width(42, 12., 0.));
         }

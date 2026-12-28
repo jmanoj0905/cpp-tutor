@@ -1,6 +1,6 @@
 //! `record`: compile and record a program in the recorder image.
 //!
-//! A run lives in `$HOME/.cache/cpp-tutor/runs/<hash>/`, keyed by the source,
+//! A run lives in `runs/<hash>/` in [`cache_dir`], keyed by the source,
 //! language, stdin and the recorder image id, and is reused on a hit. A miss
 //! records into a temp dir next to it and renames it into place, so a run
 //! dir is always complete.
@@ -11,7 +11,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,11 +20,13 @@ mod cache;
 mod diagnostics;
 mod docker;
 mod guard;
+mod platform;
 mod preflight;
 mod pull;
 mod stream;
 pub use cache::{enforce_cap, DEFAULT_CACHE_CAP};
 pub use docker::WarmContainer;
+pub use platform::{cache_dir, config_dir, docker_dirs, home_dir, read_exact_at, Os};
 pub use preflight::{preflight, EnvStatus};
 pub use pull::{can_pull, pull};
 pub use stream::{Growth, LiveFiles, LIVE_AFTER};
@@ -194,7 +196,7 @@ impl Recording {
 
 #[derive(Debug)]
 pub enum RecordError {
-    /// `$HOME` is unset.
+    /// There is no home folder to keep recordings in.
     NoHome,
     /// `docker image inspect` failed: the recorder image is not built.
     ImageMissing(String),
@@ -214,7 +216,14 @@ pub enum RecordError {
 impl fmt::Display for RecordError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RecordError::NoHome => write!(f, "HOME is not set"),
+            RecordError::NoHome => {
+                let name = if cfg!(windows) {
+                    "LOCALAPPDATA"
+                } else {
+                    "HOME"
+                };
+                write!(f, "{name} is not set")
+            }
             RecordError::ImageMissing(e) => write!(
                 f,
                 "recorder image {IMAGE} not found (docker build -t {IMAGE} recorder/): {e}"
@@ -403,8 +412,7 @@ pub fn is_cached(key: &str) -> bool {
 }
 
 pub fn runs_dir() -> Result<PathBuf, RecordError> {
-    let home = std::env::var_os("HOME").ok_or(RecordError::NoHome)?;
-    Ok(PathBuf::from(home).join(".cache/cpp-tutor/runs"))
+    Ok(cache_dir().ok_or(RecordError::NoHome)?.join("runs"))
 }
 
 fn image_id() -> Result<String, RecordError> {
@@ -594,7 +602,9 @@ fn record_internal(
     let suffix = call_suffix();
     let tmp = runs.join(format!("{key}.tmp-{suffix}"));
     fs::create_dir(&tmp)?;
+    platform::share(&runs, &tmp)?;
     fs::write(tmp.join(lang.file_name()), src)?;
+    platform::share_file(&tmp.join(lang.file_name()))?;
 
     let result = run_container(
         &tmp,
@@ -620,7 +630,7 @@ fn record_internal(
     if dir.exists() {
         // Another process finished the same run first; use theirs.
         let _ = fs::remove_dir_all(&tmp);
-    } else if let Err(e) = fs::rename(&tmp, &dir) {
+    } else if let Err(e) = platform::rename(&tmp, &dir) {
         if !dir.join(STATUS_FILE).is_file() {
             return Err(e.into());
         }
@@ -643,7 +653,9 @@ pub fn record_uncached(src: &str, lang: Lang, stdin: &str) -> Result<Recording, 
     let suffix = call_suffix();
     let dir = runs.join(format!("uncached-{suffix}"));
     fs::create_dir(&dir)?;
+    platform::share(&runs, &dir)?;
     fs::write(dir.join(lang.file_name()), src)?;
+    platform::share_file(&dir.join(lang.file_name()))?;
     let limits = Limits::legacy();
     match run_container(
         &dir,
@@ -680,10 +692,10 @@ fn run_container(
     progress: &dyn Fn(Phase),
 ) -> Result<&'static str, RecordError> {
     let name = format!("cpp-tutor-rec-{run_id}");
-    let mount = format!("{}:/work", dir.display());
+    let mount = platform::mount(dir, "/work", false);
     let out = fs::File::create(dir.join("docker.stdout"))?;
     let err = fs::File::create(dir.join("docker.stderr"))?;
-    let mut child = Command::new("docker")
+    let mut child = platform::command("docker")
         .args(["run", "--rm", "-i", "--name", &name])
         .args(["--net=none", "--cap-drop", "all", "--memory=4g", "--cpus=1"])
         .args(["--pids-limit=128", "-v", &mount, IMAGE])

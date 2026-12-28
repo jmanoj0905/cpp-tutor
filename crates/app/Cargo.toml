@@ -19,5 +19,20 @@ tree-sitter-c = "=0.24.2"
 [dev-dependencies]
 flate2 = "1"
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+rfd = "=0.17.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "=0.33.3", default-features = false, features = ["wayland", "x11"] }
+wgpu = { version = "=27.0.1", default-features = false, features = ["vulkan", "gles"] }
+
+# Direct3D 12 is on every Windows 10 and 11, with a software renderer for a
+# computer without a graphics card.
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "=27.0.1", default-features = false, features = ["dx12", "gles"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "=0.1.34"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "=0.22.2", default-features = false }

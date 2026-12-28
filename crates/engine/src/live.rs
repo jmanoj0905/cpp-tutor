@@ -8,10 +8,7 @@ use crate::program::{LoadError, LoaderState, Program};
 use crate::steps::stream::{EndFacts, RawPoint, StepBuilder};
 use crate::{ForwardReplay, IndexError, LogRange, Session, SessionError, Trace, TraceBuilder};
 use runner::{Limits, LiveFiles, Recording, StopReason};
-use std::{
-    os::unix::fs::FileExt,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 use tracelog::{LogError, LogReader};
 
 #[derive(Debug, Clone, Copy)]
@@ -150,10 +147,7 @@ impl LiveSession {
         while self.offset < available && !self.corrupt {
             let n = (available - self.offset).min(1 << 20) as usize;
             let mut bytes = vec![0; n];
-            self.files
-                .log
-                .read_exact_at(&mut bytes, self.offset)
-                .map_err(log_error)?;
+            runner::read_exact_at(&self.files.log, &mut bytes, self.offset).map_err(log_error)?;
             let offset = self.offset;
             self.offset += n as u64;
             if self.state.is_none() {
