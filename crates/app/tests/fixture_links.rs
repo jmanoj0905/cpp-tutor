@@ -69,7 +69,10 @@ fn every_visible_link_has_a_port_and_target() {
                     .unwrap_or_else(|| panic!("{path:?} step {i}: source {from} not drawn"));
                 use engine::model::PointerState;
                 let source = model.cells.cell(id);
-                if source.pointer == PointerState::OnePast {
+                if matches!(
+                    source.pointer,
+                    PointerState::OnePast | PointerState::Unnamed
+                ) {
                     assert!(!drawn.iter().any(|e| e.from_cell == id));
                     continue;
                 }
