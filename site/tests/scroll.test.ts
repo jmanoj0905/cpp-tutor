@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { clockAt, measure, scrollFor, spoken } from '../src/page/scroll'
+import { clockAt, measure, moved, scrollFor, spoken } from '../src/page/scroll'
 
 /** Where each beat rests: the third is longer than the screen. */
 const rests = [[0, 0], [900, 900], [2100, 2500], [3100, 3100]] as const
@@ -37,6 +37,32 @@ describe('the clock that scrolling moves', () => {
   test('can be turned round, to where a beat begins', () => {
     for (const u of [0, 0.3, 1, 1.9, 2, 2.4, 3]) expect(clockAt(rests, scrollFor(rests, u))).toBeCloseTo(u, 9)
     expect(scrollFor(rests, 2)).toBe(2100)
+  })
+})
+
+describe('the place on the page, when a window changes or a phone is turned', () => {
+  const now = [[0, 0], [500, 500], [1200, 1200], [1700, 2700]] as const
+  test('is the same between the same two beats', () => {
+    rests.forEach(([from], i) => expect(moved(rests, now, from)).toBe(now[i]![0]))
+    expect(moved(rests, now, 450)).toBe(250)
+    expect(moved(rests, now, 2800)).toBe(1450)
+    for (let y = 0; y < 3100; y += 13) {
+      const u = clockAt(rests, y)
+      expect(clockAt(now, moved(rests, now, y))).toBeCloseTo(u, 9)
+    }
+  })
+  test('is the same part of a beat that is longer than the screen', () => {
+    const other = [[0, 0], [500, 500], [1200, 2000], [2300, 2300]] as const
+    expect(moved(rests, other, 2200)).toBe(1400)
+    // One that is no longer longer than the screen, and one that is now.
+    expect(moved(rests, now, 2300)).toBe(1200)
+    expect(moved(now, rests, 1200)).toBe(2100)
+  })
+  test('is the top at the top, before the first beat rests', () => {
+    const [a, b] = [[[290, 290], [1700, 1700]], [[130, 130], [800, 800]]] as const
+    expect([0, 145, 290].map((y) => moved(a, b, y))).toEqual([0, 65, 130])
+    // Past the last there is only the end of the page.
+    expect(moved(a, b, 1750)).toBe(850)
   })
 })
 

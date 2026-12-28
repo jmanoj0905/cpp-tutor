@@ -19,6 +19,18 @@ export function scrollFor(rests: readonly Rest[], u: number): number {
   return u > i && i < rests.length - 1 ? to + (rests[i + 1]![0] - to) * (u - i) : from
 }
 
+/** Where a page is scrolled to that was at `y`, now that its beats rest at `to`
+ * and not at `from`: between the same two, as far along. */
+export function moved(from: readonly Rest[], to: readonly Rest[], y: number): number {
+  const [a, b] = [[0, ...from.flat()], [0, ...to.flat()]]
+  let i = 1
+  while (i < a.length - 1 && y > a[i]!) i++
+  const [here, next] = [a[i - 1]!, a[i]!]
+  const [start, end] = [b[i - 1]!, b[i]!]
+  if (y >= next) return end + y - next
+  return start + ((y - here) / (next - here)) * (end - start)
+}
+
 /** Whether the words of beat `i` of `n` are up. They come once they are nearly
  * in place, later on a phone, where they pass over the picture. */
 export function spoken(i: number, u: number, n: number, tall: boolean): boolean {

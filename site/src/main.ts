@@ -4,7 +4,7 @@ import { facts } from './facts'
 import { type Signal, next, opening, screen } from './page/boot'
 import { Film, TALL } from './page/film'
 import { bringPlayer } from './page/player'
-import { type Rest, clockAt, measure, scrollFor } from './page/scroll'
+import { type Rest, clockAt, measure, moved, scrollFor } from './page/scroll'
 import type { Sound } from './page/sound'
 import type { Stage } from './page/stage'
 import { Words, blocks } from './page/words'
@@ -88,7 +88,8 @@ function tone(u: number): string {
 }
 
 function update(): void {
-  const u = clockAt(rests, scrollY)
+  scrolled = scrollY
+  const u = clockAt(rests, scrolled)
   words.show(state.phase === 'film' && !arrived ? null : u, tall.matches)
   dress(tone(u))
   html.classList.toggle('away', u > 0.5)
@@ -125,6 +126,9 @@ document.addEventListener('visibilitychange', () => loud && sound?.turn(!documen
 
 /** The words' room on the screen; the camera keeps clear of it. */
 let room: Block[] | undefined
+/** How far the page was scrolled, and in a window of what size. */
+let scrolled = scrollY
+let frame = ''
 function layout(): void {
   if (html.classList.contains('live')) {
     const { clientWidth: w, clientHeight: h } = screenBox
@@ -137,11 +141,16 @@ function layout(): void {
       b.style.setProperty('--over', `${Math.max(0, words.offsetTop + words.offsetHeight + 24 - h)}px`)
     }
   }
+  const [before, was] = [rests, frame]
   rests = measure(beats, innerHeight)
   if (stage) {
     stage.words = room
     stage.redraw()
   }
+  // Every beat is somewhere else in a window of another size, or on a phone that
+  // was turned. The landing is as high as the screen, whatever a toolbar does.
+  frame = `${innerWidth} ${beats[0]!.offsetHeight}`
+  if (was && was !== frame) scrollTo({ top: moved(before, rests, scrolled), behavior: 'instant' })
   update()
 }
 

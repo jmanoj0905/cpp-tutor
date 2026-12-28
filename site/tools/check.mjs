@@ -759,6 +759,29 @@ for (const size of [[1280, 633], [844, 340], [640, 360], [375, 553], [320, 480],
   })
 
 for (const reducedMotion of ['no-preference', 'reduce'])
+  check(`words stay where they are when a phone is turned or a window changes${reducedMotion === 'reduce' ? ', with still pictures' : ''}`, { size: [390, 844], reducedMotion }, async (page) => {
+    if (reducedMotion !== 'reduce') await live(page)
+    /** The beat that has the middle of the screen. */
+    const at = () => page.evaluate(() => [...document.querySelectorAll('.beat')].find((b) => b.getBoundingClientRect().bottom > innerHeight / 2).dataset.beat)
+    for (const beat of ['int', 'nodes', 'try', 'made', 'download']) {
+      await to(page, beat)
+      await page.waitForTimeout(300)
+      for (const [width, height] of [[844, 390], [1280, 720], [390, 844], [1920, 1080], [390, 844]]) {
+        await page.setViewportSize({ width, height })
+        await page.waitForTimeout(250)
+        equal(await at(), beat, `At ${width} by ${height}`)
+        if (reducedMotion !== 'reduce') equal((await now(page)).beat, beat, `The words at ${width} by ${height}`)
+      }
+    }
+    // At the top it stays at the top.
+    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
+    await page.waitForTimeout(200)
+    await page.setViewportSize({ width: 844, height: 390 })
+    await page.waitForTimeout(250)
+    equal((await now(page)).y, 0, 'The top')
+  })
+
+for (const reducedMotion of ['no-preference', 'reduce'])
   check(`words and all else fit the width of the screen${reducedMotion === 'reduce' ? ', with still pictures' : ''}`, { reducedMotion }, async (page) => {
     for (const width of [320, 360, 390, 481, 768, 821, 989, 1024, 1440, 2560]) {
       await page.setViewportSize({ width, height: 800 })
