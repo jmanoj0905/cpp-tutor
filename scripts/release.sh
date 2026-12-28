@@ -1,6 +1,7 @@
 #!/bin/bash
 # Release the version in crates/app/Cargo.toml from this Mac: check, tag, wait
-# for GitHub to build the recorder, package the app and draft the release.
+# for GitHub to build the recorder and the Windows and Linux packages, package
+# the Mac app and draft the release.
 # After a failure, fix the cause and run it again: it goes on from the tag.
 # Without a Mac at hand: gh workflow run release.yml --ref v<version>
 set -euo pipefail
@@ -42,7 +43,7 @@ export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
 # While GitHub builds the recorder. Its digest then only rebuilds our crates.
 (cd "$work/src" && cargo build --release --locked -p cpp-tutor-app)
 
-echo "Waiting for the recorder image..."
+echo "Waiting for the recorder image and the Windows and Linux packages..."
 run=
 for _ in {1..30}; do
   run=$(gh run list --workflow release.yml --event push --branch "$tag" --commit "$head" \
@@ -52,10 +53,12 @@ for _ in {1..30}; do
 done
 [[ -n $run ]] || die "GitHub did not start the recorder build for $tag."
 gh run watch "$run" --exit-status >/dev/null \
-  || die "The recorder build failed. See: gh run view $run --log-failed. Then: gh run rerun $run --failed"
+  || die "A build on GitHub failed. See: gh run view $run --log-failed. Then: gh run rerun $run --failed"
 gh run download "$run" --name recorder-digest --dir "$work"
 digest=$(<"$work/digest")
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die "Not a recorder digest: $digest"
+mkdir "$work/packages"
+gh run download "$run" --pattern 'package-*' --dir "$work/packages"
 
 # Only this image speaks this app's protocol, so it is pinned.
 (cd "$work/src" && CPP_TUTOR_RECORDER_IMAGE="$recorder@$digest" scripts/package-dmg.sh)
@@ -63,7 +66,15 @@ dist="$HOME/.cache/cpp-tutor/dist"
 if grep -qaF "$HOME" "$dist/cpp-tutor.app/Contents/MacOS/cpp-tutor-app"; then
   die "The app holds a path of this Mac's user. Nothing was uploaded."
 fi
-dmg="$dist/cpp-tutor-$version-arm64.dmg"
+# All that people download, side by side, and one list of their checksums.
+assets="$work/assets"
+mkdir "$assets"
+mv "$work"/packages/*/* "$assets/"
+cp "$dist/cpp-tutor-$version-arm64.dmg" "$assets/"
+sums="cpp-tutor-$version-sha256.txt"
+(cd "$assets" && for a in windows-{x64,arm64}{-setup.exe,.zip} linux-{x64,arm64}{.deb,.AppImage}; do
+  [[ -f cpp-tutor-$version-$a ]] || die "GitHub made no cpp-tutor-$version-$a."
+done && shasum -a 256 -- * > "$work/$sums")
 gh release create "$tag" --verify-tag --draft --title "CPP-TUTOR $version" \
-  --notes-file .github/release-notes.md "$dmg" "$dmg.sha256"
-echo "Drafted $tag. Test $dmg, then: gh release edit $tag --draft=false"
+  --notes-file .github/release-notes.md "$assets"/* "$work/$sums"
+echo "Drafted $tag. Test the downloads, then: gh release edit $tag --draft=false"

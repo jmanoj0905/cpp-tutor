@@ -24,8 +24,14 @@ case "$1 $2" in
   'run list') echo 42 ;;
   'run watch') test "${RECORDER_FAILS:-0}" = 0 ;;
   'run download')
+    all="$*"
     while [[ $1 != --dir ]]; do shift; done
-    echo "$DIGEST" > "$2/digest" ;;
+    if [[ $all != *package-* ]]; then echo "$DIGEST" > "$2/digest"; exit; fi
+    for a in windows-{x64,arm64}{-setup.exe,.zip} linux-{x64,arm64}{.deb,.AppImage}; do
+      [[ $a != "${MISSING:-}" ]] || continue
+      mkdir -p "$2/package-${a%%[-.]*}-$a"
+      echo "$a" > "$2/package-${a%%[-.]*}-$a/cpp-tutor-1.2.3-$a"
+    done ;;
 esac
 STUB
 chmod +x "$tmp/bin"/*
@@ -40,7 +46,7 @@ set -eu
 dist="$HOME/.cache/cpp-tutor/dist"
 mkdir -p "$dist/cpp-tutor.app/Contents/MacOS"
 echo "${LEAK:-fine}" > "$dist/cpp-tutor.app/Contents/MacOS/cpp-tutor-app"
-touch "$dist/cpp-tutor-1.2.3-arm64.dmg"{,.sha256}
+touch "$dist/cpp-tutor-1.2.3-arm64.dmg"
 echo "package $CPP_TUTOR_RECORDER_IMAGE at $(git rev-parse HEAD) in $PWD" >> "$LOG"
 STUB
 chmod +x scripts/*.sh
@@ -73,16 +79,19 @@ refuses 'already' RELEASED=1
 refuses 'tests' TESTS_FAIL=1
 if tagged; then fail 'tagged before everything was checked'; fi
 
-refuses 'recorder' RECORDER_FAILS=1
+refuses 'build on GitHub' RECORDER_FAILS=1
 tagged || fail 'the recorder is built from the tag'
 refuses 'path' LEAK="$HOME/secret"
+refuses 'windows-x64-setup.exe' MISSING=windows-x64-setup.exe
 
 # Run again after a failure, it goes on with the tag it made.
 : > "$LOG"
 scripts/release.sh > "$tmp/out" 2>&1 || fail 'the release'
 grep -q "^package ghcr.io/jmanoj0905/cpp-tutor-recorder@$DIGEST at $(git rev-parse HEAD) in /" "$LOG" || fail 'packaged'
 if grep -q "^package .* in $tmp/repo" "$LOG"; then fail 'not a clean checkout'; fi
-grep -q '^gh release create v1.2.3 .*--draft.*cpp-tutor-1.2.3-arm64.dmg .*cpp-tutor-1.2.3-arm64.dmg.sha256' "$LOG" || fail 'drafted'
+for a in arm64.dmg windows-{x64,arm64}{-setup.exe,.zip} linux-{x64,arm64}{.deb,.AppImage} sha256.txt; do
+  grep -q "^gh release create v1.2.3 .*--draft.*/cpp-tutor-1.2.3-$a" "$LOG" || fail "drafted $a"
+done
 test "$(git worktree list | wc -l)" -eq 1 || fail 'the checkout was left behind'
 
 git commit -q --allow-empty -m three; git push -q origin main

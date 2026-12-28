@@ -1,8 +1,9 @@
 name: Release
 
-# scripts/release.sh pushes a v* tag, which publishes the recorder image here,
-# then packages the app on the Mac it runs on. Started by hand on a tag, this
-# also packages the app and drafts the release:
+# scripts/release.sh pushes a v* tag, which publishes the recorder image here
+# and makes and tries the Windows and Linux packages. The script packages the
+# app on the Mac it runs on, and drafts the release. Started by hand on a tag,
+# this also does that:
 #   gh workflow run release.yml --ref v<version>
 on:
   push:
@@ -18,45 +19,87 @@ env:
 jobs:
   recorder:
     if: github.ref_type == 'tag'
-    # Valgrind is unreliable under emulation: build on real arm64.
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    # Valgrind is unreliable under emulation: each is built on its own chip.
+    runs-on: ${{ matrix.arch == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 45
     permissions:
       contents: read
       packages: write
-    outputs:
-      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Build and push the recorder image
-        id: push
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The first one, from before there were two, is arm64's.
+          CACHE: buildcache${{ matrix.arch == 'amd64' && '-amd64' || '' }}
         run: |
-          tag="$RECORDER:${GITHUB_REF_NAME#v}"
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           # The layers stay in the registry, where the next tag finds them.
           docker buildx create --use
-          docker buildx build --push --provenance=false -t "$tag" \
-            --cache-from "type=registry,ref=$RECORDER:buildcache" \
-            --cache-to "type=registry,ref=$RECORDER:buildcache,mode=max,image-manifest=true,oci-mediatypes=true" \
+          docker buildx build --provenance=false \
+            --output "type=image,name=$RECORDER,push-by-digest=true,name-canonical=true,push=true" \
+            --cache-from "type=registry,ref=$RECORDER:$CACHE" \
+            --cache-to "type=registry,ref=$RECORDER:$CACHE,mode=max,image-manifest=true,oci-mediatypes=true" \
             --metadata-file "$RUNNER_TEMP/build.json" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.licenses=GPL-3.0" recorder/
-          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json")
+          jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recorder-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}
+          overwrite: true
+
+  # One name for both chips: Docker takes the image of the computer it is on.
+  recorder-index:
+    needs: recorder
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: recorder-digest-*
+          merge-multiple: true
+          path: digests
+      - name: Join them under the version
+        id: index
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tag="$RECORDER:${GITHUB_REF_NAME#v}"
+          docker buildx imagetools create -t "$tag" \
+            "$RECORDER@$(<digests/amd64)" "$RECORDER@$(<digests/arm64)"
+          docker buildx imagetools inspect "$tag"
+          digest=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -er .digest)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "$digest" > "$RUNNER_TEMP/digest"
+          echo "$digest" > digest
       - uses: actions/upload-artifact@v4
         with:
           name: recorder-digest
-          path: ${{ runner.temp }}/digest
+          path: digest
           overwrite: true
+
+  packages:
+    needs: recorder-index
+    uses: ./.github/workflows/packages.yml
+    with:
+      # Only this image speaks this app's protocol, so it is pinned.
+      recorder: ghcr.io/jmanoj0905/cpp-tutor-recorder@${{ needs.recorder-index.outputs.digest }}
 
   app:
     if: github.event_name == 'workflow_dispatch'
-    needs: recorder
+    needs: [recorder-index, packages]
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -79,16 +122,25 @@ jobs:
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" crates/app/Cargo.toml
       - name: Test and package
         env:
-          DIGEST: ${{ needs.recorder.outputs.digest }}
+          DIGEST: ${{ needs.recorder-index.outputs.digest }}
         run: |
           cargo test --locked --release --workspace
           # Only this image speaks this app's protocol, so it is pinned.
           export CPP_TUTOR_RECORDER_IMAGE="$RECORDER@$DIGEST"
           scripts/package-dmg.sh
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: packages
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mv packages/* "$HOME/.cache/cpp-tutor/dist/"
+          cd "$HOME/.cache/cpp-tutor/dist"
+          version=${GITHUB_REF_NAME#v}
+          shasum -a 256 cpp-tutor-"$version"-* > "cpp-tutor-$version-sha256.txt"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "CPP-TUTOR ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md \
-            "$HOME"/.cache/cpp-tutor/dist/*.dmg "$HOME"/.cache/cpp-tutor/dist/*.dmg.sha256
+            --title "CPP-TUTOR $version" \
+            --notes-file "$GITHUB_WORKSPACE/.github/release-notes.md" cpp-tutor-"$version"-*

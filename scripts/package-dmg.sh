@@ -16,5 +16,4 @@ dmg="$dist/cpp-tutor-$version-arm64.dmg"
 rm -f "$dmg"
 hdiutil create -quiet -volname CPP-TUTOR -srcfolder "$stage" -format UDZO "$dmg"
 hdiutil verify -quiet "$dmg"
-(cd "$dist" && shasum -a 256 "${dmg##*/}" > "${dmg##*/}.sha256")
 echo "$dmg"
