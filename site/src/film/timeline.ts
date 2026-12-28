@@ -71,7 +71,7 @@ function script(cut: Cut): Script {
   const s = (t: number, a: number, b: number) => ease.inOut(seg(t, a, b))
 
   // How high above the plate, as a power: then the dot grows evenly.
-  const [far, near] = [Math.log(68), Math.log(0.9)]
+  const [far, near] = [Math.log(78), Math.log(0.9)]
   const span = THROUGH - CLOSE
   const power = (t: number) => {
     // From rest to a speed it keeps after 0.6 of the way.
@@ -91,8 +91,8 @@ function script(cut: Cut): Script {
   const free = THROUGH + 0.06
   const forward = (t: number) => -19 * (1 - s(t, free, LEVEL))
   const dot: [number, number] = [end[0] - way[0] * 19, end[2] - way[1] * 19]
-  // It leans towards the end of the line from the first frame on.
-  const lean = (t: number) => 1 - ease.inOut(clamp(lerp(0.12, 1, t / 1.55)))
+  // It leans towards the end of the line, once the line has been read.
+  const lean = (t: number) => 1 - ease.inOut(clamp((t + 0.1) / 1.65) ** 1.3)
   const fall = (t: number): Shot => {
     const f = forward(t)
     const l = lean(t)

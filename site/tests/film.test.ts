@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
-import { DOT } from '../src/film/plate'
+import { ADVANCE, DOT } from '../src/film/plate'
 import { FILM, captions } from '../src/film/cues'
 import { filmState } from '../src/film/timeline'
 import { type V3, bezier, sub } from '../src/gl/math'
@@ -112,6 +112,21 @@ describe.each(cuts)('the %s film', (cut) => {
       const s = filmState(line(n).to, cut)
       const [x, y] = project(s.shot, aspect, s.tiles[n]!.at)
       expect(Math.max(Math.abs(x), Math.abs(y))).toBeLessThan(0.8)
+    }
+  })
+
+  test('the first line is whole on narrower screens too', () => {
+    // An iPad on its side, and a long phone. The film is cropped to them.
+    const seen = (cut === 'wide' ? 4 / 3 : 390 / 844) / aspect
+    for (const t of [0, 0.4]) {
+      const s = filmState(t, cut)
+      const { dot, yaw, em, lines, y } = s.plate!
+      const longest = Math.max(...lines.map((l) => l.length))
+      for (const chars of [0.5, 0.5 - longest]) {
+        const along = chars * ADVANCE * em
+        const [x] = project(s.shot, aspect, [dot[0] + Math.cos(yaw) * along, y, dot[1] - Math.sin(yaw) * along])
+        expect(Math.abs((x + (1 - seen) * (1 - 2 * CUTS[cut].place[0])) / seen), `at ${t}`).toBeLessThan(1)
+      }
     }
   })
 })
