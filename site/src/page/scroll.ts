@@ -32,10 +32,11 @@ export function moved(from: readonly Rest[], to: readonly Rest[], y: number): nu
 }
 
 /** Whether the words of beat `i` of `n` are up. They come once they are nearly
- * in place, later on a phone, where they pass over the picture. */
-export function spoken(i: number, u: number, n: number, tall: boolean): boolean {
+ * in place, later on a phone, where they pass over the picture. On a wide
+ * screen some have to be `late`, for something that is in their way. */
+export function spoken(i: number, u: number, n: number, tall: boolean, late = 0): boolean {
   const d = u - i
-  return (d > (tall ? -0.24 : -0.3) || i === 0) && (d < (tall ? 0.26 : 0.36) || i === n - 1)
+  return (d > (tall ? -0.24 : late - 0.3) || i === 0) && (d < (tall ? 0.26 : 0.36) || i === n - 1)
 }
 
 /** Where each beat rests: in the middle of the time it is held. What is higher

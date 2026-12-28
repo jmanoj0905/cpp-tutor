@@ -73,7 +73,7 @@ export class Words {
   }
   /** `u`: the clock, or null while the film has the screen. */
   show(u: number | null, tall: boolean): void {
-    const up = u === null ? -1 : this.beats.findIndex((_, i) => spoken(i, u, this.beats.length, tall))
+    const up = u === null ? -1 : this.beats.findIndex((b, i) => spoken(i, u, this.beats.length, tall, +(b.dataset.late ?? 0)))
     if (up === this.up) return
     this.beats[this.up]?.classList.remove('up')
     this.beats[up]?.classList.add('up')

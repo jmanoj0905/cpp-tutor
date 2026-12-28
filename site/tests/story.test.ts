@@ -4,6 +4,7 @@ import { add, bezier, dot, rotate, sub } from '../src/gl/math'
 import { type Cell, type Packed, expand, walk } from '../src/player/trace'
 import { eye, ground, project } from '../src/world/camera'
 import { facts } from '../src/facts'
+import { spoken } from '../src/page/scroll'
 import { CUTS, cutFor, landing } from '../src/world/landing'
 import { STORY } from '../src/world/memory'
 import { dark } from '../src/world/moods'
@@ -425,6 +426,20 @@ describe("the app's window", () => {
           for (const { y, high } of c) if (y <= 1) expect(high).toBeGreaterThan(1)
           expect(facing(s) > 0 ? s.slab!.front : s.slab!.back).toBe('story')
         }
+  })
+
+  test('is below the words over the player when they come', () => {
+    const late = +/data-beat="try"[^>]*data-late="([\d.]+)"/.exec(html)![1]!
+    const words = (u: number) => spoken(BEATS.indexOf('try'), u, BEATS.length, false, late)
+    expect(words(HANDED_OVER)).toBe(true)
+    for (const a of [1.12, 1.33, 1.6, 2.3])
+      for (let u = 12.5; u < HANDED_OVER; u += 0.005) {
+        if (!words(u)) continue
+        // The player comes up with the page, and the words end a little above it.
+        const top = 0.2 + (13 - u) * 1.325
+        const s = worldAt(u, a, undefined, [0.08, top, 0.92, top + 0.76])
+        for (const { y } of corners(s, a).slice(0, 2)) expect(y, `at ${u.toFixed(3)}, ${a}`).toBeGreaterThan(top - 0.024)
+      }
   })
 
   test('shows one picture at a time, and never swaps one that can be seen', () => {
