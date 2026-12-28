@@ -724,6 +724,25 @@ html:not(.film) .skip,
     --text: 15px;
     --gap: 12px;
   }
+  /* All of it shows at once. */
+  #download .held {
+    padding-top: 80px;
+    padding-bottom: 12px;
+  }
+  #download .packages {
+    gap: 0.2em;
+    padding: 0.4em 0.8em;
+  }
+  #download .downloads {
+    gap: 0.1em 0.9em;
+    padding-bottom: 0.3em;
+  }
+  #download .packages :is(li, p, summary) {
+    font-size: 13px;
+  }
+  .live #download.beat .words {
+    width: 47%;
+  }
   .live .beat:not([data-beat='try']) .words {
     width: 40%;
   }
