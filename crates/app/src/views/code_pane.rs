@@ -12,7 +12,7 @@ use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
     settings::LineNumbers,
     state::AppState,
-    theme::{css_text, dots, dotted, dotted_in, Theme as T},
+    theme::{css_text, dots, dotted, dotted_in, scroll_into_view, Theme as T},
 };
 use eframe::egui::{text::CCursor, *};
 use layout::code::{self as geo, Gutter, Tag};
@@ -171,6 +171,23 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
     if replaced {
         scroll = scroll.scroll_offset(Vec2::ZERO)
     }
+    if follow {
+        // With a line around it.
+        let line = |i: i32| {
+            let row = rows.get(usize::try_from(i).ok()?.checked_sub(1)?)?;
+            let top = geo::line_top(0., (*row)? as i32 + 1, px);
+            Some((top - lh, top + 2. * lh))
+        };
+        if let Some(next) = marks.next.and_then(line) {
+            // The line that just ran too, where both fit.
+            let both = marks.just.and_then(line);
+            let both = both.map(|j| (next.0.min(j.0), next.1.max(j.1)));
+            let r = both.filter(|r| r.1 - r.0 <= pane.height()).unwrap_or(next);
+            if let Some(to) = scroll_into_view(ui, ("code", trace), r) {
+                scroll = scroll.vertical_scroll_offset(to.max(0.))
+            }
+        }
+    }
     scroll.show_viewport(ui, |ui, viewport| {
         let o = ui.cursor().min;
         let clip = ui.clip_rect();
@@ -191,19 +208,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         if let Some(i) = go {
             let edge = Rect::from_min_size(pos2(clip.left(), top(i)), vec2(1., lh));
             ui.scroll_to_rect(edge, Some(Align::Center))
-        }
-        if follow {
-            let line = |i: i32| {
-                let edge = pos2(clip.left(), top(i));
-                Rect::from_min_size(edge, vec2(1., lh)).expand2(vec2(0., lh))
-            };
-            let shown = |i: &i32| row_of(*i).is_some();
-            if let Some(next) = marks.next.filter(shown).map(line) {
-                // The line that just ran too, where both fit.
-                let both = marks.just.filter(shown).map(|i| next.union(line(i)));
-                let r = both.filter(|r| r.height() <= clip.height()).unwrap_or(next);
-                ui.scroll_to_rect_animation(r, None, style::ScrollAnimation::none())
-            }
         }
         // The lines drawn: shown, and on a row in view.
         let shown: Vec<i32> = (1..=lines as i32)

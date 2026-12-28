@@ -75,7 +75,7 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - The tree of a priority queue is drawn in its own box and stays while stepping.
 - A function's last brace is a step only when the function ends there. GCC also gives it to the clean-up of a list such as `{1, 2, 3}`, in the middle of the function.
 - What has no value yet is never marked as changed.
-- **Fit** in the call tree always shows the whole tree. The call that runs keeps its name when the boxes are too small for theirs, and + and − zoom about it.
+- **Fit** in the call tree always shows the whole tree. When the boxes are too small for their names, the call that runs is named below the tree, and + and − zoom about it.
 - The output keeps one height for the whole run, sized to all that it prints, at most 30 % of the column. It starts with a whole line and follows the end.
 - A tree in the heap is drawn closer together, then smaller, until all of it shows. The node a word ends at has a double border.
 - The names of variables that point into a table stand beside its numbers, not on them. The cells of a grid carry no visit numbers: pointing at one says it.
@@ -84,6 +84,9 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - `main` ends as "finished", and the heap says how many blocks were never freed.
 - A run that ends early says how: no value returned, an impossible division, or a program that gave up. Its last step is kept.
 - Variables that a loop declares do not hide the outer one of the same name before their line has run.
+- A variable that a loop declares again reads "not set yet" until its line has run in this round, not the value of the round before.
+- The `i` of `for (auto i : a)` is an element, and is not drawn as an index because an earlier loop had an index `i`.
+- *graph* and *grid* in the Graph tab show the same picture as *auto* when that is what it chose.
 - Variables the compiler makes are hidden. *Show the compiler's own variables* in the command palette brings them back.
 - A recording that stops at a limit is no longer called an error, and its step count ends in `+`.
 

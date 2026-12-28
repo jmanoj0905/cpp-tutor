@@ -687,6 +687,30 @@ fn the_code_follows_the_step() {
     assert!(seen(&nodes, 1) && !seen(&nodes, lines[far]), "stayed put");
 }
 
+/// A dragged slider is at another step in every frame. The code is where the
+/// last one is.
+#[test]
+fn the_code_follows_a_dragged_slider() {
+    let s = dag();
+    let mut app = App::new(s.clone(), View::Memory);
+    app.size = vec2(740., 260.);
+    let n = s.rows();
+    for from in (0..n).step_by(5) {
+        for step in [from, from + n / 2, from + n / 3].map(|i| i % n) {
+            app.s.player.goto(step);
+            app.frame(vec![]);
+        }
+        let nodes = app.settle();
+        let line = s.row(app.s.player.index).line;
+        let pane = rect(node(&nodes, "code"));
+        let gutter = find(&nodes, &format!("code.gutter[{line}]")).map(rect);
+        assert!(
+            gutter.is_some_and(|r| r.top() >= pane.top() && r.bottom() <= pane.bottom()),
+            "line {line} from {from}: {gutter:?} in {pane:?}"
+        );
+    }
+}
+
 /// The stack and heap keep their shares for the next program.
 #[test]
 fn the_heap_divider_is_a_setting() {
@@ -780,9 +804,10 @@ fn escape_keeps_the_run_and_command_e_leaves_it() {
     assert!(!press(eframe::egui::Key::E, command).0);
 }
 
-/// However small Fit makes the boxes, the call that runs has its name.
+/// However small Fit makes the boxes, the call that runs has its name, and
+/// it covers none of them.
 #[test]
-fn a_call_too_small_to_read_has_its_name_beside_it() {
+fn a_call_too_small_to_read_is_named_below_the_tree() {
     let mut app = App::new(fib(), View::CallTree);
     let last = app.s.player.len - 1;
     app.at(last / 2);
@@ -790,14 +815,16 @@ fn a_call_too_small_to_read_has_its_name_beside_it() {
         app.click("tree.zoom.out");
     }
     let nodes = app.settle();
-    assert!(text(&nodes, "tree.current").starts_with("fib("));
-    assert!(find(&nodes, "tree.hint").is_some());
+    let hint = node(&nodes, "tree.hint");
+    assert!(hint.text.as_deref().unwrap().starts_with("Running: fib("));
+    assert!(rect(hint).bottom() > rect(node(&nodes, "tree.canvas")).bottom() - 12.);
     for _ in 0..12 {
         app.click("tree.zoom.in");
     }
     let nodes = app.settle();
-    assert!(find(&nodes, "tree.current").is_none());
     assert!(!boxes(&nodes).is_empty());
+    let hint = text(&nodes, "tree.hint");
+    assert_eq!(hint, "Drag to see the rest, or press Fit");
 }
 
 /// In the narrowest pane the legend is still in the window.

@@ -13,9 +13,10 @@ use engine::{
         final_label, inspect_variable, readable, settled_entry_step, CallResult, CallTreeNode,
         InspectedCell,
     },
+    decode::stl::{pretty_type, write_short_type},
     Session,
 };
-use layout::panels::step_number;
+use layout::{panels::step_number, value_lines};
 
 const EM: f32 = 7.2;
 /// `line-height: normal` at 12px.
@@ -72,18 +73,40 @@ fn inspected_lines(cell: &InspectedCell, depth: usize, out: &mut Vec<String>) {
     let ty = cell
         .ty
         .as_deref()
-        .map(|t| format!(" {t}"))
+        .map(|t| {
+            let mut short = String::from(" ");
+            write_short_type(&mut short, &pretty_type(t));
+            short
+        })
         .unwrap_or_default();
+    // `vector<int> · 3` after the type is only how many.
+    let value = match (&cell.ty, cell.value.rsplit_once(" · ")) {
+        (Some(_), Some((_, n))) if n == "1" => ", 1 item".to_owned(),
+        (Some(_), Some((_, n))) if n.parse::<usize>().is_ok() => format!(", {n} items"),
+        _ => format!(" {}", readable(&cell.value)),
+    };
     out.push(format!(
-        "{}{}{} {}",
+        "{}{}{}{}",
         "  ".repeat(depth),
         cell.name,
         ty,
-        readable(&cell.value)
+        value
     ));
     for c in &cell.children {
         inspected_lines(c, depth + 1, out)
     }
+}
+
+/// `line` in lines of `most` characters, those after the first further in.
+fn wrapped(line: &str, most: usize) -> Vec<String> {
+    let text = line.trim_start();
+    let indent = line.len() - text.len();
+    let mut out = Vec::new();
+    for part in value_lines(text, most.saturating_sub(indent + 2).max(8)) {
+        let more = if out.is_empty() { 0 } else { 2 };
+        out.push(format!("{:1$}{part}", "", indent + more));
+    }
+    out
 }
 
 /// Draws the detail inside `area` (the panel). Returns whether it closed.
@@ -161,6 +184,12 @@ pub fn show(
         .fold(0f32, f32::max);
     let width = (content + 2. * 10. + 2.).clamp(180., 280.);
     let inner = width - 22.;
+    // What an argument holds, each line of it broken at the box's edge.
+    let within = ((inner - 14.) / EM) as usize;
+    for l in expansions.iter_mut().flatten() {
+        let whole = std::mem::take(l);
+        l.extend(whole.iter().flat_map(|t| wrapped(t, within)));
+    }
     let per_line = (inner / EM).floor().max(1.);
     let lines = |t: &str| (t.chars().count() as f32 / per_line).ceil().max(1.);
     let row_h = |r: &Row, e: &Option<Vec<String>>| {
@@ -315,4 +344,33 @@ pub fn show(
     );
     // Esc (`useEscape`) is handled with the other shortcuts in `root`.
     closed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_container_says_its_type_once() {
+        let items = InspectedCell {
+            name: "items".into(),
+            ty: Some("vector<int, std::allocator<int> >".into()),
+            value: "vector<int> · 3".into(),
+            id: String::new(),
+            kind: "container".into(),
+            children: vec![],
+        };
+        let mut lines = vec![];
+        inspected_lines(&items, 0, &mut lines);
+        assert_eq!(lines, ["items vector<int>, 3 items"]);
+    }
+
+    #[test]
+    fn a_long_line_continues_further_in() {
+        assert_eq!(wrapped("  n int 4", 20), ["  n int 4"]);
+        assert_eq!(
+            wrapped("  items vector<pair<int, int>>", 24),
+            ["  items", "    vector<pair<int,", "    int>>"]
+        );
+    }
 }

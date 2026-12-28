@@ -182,6 +182,25 @@ pub fn dotted_in(p: &Painter, r: Rect, color: Color32) {
 /// Text as the site sets it: JetBrains Mono at `size`/`weight`, CSS
 /// `letter-spacing` after every glyph, each line `line_h` high (the CSS line
 /// box), wrapped at `wrap` when given.
+/// Where to scroll the area `salt` in `ui`, which fills it, so that its
+/// content from `top` to `bottom` shows; `None` when it does. egui's own
+/// `scroll_to_rect` goes wrong when asked in two frames running.
+pub fn scroll_into_view(
+    ui: &Ui,
+    salt: impl std::hash::Hash,
+    (top, bottom): (f32, f32),
+) -> Option<f32> {
+    let id = ui.make_persistent_id(Id::new(salt));
+    let at = scroll_area::State::load(ui.ctx(), id).map_or(0., |s| s.offset.y);
+    let (gap, end) = (ui.spacing().item_spacing.y, at + ui.max_rect().height());
+    if top < at && bottom < end {
+        Some(at - (at - top + gap).min(end - bottom - gap))
+    } else if bottom > end && top > at {
+        Some(at + (bottom - end + gap).min(top - at - gap))
+    } else {
+        None
+    }
+}
 pub fn css_galley(
     ctx: &Context,
     text: &str,
