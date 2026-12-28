@@ -27,7 +27,7 @@ The corpora differ. The visual comparison includes a compile-error response with
 Since 0.2.0 the desktop has its own design, and the site is no longer its reference: see [what is different since 0.2.0](#since-020). Up to 0.1.0 it looked and behaved like the web site: the same colours, the same font (JetBrains Mono), the same boxes, arrows and spacing, and the same clicks and keys. This was checked case by case against the site at 1440×900 and 1280×800 (that check now compares the app with its own accepted screens). Each of the 162 site behaviours listed in `tests/ui-parity/behaviour.md` has a passing desktop test, or is marked as redesigned, web-only, desktop-only or a site bug that was not copied, with the reason. A few differences are deliberate:
 
 - The command palette (Cmd+K) is kept. The site has one in its code but never shows it.
-- Language, files and commands are also in the macOS menu bar.
+- Language, files and commands are also in the menu bar: the Mac's own, or the window's on Windows and Linux.
 - Cmd +, Cmd − and Cmd 0 make the text bigger, smaller and normal. The site stores a text-size setting but never uses it.
 - A pointer that points nowhere valid gets a short dashed red arrow, so it is easy to spot. The site draws no arrow there.
 - A pointer to an object that is just being constructed is not drawn as dangling, although the object shows only from the next step on.

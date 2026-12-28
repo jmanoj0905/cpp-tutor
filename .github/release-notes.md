@@ -1,45 +1,67 @@
-Step through C17 and C++17 programs on your Mac and see the stack, heap, pointers, output and memory errors.
+Step through C17 and C++17 programs on Windows, Linux or a Mac and see the stack, heap, pointers, output and memory errors.
 
-## What's new in 0.4.0
+## What's new in 0.5.0
 
-This release fixes what got in a learner's way in 73 practice programs, and makes the window calmer.
+**Windows and Linux.** The same app, on Intel and AMD (x64) computers and on ARM ones. This is a preview of both: the parts below are new, so tell us what goes wrong in an [issue](https://github.com/jmanoj0905/cpp-tutor/issues).
 
-**A calmer window**
-- The title bar holds the name and the Visualize button. The file, the language and Open are in the menu bar.
-- Functions that wait for a call stay open until you fold them.
-- Every variable starts as a plain array or list. Press its `dp` button to see a DP table.
-- Lists inside lists take one row each, pairs read `(1, 4)`, and a string is shown as its text.
-- **Esc** no longer leaves the run. **⌘ E** goes back to your code.
+- The menus are inside the window, and shortcuts use **Ctrl** where a Mac uses **⌘**.
+- When Docker is missing, stopped, not open to your user or set to Windows containers, the app says so and what to do.
+- Programs run on your computer's own chip, so a few things read differently from one to the other. On x64 a `char` can be negative, for example.
 
-**Values you can trust**
-- A variable declared inside a loop says "not set yet" in each round until its line has run, instead of showing the value of the round before.
-- In `for (auto i : a)`, `i` is no longer drawn as an index into the array.
-- What has no value yet is never marked as changed, and a function's closing brace is a step only when the function ends.
-- Variables that the compiler makes are hidden.
+**On every system**
+- A function called many times in a row by the library, such as the comparison you pass to `qsort`, is one call each time in the call tree. Some were left out.
+- When `main` returns, its variables keep their values. They used to turn into "not allocated".
 
-**Clearer trees and graphs**
-- **Fit** always shows the whole call tree, and names the running call below it.
-- Trees in the heap shrink until all of them show. The end of a word in a trie has a double border.
-- In the Graph tab, only the nodes the running function works on are yellow.
+## Which file
 
-**Plainer messages**
-- When your code uses something from C++20 or C++23, such as `contains` on a set, the compile error says that cpp-tutor compiles C++17.
-- A run that ends early says how: no value returned, an impossible division, or a program that gave up.
-- When `main` finishes, the heap says how many blocks were never freed.
+| Computer | Download |
+|---|---|
+| Windows, Intel or AMD | `windows-x64-setup.exe` |
+| Windows on ARM (Snapdragon) | `windows-arm64-setup.exe` |
+| Ubuntu, Debian and the like, Intel or AMD | `linux-x64.deb` |
+| Ubuntu, Debian and the like, ARM | `linux-arm64.deb` |
+| Any other Linux | `linux-x64.AppImage` or `linux-arm64.AppImage` |
+| Mac with Apple silicon | `arm64.dmg` |
 
-**Updating from 0.3.0:** quit the app and replace it. The recorder is the same, so there is nothing to download.
+The Windows `.zip` files hold the app alone, for a computer where you can't install.
 
-**Updating from 0.2.1 or older:** quit the app, run the `docker rmi` command under Remove to free the old recorder (about 650 MB), then replace the app. It downloads the new recorder on the first run.
+Your programs always run inside Docker, never directly on your computer. On its first run the app downloads its C++ recorder, which takes about 650 MB on disk. You can write code while it downloads.
 
-## Install
+## Install on Windows
 
-You need an Apple Silicon Mac with macOS 13 or later, and [OrbStack](https://orbstack.dev) or [Docker Desktop](https://www.docker.com/products/docker-desktop/). Your programs always run inside Docker, never directly on the Mac.
+You need Windows 10 (22H2) or 11 and [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/), which sets up WSL 2 for you.
 
-1. Download the `.dmg` below, open it and drag **cpp-tutor** to **Applications**.
+1. Run the `setup.exe`. It needs no administrator.
+2. The app has no paid certificate, so Windows may say it "protected your PC". Click **More info**, then **Run anyway**.
+3. Start Docker Desktop and wait until it says it is running.
+4. Open **CPP-TUTOR** from the Start menu and press **Ctrl Enter** to run the example.
+
+On Windows on ARM the app was tested, but not yet together with Docker: Docker Desktop for ARM is itself an early version.
+
+## Install on Linux
+
+You need Ubuntu 22.04 or Debian 12 or later, or another Linux with glibc 2.35 or later, and [Docker Engine](https://docs.docker.com/engine/install/) or Docker Desktop. Docker from the Snap store can't see the app's folder.
+
+1. Install the package: `sudo apt install ./cpp-tutor-0.5.0-linux-x64.deb`. For the AppImage, `chmod +x` it and run it.
+2. If `docker ps` says you have no permission, run `sudo usermod -aG docker $USER` and restart the computer. Docker Desktop and rootless Docker don't need it.
+3. Open **CPP-TUTOR** from your applications and press **Ctrl Enter** to run the example.
+
+## Install on a Mac
+
+You need an Apple Silicon Mac with macOS 13 or later, and [OrbStack](https://orbstack.dev) or [Docker Desktop](https://www.docker.com/products/docker-desktop/).
+
+1. Open the `.dmg` and drag **cpp-tutor** to **Applications**.
 2. Open it. This release is not signed with an Apple Developer ID, so macOS blocks it the first time. Click **Done**, then go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. You only do this once.
-3. Start Docker. On its first run the app downloads its C++ recorder, which takes about 650 MB on disk. You can write code while it downloads.
-4. Press **⌘ Enter** to run the example.
+3. Start Docker, then press **⌘ Enter** to run the example.
+
+**Updating from 0.3.0 or 0.4.0:** quit the app and replace it. The recorder has a new name and the same contents, so it is there in a moment.
+
+**Updating from 0.2.1 or older:** quit the app, run the `docker rmi` command under Remove to free the old recorder (about 650 MB), then replace the app.
 
 ## Remove
 
-Delete the app and `~/.cache/cpp-tutor`, then remove the recorder with `docker rmi $(docker images -aq ghcr.io/jmanoj0905/cpp-tutor-recorder)`.
+- **Windows:** uninstall CPP-TUTOR in Settings, and delete `%LOCALAPPDATA%\cpp-tutor` and `%APPDATA%\cpp-tutor`.
+- **Linux:** `sudo apt remove cpp-tutor`, or delete the AppImage. Then delete `~/.cache/cpp-tutor` and `~/.config/cpp-tutor`.
+- **Mac:** delete the app and `~/.cache/cpp-tutor`.
+
+Then remove the recorder: `docker rmi $(docker images -aq ghcr.io/jmanoj0905/cpp-tutor-recorder)`, in PowerShell on Windows.

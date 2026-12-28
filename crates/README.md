@@ -7,7 +7,7 @@
 
 - `runner` manages Docker, cancellation and the recording cache.
 - `layout` computes geometry without a UI.
-- `app` draws the macOS desktop using egui and wgpu.
+- `app` draws the desktop using egui and wgpu, on macOS, Windows and Linux.
 
 For the commands below, run `export CARGO_TARGET_DIR="$HOME/.cache/cpp-tutor/target"` first.
 
@@ -86,6 +86,7 @@ exit. Repeated runs can reuse the recording. Completed runs under
 indexes the recording and `layout` computes geometry without a window.
 
 Open a file or paste code and select C or C++. A program that reads input gets a field for it under the code.
+Where this says Cmd, Windows and Linux use Ctrl.
 Cmd+Enter starts or restarts a recording. Esc closes the top popup, stops a
 recording and keeps its steps. Cmd+E returns from playback to the editor. The code stays read-only
 during playback. Select **Save** to export the editor contents.
@@ -275,6 +276,29 @@ before the render target is acquired. Launch starts at entry to main.
 Memory is a resident size sample after each replay. Benchmarks use default
 settings and leave the user's preferences unchanged.
 
+## Windows and Linux
+
+`runner/src/platform.rs` holds what differs between systems: folders, how
+Docker is found and how it is given a shared folder. Keys are in
+`app/src/keymap.rs`.
+`--window-menus` puts the menus inside the window on a Mac too, to look at
+them there. The programs still run in Docker, on the chip of the computer.
+
+- `scripts/package-windows.sh [x64|arm64]` makes the installer and the zip in
+  Git Bash on Windows, with Inno Setup 6.
+- `scripts/package-linux.sh` makes the `.deb` and the AppImage for the chip it
+  runs on. The oldest Linux they run on is the one they were made on.
+- `scripts/try-app.py <app> <folder> [image|none]` uses an app as a person
+  would and keeps a picture of every step.
+- `scripts/compare-chips.py` compares what x64 and arm64 recordings show.
+
+`.github/workflows/platforms.yml` runs the tests on x64 and ARM machines of
+both systems, records with real Docker on Linux of both chips and on Windows
+x64 (Docker inside WSL 2, reached through `.github/scripts/docker-shim.rs`),
+installs each package on a clean machine and uses it. The pictures are in the
+`try-*` artifacts. GitHub's Windows ARM machines can't run WSL 2, so recording
+is not tested there.
+
 ## Releasing
 
 Bump the version in `crates/app/Cargo.toml` and `Cargo.lock`, say what is new in
@@ -285,9 +309,10 @@ scripts/release.sh
 ```
 
 It runs the offline tests, pushes the tag, waits for GitHub to build the
-recorder image, packages the app on this Mac and uploads a draft. Test the
-draft before publishing it. After a failure, run it again: it goes on from the
-tag. It needs `gh`, signed in, and about 700 MB of disk until it ends.
+recorder image for both chips and the Windows and Linux packages, packages the
+Mac app on this Mac and uploads a draft with all of them and their checksums.
+Test the draft before publishing it. After a failure, run it again: it goes on
+from the tag. It needs `gh`, signed in, and about 700 MB of disk until it ends.
 
-To have GitHub package the app instead, push the tag and run
+To have GitHub package the Mac app instead, push the tag and run
 `gh workflow run release.yml --ref v<version>`.
