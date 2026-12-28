@@ -28,17 +28,17 @@ html {
 [data-tone='pink'] {
   --on: #17110f;
   --off: #ffc4de;
-  --back: #ff8fc0;
+  --back: #f08cb8;
 }
 [data-tone='dark'] {
   --on: #f6e9df;
   --off: #120c09;
-  --back: #0b0a0c;
+  --back: #010208;
 }
 [data-tone='white'] {
   --on: #17110f;
   --off: #f3f1ee;
-  --back: #f3f1ee;
+  --back: #ebe9e5;
 }
 ::selection {
   background: var(--ink);

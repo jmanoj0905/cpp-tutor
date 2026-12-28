@@ -62,6 +62,14 @@ function tell(signal: Signal): void {
   update()
 }
 
+const sky = $<HTMLMetaElement>('meta[name=theme-color]')
+/** The time of day: the colours of the words, and of the browser round the page. */
+function dress(to: string): void {
+  if (html.dataset.tone === to) return
+  html.dataset.tone = to
+  sky.content = getComputedStyle(html).getPropertyValue('--back')
+}
+
 function tone(u: number): string {
   if (state.phase === 'film') return film.at < 1.55 ? 'white' : film.at < 7.7 ? 'dark' : 'pink'
   return beats[Math.round(u)]!.dataset.tone!
@@ -70,7 +78,7 @@ function tone(u: number): string {
 function update(): void {
   const u = clockAt(rests, scrollY)
   words.show(state.phase === 'film' && !arrived ? null : u, tall.matches)
-  html.dataset.tone = tone(u)
+  dress(tone(u))
   html.classList.toggle('away', u > 0.5)
   // The window and the player pass under the bar.
   html.classList.toggle('under', u > (tall.matches ? 12.35 : 12.9) && u < 13.85)

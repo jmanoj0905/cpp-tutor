@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
 
 // The site offers the version the app in this repository is at.
@@ -6,7 +7,7 @@ const cargo = readFileSync(new URL('../crates/app/Cargo.toml', import.meta.url),
 const version = /^version = "([^"]+)"/m.exec(cargo)![1]!
 
 export default defineConfig({
-  base: './',
+  input: ['index.html', '404.html'].map((page) => resolve(import.meta.dirname, page)),
   define: { __APP_VERSION__: JSON.stringify(version) },
   build: { assetsInlineLimit: 0, modulePreload: { polyfill: false } },
   test: { environment: 'node', include: ['tests/**/*.test.ts'] },

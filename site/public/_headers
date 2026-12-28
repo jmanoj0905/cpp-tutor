@@ -1,0 +1,20 @@
+# https://developers.cloudflare.com/pages/configuration/headers/
+/*
+  ! X-Robots-Tag
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+# Their names change with what is in them.
+/assets/*
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/film/*
+  ! Cache-Control
+  Cache-Control: public, max-age=86400
+
+/stills/*
+  ! Cache-Control
+  Cache-Control: public, max-age=86400
