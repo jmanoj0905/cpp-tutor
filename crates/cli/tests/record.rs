@@ -143,11 +143,7 @@ fn header_carries_the_pie_load_base() {
     let reader = LogReader::new(&bytes).expect("log header");
     let base = reader.header().load_base;
     // GCC here builds a PIE, which Valgrind maps at a fixed base.
-    let want = match reader.header().arch {
-        tracelog::Arch::Arm64 => 0x400_0000,
-        tracelog::Arch::Amd64 => 0x10_8000,
-    };
-    assert_eq!(base, want, "load_base {base:#x}");
+    assert_eq!(base, 0x400_0000, "load_base {base:#x}");
     // The first step (main's entry) lies in the executable's first 64 KiB.
     let ip = reader
         .records()

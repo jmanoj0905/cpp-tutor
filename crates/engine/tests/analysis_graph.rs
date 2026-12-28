@@ -43,8 +43,13 @@ fn graphs_keep_visited_order_and_distances_when_seeking_back() {
     assert!(g.edges.iter().all(|e| e.weight.is_some()));
     assert_eq!(g.dist.len(), 3);
     // `dist` is built in place where `main` keeps its result, and the
-    // recording knows the list by that name, as the memory view does.
-    assert_eq!(g.dist_name.as_deref(), Some("res"));
+    // recording knows the list by that name where `dist` has no place of its
+    // own yet, as the memory view does.
+    let name = match s.trace().arch() {
+        tracelog::Arch::Amd64 => "dist",
+        tracelog::Arch::Arm64 => "res",
+    };
+    assert_eq!(g.dist_name.as_deref(), Some(name));
     assert!(graph_at(&s, 0).is_none());
     assert_eq!(graph_at(&s, 60).unwrap(), g);
 }

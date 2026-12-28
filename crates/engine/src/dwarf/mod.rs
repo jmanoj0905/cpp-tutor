@@ -5,8 +5,8 @@
 //! # Addresses and the load bias
 //!
 //! GCC on the recorder image builds a PIE (`ET_DYN`, link base 0), and
-//! Valgrind maps it at a fixed base (0x4000000 on arm64, 0x108000 on amd64),
-//! so the log holds runtime addresses while DWARF holds link-time ones.
+//! Valgrind maps it at a fixed base (0x4000000), so the log holds runtime
+//! addresses while DWARF holds link-time ones.
 //! [`DwarfModel::load`] keeps link-time addresses; [`DwarfModel::infer_load_bias`]
 //! recovers the bias from the first STEP ips and [`DwarfModel::set_load_bias`]
 //! moves functions, scopes, location lists and `DW_OP_addr` operands to

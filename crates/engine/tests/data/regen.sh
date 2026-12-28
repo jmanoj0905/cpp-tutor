@@ -40,6 +40,8 @@ record subject_topo "crates/engine/tests/data/subject_topo.cpp"
 record subject_grid "crates/engine/tests/data/subject_grid.cpp"
 record readable "crates/engine/tests/data/readable.cpp"
 record arguments "crates/engine/tests/data/arguments.cpp"
+# amd64.exe.gz and amd64.tlog.gz are from an amd64 computer: run this there with
+# `record amd64 crates/engine/tests/data/amd64.cpp` alone.
 # Budget benches (benches/decode.rs).
 record bench_10k "crates/engine/tests/data/bench_10k.cpp"
 record shortestPathDAG "tests/fixtures/graph/shortestPathDAG.cpp"
