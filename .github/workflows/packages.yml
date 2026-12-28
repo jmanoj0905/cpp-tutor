@@ -220,7 +220,7 @@ jobs:
       - name: Use the zip
         if: steps.docker.outcome == 'success'
         run: |
-          unzip -q dist/*.zip -d unzipped
+          mkdir unzipped && /c/Windows/System32/tar.exe -xf dist/*.zip -C unzipped
           python scripts/try-app.py unzipped/cpp-tutor-app.exe out/zip "$IMAGE"
       - name: Uninstall
         shell: pwsh
