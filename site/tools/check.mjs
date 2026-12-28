@@ -321,6 +321,27 @@ check('film: the keyboard reaches the sound without ending it', { film: true }, 
   equal((await now(page)).film, true, 'The film goes on')
 })
 
+check('film: whoever goes on to the links with the keyboard gets the page', { film: true }, async (page) => {
+  await filmAt(page, 0.3)
+  for (let i = 0; i < 12 && !(await page.evaluate(() => document.activeElement.closest('main'))); i++) await page.keyboard.press('Tab')
+  equal(await page.evaluate(() => document.activeElement.firstElementChild?.textContent), 'Download for Mac', 'The first link')
+  await filmOver(page, 500)
+  await upOn(page, 'landing')
+})
+
+check('film: a phone that is turned gets the page, and the film that fits when it is asked for again', { film: true, size: [390, 844], isMobile: true, hasTouch: true }, async (page) => {
+  const cut = () => page.evaluate(() => /(wide|tall)[\w-]*\.mp4/.exec(document.querySelector('.world video').currentSrc)?.[1])
+  await filmAt(page, 0.5)
+  equal(await cut(), 'tall', 'The film')
+  await page.setViewportSize({ width: 844, height: 390 })
+  await filmOver(page, 1000)
+  await live(page)
+  await upOn(page, 'landing')
+  await page.locator('.reel .replay').click()
+  await filmAt(page, 0.3)
+  equal(await cut(), 'wide', 'The film after it was turned')
+})
+
 check('film: the page opens without it when it does not come', { film: true, until: 'commit', before: (page) => page.route(/film\/\w[\w-]*\.(mp4|webp)/, () => {}) }, async (page) => {
   await filmOver(page, 5500)
   await live(page)

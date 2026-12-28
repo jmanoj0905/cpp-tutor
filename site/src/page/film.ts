@@ -24,6 +24,7 @@ export class Film {
   running = false
   /** Which showing this is, for whatever still waits from an earlier one. */
   private turn = 0
+  private cut = ''
   private timer = 0
   private frame = 0
   private last = 0
@@ -55,8 +56,11 @@ export class Film {
     video.currentTime = 0
     this.watch()
     const held = new Promise((r) => setTimeout(r, HOLD * 1000))
-    if (!video.src) {
-      const from = await source(matchMedia(TALL).matches ? 'tall' : 'wide')
+    const cut = matchMedia(TALL).matches ? 'tall' : 'wide'
+    if (cut !== this.cut) {
+      const from = await source(cut)
+      if (turn !== this.turn) return
+      this.cut = cut
       video.preload = 'auto'
       video.src = from
     }

@@ -257,6 +257,7 @@ new IntersectionObserver((seen, o) => {
 
 /** Cuts to a beat, softly, instead of flying past all that is in between. */
 function go(i: number): void {
+  tell({ type: 'skip' })
   const cut = () => {
     scrollTo({ top: rests[i]![0], behavior: 'instant' })
     stage?.cut(i)
@@ -282,6 +283,8 @@ document.addEventListener('click', (e) => {
 })
 // Whoever comes to a link with the keyboard gets the whole beat it is in.
 $('main').addEventListener('focusin', (e) => {
+  // Behind the film they cannot be seen.
+  tell({ type: 'skip' })
   const at = e.target as HTMLElement
   const i = beats.findIndex((b) => b.contains(at))
   if (!html.classList.contains('live') || !at.matches(':focus-visible') || rests[i]![0] !== rests[i]![1]) return
@@ -303,12 +306,14 @@ layout()
 const sizes = new ResizeObserver(layout)
 for (const e of document.querySelectorAll('.words, [data-beat=try] .held')) sizes.observe(e)
 addEventListener('resize', layout)
+// The film has another shape now, or its last picture has.
+tall.addEventListener('change', () => (tell({ type: 'skip' }), tell({ type: 'away' })))
 void document.fonts.ready.then(layout)
 addEventListener(
   'scroll',
   () => {
     if (scrollY > 3) {
-      if (state.phase === 'film') tell({ type: 'skip' })
+      tell({ type: 'skip' })
       hurry.settle()
     }
     update()
