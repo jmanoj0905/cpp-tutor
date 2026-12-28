@@ -1,7 +1,7 @@
 /**
  * Puts the site at cpp-tutor.jmanoj.pages.dev.
  *
- *     node tools/publish.mjs       builds and checks it, and says what it would run
+ *     node tools/publish.mjs       tests, builds and checks it, and says what it would run
  *     node tools/publish.mjs --go  runs it too
  *
  * That address is a branch of the portfolio's own Cloudflare project. The same
@@ -10,7 +10,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { readdirSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,29 +18,38 @@ const PROJECT = 'jmanoj'
 const BRANCH = 'cpp-tutor'
 export const ADDRESS = `https://${BRANCH}.${PROJECT}.pages.dev`
 
-/** What the page asks for by name, so that no build notices when it is missing. */
+/** What has to be there, though no page names it. */
 export const NEEDED = [
-  ...['index.html', '404.html', '_headers', 'robots.txt', 'share.jpg', 'favicon.svg', 'apple-touch-icon.png', 'stills/app.webp'],
+  ...['index.html', '404.html', '_headers', 'robots.txt'],
   ...['wide', 'tall'].flatMap((cut) => [`film/${cut}.mp4`, `film/${cut}-av1.mp4`, `film/${cut}.webp`]),
 ]
+/** The files that a page names: no build notices when one is missing. */
+const named = (html) => [...html.matchAll(/(?:href|src|srcset|content)="([^"]+)"/g)]
+  .map(([, url]) => url.replace(ADDRESS, ''))
+  .filter((url) => /^\/[^/#]/.test(url))
+  .map((url) => url.slice(1))
 /** Cloudflare Pages takes no larger file. */
 const LARGEST = 25 * 2 ** 20
 
 /**
  * `run(...command)`: its output, or it throws.
- * `built()`: the name and size of every file in dist.
+ * `built()`: the name and size of every file in dist, and `pages()`: what is in its pages.
  * `size(url)`: of what is there, or null.
  */
-export async function publish({ go, facts, run, built, size }) {
+export async function publish({ go, facts, run, built, pages, size }) {
   const changed = run('git', 'status', '--porcelain', '-uall', '--', '.', '../crates/app/Cargo.toml')
   if (changed) throw new Error(`Commit this first:\n${changed}`)
+  run('npm', 'test')
   run('npm', 'run', 'build')
 
   const files = built()
-  const missing = NEEDED.filter((name) => !files.get(name))
+  const missing = [...NEEDED, ...new Set(named(pages()))].filter((name) => !files.get(name))
   if (missing.length) throw new Error(`Not in the build: ${missing.join(', ')}`)
   const large = [...files].filter(([, bytes]) => bytes > LARGEST)
   if (large.length) throw new Error(`Too large for Cloudflare Pages: ${large.map(([name]) => name).join(', ')}`)
+
+  // Its last picture has to be the page's first, so it is made again whenever that changes.
+  run('node', 'tools/check.mjs', 'film,')
 
   const bytes = await size(facts.dmgUrl)
   if (bytes == null) throw new Error(`The page offers a download that is not there: ${facts.dmgUrl}`)
@@ -59,6 +68,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(1)
   }
   const site = fileURLToPath(new URL('..', import.meta.url))
+  const dist = join(site, 'dist')
   const { createServer } = await import('vite')
   const vite = await createServer({ root: site, logLevel: 'error', server: { middlewareMode: true, hmr: false, watch: null } })
   const { facts } = await vite.ssrLoadModule('/src/facts.ts')
@@ -73,10 +83,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         return stdout?.trimEnd() ?? ''
       },
       built() {
-        const dist = join(site, 'dist')
         const all = readdirSync(dist, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
         return new Map(all.map((e) => join(e.parentPath, e.name)).map((path) => [relative(dist, path), statSync(path).size]))
       },
+      pages: () => ['index.html', '404.html'].map((name) => readFileSync(join(dist, name), 'utf8')).join('\n'),
       async size(url) {
         const answer = await fetch(url, { method: 'HEAD' })
         return answer.ok ? +answer.headers.get('content-length') : null

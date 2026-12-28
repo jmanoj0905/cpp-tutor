@@ -17,6 +17,7 @@ const attempt = (over = {}): Promise<string> =>
     facts: { dmgUrl: 'https://example.com/a.dmg', dmgBytes: 9 },
     run,
     built: () => new Map(NEEDED.map((name: string) => [name, 1000])),
+    pages: () => '',
     size: async () => 9,
     ...over,
   })
@@ -52,8 +53,33 @@ test('a build that fails is not published', async () => {
   expect(sent()).toEqual([])
 })
 
+test('the tests come before the build, and the film is checked on it, before anything is sent', async () => {
+  await attempt()
+  const [status, tests, build, film, commit, deploy] = ran.map((command) => command.join(' '))
+  expect([status, tests, build, film]).toEqual([expect.stringContaining('git status'), 'npm test', 'npm run build', 'node tools/check.mjs film,'])
+  expect([commit, deploy]).toEqual([expect.stringContaining('rev-parse'), expect.stringContaining('deploy')])
+  for (const step of ['npm test', 'npm run build', 'node tools/check.mjs film,']) {
+    ran = []
+    const failing = (...command: string[]) => {
+      if (command.join(' ') === step) throw new Error(`${step} failed`)
+      return run(...command)
+    }
+    await expect(attempt({ run: failing })).rejects.toThrow(`${step} failed`)
+    expect(sent()).toEqual([])
+  }
+})
+
+test('whatever the pages name is there', async () => {
+  const pages = () => `<img src="/stills/int-wide.webp" /><source srcset="/stills/int-tall.webp" /><a href="/#try"></a><a href="https://github.com/x"></a>
+    <link href="/icon-48.png" /><meta content="${ADDRESS}/share.jpg" /><link rel="canonical" href="${ADDRESS}/" />`
+  await expect(attempt({ pages })).rejects.toThrow('Not in the build: stills/int-wide.webp, stills/int-tall.webp, icon-48.png, share.jpg')
+  const all = [...NEEDED, 'stills/int-wide.webp', 'stills/int-tall.webp', 'icon-48.png', 'share.jpg']
+  await attempt({ pages, built: () => new Map(all.map((name) => [name, 1000])) })
+  expect(sent().length).toBe(1)
+})
+
 test('every file the page needs is there, and small enough', async () => {
-  for (const name of ['film/wide.mp4', 'film/tall-av1.mp4', 'film/tall.webp', '_headers', 'share.jpg']) {
+  for (const name of ['film/wide.mp4', 'film/tall-av1.mp4', 'film/tall.webp', '_headers', 'robots.txt']) {
     const without = new Map(NEEDED.filter((n: string) => n !== name).map((n: string) => [n, 1000]))
     await expect(attempt({ built: () => without })).rejects.toThrow(name)
   }
