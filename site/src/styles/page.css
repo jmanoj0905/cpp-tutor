@@ -176,6 +176,11 @@ button {
   background: #fbf4ee;
   color: #17110f;
   transform: rotateX(180deg);
+  /* Gone once it is turned away, for browsers that would show its back. */
+  opacity: 0;
+  transition:
+    transform 0.75s var(--settle),
+    opacity 0s 0.75s;
 }
 .tile:active {
   translate: 0 2px;
@@ -649,6 +654,8 @@ html:not(.film) .skip,
   }
   .tile:hover > span + span {
     transform: rotateX(0);
+    opacity: 1;
+    transition-delay: 0s;
   }
 }
 

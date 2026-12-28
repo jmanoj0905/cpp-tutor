@@ -105,6 +105,18 @@ check('links from elsewhere open at the chapter, without the film', { film: true
   equal([is.film, is.tone], [false, 'pink'], 'Film and tone')
 })
 
+check('links: the download has one side until it is pointed at', {}, async (page) => {
+  // Not every browser hides the back of what is turned away.
+  const sides = () => page.locator('#top .tile > span').evaluateAll((all) => all.map((side) => getComputedStyle(side).opacity))
+  equal(await sides(), ['1', '0'], 'Its sides')
+  await page.locator('#top .tile').hover()
+  await page.waitForTimeout(100)
+  equal(await sides(), ['1', '1'], 'Its sides as it turns')
+  await page.mouse.move(5, 400)
+  await page.waitForTimeout(1000)
+  equal(await sides(), ['1', '0'], 'Its sides afterwards')
+})
+
 check('links are reached with the keyboard, words and all', {}, async (page) => {
   await live(page)
   const seen = []
