@@ -14,6 +14,34 @@ export const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * 
 export const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 export const norm = (a: V3): V3 => scale(a, 1 / (Math.hypot(...a) || 1))
 
+/** A rotation: x, y, z, w. */
+export type Quat = [number, number, number, number]
+export const aboutX = (a: number): Quat => [Math.sin(a / 2), 0, 0, Math.cos(a / 2)]
+/** First `b`, then `a`. */
+export const compose = (a: Quat, b: Quat): Quat => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+  a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+  a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+]
+export function rotate(q: Quat, v: V3): V3 {
+  const u: V3 = [q[0], q[1], q[2]]
+  return add(v, scale(cross(u, add(cross(u, v), scale(v, q[3]))), 2))
+}
+/** Turns x, y and z to these three. */
+export function towards(x: V3, y: V3, z: V3): Quat {
+  // Good while the angle is well under a half turn, as it is for a camera.
+  const w = Math.sqrt(Math.max(1e-9, 1 + x[0] + y[1] + z[2])) / 2
+  return [(y[2] - z[1]) / (4 * w), (z[0] - x[2]) / (4 * w), (x[1] - y[0]) / (4 * w), w]
+}
+/** The short way from one to the other. */
+export function between(a: Quat, b: Quat, t: number): Quat {
+  const side = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0 ? -1 : 1
+  const q = a.map((v, i) => lerp(v, b[i]! * side, t)) as Quat
+  const l = Math.hypot(...q)
+  return q.map((v) => v / l) as Quat
+}
+
 /** A fixed random number in 0..1 for a place on the field. */
 export function hash(i: number, k: number, salt = 0): number {
   let h = Math.imul(i | 0, 0x27d4eb2d) ^ Math.imul(k | 0, 0x165667b1) ^ Math.imul(salt | 0, 0x9e3779b1)

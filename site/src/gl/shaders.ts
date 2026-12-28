@@ -403,6 +403,21 @@ ${GLYPHS}
 #ifdef SCREEN
 uniform sampler2D uScreenA;
 uniform sampler2D uScreenB;
+/** The light that the last pass turns into this colour: neutral() backwards.
+ * White stops a little short of white, which would take endless light. */
+vec3 unmapped(vec3 c) {
+  const float start = .8 - .04, fade = .15, d = 1. - start;
+  float peak = min(max(c.r, max(c.g, c.b)), .965);
+  if (peak > start) {
+    c *= peak / max(c.r, max(c.g, c.b));
+    float was = d * d / (1. - peak) - d + start;
+    c = c * (fade * (was - peak) + 1.) - fade * (was - peak) * peak;
+    c *= was / peak;
+  }
+  float low = min(c.r, min(c.g, c.b));
+  float x = sqrt(max(low, 0.) / 6.25);
+  return max(c + (low < .04 ? x - 6.25 * x * x : .04), 0.);
+}
 #endif
 in vec3 vWorld;
 in vec3 vNormal;
@@ -461,8 +476,8 @@ void main() {
   if (abs(face.z) > .8) {
     vec2 uv = vec2(vAt.x, -vAt.y * sign(face.z)) / (vHalf.xy * 2.) + .5;
     vec3 shot = face.z > 0. ? texture(uScreenA, uv).rgb : texture(uScreenB, uv).rgb;
-    // A lit screen, not paint: it keeps its own white.
-    outColor = finish(mix(shade(s), shot * vInk.w, .93), vWorld);
+    // A lit screen, not paint: its colours are its own.
+    outColor = finish(unmapped(shot) / uSkyLow.w + shade(s) * .012, vWorld);
     return;
   }
 #endif

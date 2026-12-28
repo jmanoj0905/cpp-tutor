@@ -1,6 +1,6 @@
 /** What there is to draw at one moment. Scenes make it, the renderer draws it. */
 
-import { type V3, hex } from '../gl/math'
+import { type Quat, type V3, hex } from '../gl/math'
 import type { Shot } from './camera'
 import type { Mood } from './moods'
 
@@ -44,8 +44,8 @@ export interface Line {
 
 export interface TileSpec {
   at: V3
-  /** Radians about the x axis, or a quaternion. */
-  turn?: number | [number, number, number, number]
+  /** Radians about the x axis, or any rotation. */
+  turn?: number | Quat
   half?: V3
   round?: number
   up: V3
@@ -82,12 +82,11 @@ export interface ThreadSpec {
 /** The app's window as a tile. */
 export interface SlabSpec {
   at: V3
-  turn: number
+  turn: Quat
   half: V3
   /** The pictures on its two sides. */
   front: string
   back: string
-  gain: number
 }
 
 export interface WorldState {

@@ -1,7 +1,7 @@
 /** Draws a world state: live, refined while nothing moves, or film quality. */
 
 import { type GL, Instances, Program, Target, texture } from '../gl/gl'
-import { type Mat4, type V3, add, bezier, cross, frustum, multiply, norm, orthographic, scale, view } from '../gl/math'
+import { type Mat4, type V3, add, bezier, cross, frustum, hex, multiply, norm, orthographic, scale, view } from '../gl/math'
 import {
   BACKDROP_FRAGMENT, BACKDROP_VERTEX, BLOOM_DOWN_FRAGMENT, BLOOM_UP_FRAGMENT, COPY_FRAGMENT, DEPTH_FRAGMENT,
   FIELD_FRAGMENT, FIELD_VERTEX, FINAL_FRAGMENT, FLOOR_FRAGMENT, FLOOR_VERTEX, HALVE_FRAGMENT, LENS_FRAGMENT,
@@ -81,6 +81,7 @@ export class Renderer {
   private readonly pictures = new Map<string, WebGLTexture>()
   readonly glyphs: WebGLTexture
   private readonly blank: WebGLTexture
+  private readonly paper: WebGLTexture
   private tileCount = 0
   private threadCount = 0
 
@@ -157,9 +158,14 @@ export class Renderer {
 
     this.shadow = new Target(gl, quality.shadow, quality.shadow, { shadow: true })
     this.glyphs = this.upload(glyphs, true)
-    this.blank = gl.createTexture()!
-    gl.bindTexture(gl.TEXTURE_2D, this.blank)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4))
+    const single = (value: number) => {
+      const t = gl.createTexture()!
+      gl.bindTexture(gl.TEXTURE_2D, t)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4).fill(value))
+      return t
+    }
+    this.blank = single(0)
+    this.paper = single(255)
   }
 
   /** Resolves when the drawing programs are compiled, without a hitch. */
@@ -197,9 +203,6 @@ export class Renderer {
     const sharp = gl.getExtension('EXT_texture_filter_anisotropic')
     if (sharp) gl.texParameterf(gl.TEXTURE_2D, sharp.TEXTURE_MAX_ANISOTROPY_EXT, 8)
     this.pictures.set(name, t)
-  }
-  hasPicture(name: string): boolean {
-    return this.pictures.has(name)
   }
 
   resize(width: number, height: number): void {
@@ -449,8 +452,8 @@ export class Renderer {
     programs.thread!.use()
     this.threads.draw(this.threadCount)
     if (s.slab) {
-      texture(gl, 2, this.pictures.get(s.slab.front) ?? this.blank)
-      texture(gl, 3, this.pictures.get(s.slab.back) ?? this.blank)
+      texture(gl, 2, this.pictures.get(s.slab.front) ?? this.paper)
+      texture(gl, 3, this.pictures.get(s.slab.back) ?? this.paper)
       programs.screen!.use()
       this.slab.draw(1)
     }
@@ -624,7 +627,6 @@ const slabTile = (s: SlabSpec): TileSpec => ({
   turn: s.turn,
   half: s.half,
   round: 0.08,
-  up: [0.9, 0.9, 0.9],
-  ink: [s.gain, s.gain, s.gain],
+  up: hex('#1c1418'),
   coat: 0.6,
 })

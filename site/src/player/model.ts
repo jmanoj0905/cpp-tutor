@@ -14,7 +14,7 @@ export function describeCell(c: Cell, cells: Map<number, Cell>) {
     if (c.children[0]?.children && c.container)
       return `${n} rows, ${c.children[0].children.length} columns`
     if (c.container || c.kind === 'array')
-      return `${c.container ? c.type : c.children[0]?.type}, ${n} items`
+      return `${c.container ? c.type : `${c.children[0]?.type}[]`}, ${n} items`
   }
   return c.value
 }

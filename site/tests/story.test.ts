@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
-import { bezier } from '../src/gl/math'
+import { add, bezier, dot, rotate, sub } from '../src/gl/math'
 import { type Cell, type Packed, expand, walk } from '../src/player/trace'
 import { eye, project } from '../src/world/camera'
 import { landing } from '../src/world/landing'
@@ -8,6 +8,7 @@ import { STORY } from '../src/world/memory'
 import { CALLS, stepAt } from '../src/world/scenes/calls'
 import { LIST } from '../src/world/scenes/list'
 import { ORDER, TABLE_AT, VALUES, sources } from '../src/world/scenes/table'
+import { HANDED_OVER, type Panel } from '../src/world/scenes/window'
 import { FACE, type TileSpec, type WorldState } from '../src/world/state'
 import { BEATS, type Beat, worldAt } from '../src/world/story'
 
@@ -24,6 +25,12 @@ const callsIn = (s: WorldState) => s.tiles.filter((t) => /^fib/.test((t.top ?? t
 
 test('the page has the beats the world has', () => {
   expect([...html.matchAll(/data-beat="(\w+)"/g)].map((m) => m[1])).toEqual([...BEATS])
+})
+
+test("the report on the page is in the app's own words", () => {
+  const e = recorded('story').error!
+  const report = /<div class="report"[^>]*>([\s\S]*?)<\/div>/.exec(html)![1]!.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+  expect(report).toBe(`${e.title} at ${e.address}, ${e.size} bytes ${e.meaning}`)
 })
 
 test('it begins with the picture the film ends on', () => {
@@ -263,5 +270,66 @@ describe('the table of horse and ros', () => {
     const marked = (c: string) => VALUES.flatMap((row, i) => row.flatMap((_, j) => (colour(entry(s, [i, j]).up) === c ? [`${i},${j}`] : [])))
     expect(marked('yellow')).toEqual(['5,3'])
     expect(new Set(marked('blue'))).toEqual(new Set(table.from['5,3']!.map(String)))
+  })
+})
+
+describe("the app's window", () => {
+  /** 1 while its front faces the camera, -1 while its back does. */
+  const facing = (s: WorldState) => Math.sign(dot(rotate(s.slab!.turn, [0, 0, 1]), sub(eye(s.shot), s.slab!.at)))
+  /** Where the corners of that side are on the screen, from the upper left. */
+  const corners = (s: WorldState, a: number) => {
+    const { at, turn, half } = s.slab!
+    const side = facing(s)
+    return [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([x, y]) => {
+      const p = add(at, rotate(turn, [x! * half[0], y! * side * half[1], side * half[2]]))
+      const [px, py, far] = project(s.shot, a, p)
+      return { x: (px + 1) / 2, y: (1 - py) / 2, far, high: p[1] }
+    })
+  }
+  const outline = ([l, t, r, b]: Panel) => [[l, t], [r, t], [r, b], [l, b]]
+
+  test('faces you, whole, at its beat', () => {
+    for (const a of aspects) {
+      const s = at('window', a)
+      const c = corners(s, a)
+      for (const { x, y, far } of c) {
+        expect(far).toBeGreaterThan(1)
+        expect(x).toBeGreaterThan(0)
+        expect(x).toBeLessThan(1)
+        expect(y).toBeGreaterThan(0.2)
+        expect(y).toBeLessThan(1)
+      }
+      expect(c[0]!.x).toBeLessThan(c[1]!.x)
+      expect(c[0]!.y).toBeLessThan(c[3]!.y)
+    }
+  })
+
+  test('ends exactly where the player of the page is', () => {
+    // On a phone it leaves with the scrolling instead.
+    for (const a of [1.12, 1.33, 1.6, 2.3])
+      for (const panel of [[0.08, 0.2, 0.92, 0.96], [0.2, 0.5, 0.7, 1.4]] as Panel[])
+        for (const u of [HANDED_OVER, 12.95]) {
+          const s = worldAt(u, a, undefined, panel)
+          const c = corners(s, a)
+          outline(panel).forEach(([x, y], i) => {
+            expect(c[i]!.x).toBeCloseTo(x!, 3)
+            expect(c[i]!.y).toBeCloseTo(y!, 3)
+          })
+          // Above the field, not in it, as far as it can be seen.
+          for (const { y, high } of c) if (y <= 1) expect(high).toBeGreaterThan(1)
+          expect(facing(s) > 0 ? s.slab!.front : s.slab!.back).toBe('story')
+        }
+  })
+
+  test('shows one picture at a time, and never swaps one that can be seen', () => {
+    let last: { front: string; back: string } | null = null
+    for (let u = 11.6; u < HANDED_OVER; u += 0.002) {
+      const s = worldAt(u, 1.6, undefined, [0.08, 0.2, 0.92, 0.96])
+      if (!s.slab) continue
+      const { front, back } = s.slab
+      if (last && last.front !== front) expect(facing(s), `at ${u.toFixed(3)}`).toBe(-1)
+      if (last && last.back !== back) expect(facing(s), `at ${u.toFixed(3)}`).toBe(1)
+      last = { front, back }
+    }
   })
 })

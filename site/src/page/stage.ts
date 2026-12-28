@@ -3,8 +3,10 @@
 
 import glyphsUrl from '../assets/glyphs.png'
 import { FULL, LIGHT, Renderer } from '../render/renderer'
+import { loadShots } from '../render/shots'
 import { Follow, ease } from '../world/clock'
 import type { WorldState } from '../world/state'
+import type { Panel } from '../world/scenes/window'
 import { worldAt } from '../world/story'
 import { Governor } from './governor'
 
@@ -30,6 +32,11 @@ export class Stage {
   private pace = 1
   private shown = 0
   private resized = 0
+  private shots = false
+  /** Where on the screen the page's own player is, for the window to go to. */
+  panel: () => Panel | undefined = () => undefined
+  /** Called with where the clock is whenever a new picture is up. */
+  drawn: (u: number) => void = () => {}
   private readonly rested: (() => void)[] = []
 
   private constructor(
@@ -55,7 +62,15 @@ export class Stage {
     if (now) this.clock.jump(u)
     else this.clock.target = u
     this.stale ||= now
+    if (u > 9 && !this.shots) void this.dress()
     this.wake()
+  }
+
+  /** Gets the pictures of the app, a few beats before they are needed. */
+  private async dress(): Promise<void> {
+    this.shots = true
+    await loadShots(this.renderer).catch((e) => console.warn('The window stays empty.', e))
+    this.redraw()
   }
 
   /** The visitor's pointer, -1 to 1, or null when it has left. */
@@ -123,8 +138,9 @@ export class Stage {
       this.stale = false
       this.fit(now)
       for (const p of parts) p.step(dt)
-      this.state = worldAt(this.clock.value, this.renderer.aspect, { x: this.x.value, y: this.y.value, force: this.force.value })
+      this.state = worldAt(this.clock.value, this.renderer.aspect, { x: this.x.value, y: this.y.value, force: this.force.value }, this.panel())
       this.renderer.live(this.state)
+      this.drawn(this.clock.value)
       this.shown = 0
       if (moving && this.wasMoving && this.governor.note(gone)) this.stale = true
       if (this.governor.beaten && this.renderer.quality !== LIGHT) void this.lighten()
@@ -148,6 +164,7 @@ export class Stage {
     await light.ready()
     this.renderer = light
     this.resized = 0
+    if (this.shots) void this.dress()
     this.redraw()
   }
 }

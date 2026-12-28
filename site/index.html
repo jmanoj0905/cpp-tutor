@@ -158,7 +158,10 @@
             <h2>Then read it anyway.</h2>
             <p>Often this prints a number that looks fine. cpp-tutor stops on the line and tells you what is wrong with it.</p>
             <p class="line"><b>17</b><code>cout &lt;&lt; *best &lt;&lt; endl;</code></p>
-            <div class="report" data-report></div>
+            <div class="report" role="note" aria-label="What cpp-tutor says">
+              <p><b>Invalid read</b> at 0x4e53088, 4 bytes</p>
+              <p>The program read memory it does not own — past the end of an allocation, or through a pointer whose memory was already freed.</p>
+            </div>
           </div>
         </div>
       </section>
@@ -247,7 +250,7 @@
         <div class="held">
           <div class="words">
             <h2>Try it here.</h2>
-            <p>Five programs, recorded by the app. The arrow keys work too.</p>
+            <p>Five programs the app recorded. The first is one step away from its mistake: press Step, or use the arrow keys.</p>
           </div>
           <div class="player-place" data-player>
             <noscript>

@@ -5,6 +5,7 @@ import { plateDrawer } from './film/plate'
 import { FILM } from './film/cues'
 import { type FilmState, filmState } from './film/timeline'
 import { BEST, FULL, LIGHT, Renderer } from './render/renderer'
+import { loadShots } from './render/shots'
 import { type Cut, landing } from './world/landing'
 import type { WorldState } from './world/state'
 import { worldAt } from './world/story'
@@ -18,7 +19,7 @@ renderer.extra = (s) => {
   const p = (s as FilmState).plate
   if (p) plate(p)
 }
-await renderer.ready()
+await Promise.all([renderer.ready(), loadShots(renderer)])
 
 let target: ReturnType<Renderer['filmTarget']> | null = null
 let pixels = new Uint8Array(0)

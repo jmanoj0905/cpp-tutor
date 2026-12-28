@@ -3,9 +3,11 @@
 import { facts } from './facts'
 import { type Signal, next, opening, screen } from './page/boot'
 import { Film, TALL } from './page/film'
-import { clockAt, measure, scrollFor } from './page/scroll'
+import { bringPlayer } from './page/player'
+import { type Rest, clockAt, measure, scrollFor } from './page/scroll'
 import type { Stage } from './page/stage'
 import { Words } from './page/words'
+import { HANDED_OVER, type Panel } from './world/scenes/window'
 
 const html = document.documentElement
 const $ = <T extends Element = HTMLElement>(s: string): T => document.querySelector<T>(s)!
@@ -15,7 +17,7 @@ const tall = matchMedia(TALL)
 
 let state = opening({ still: html.classList.contains('still'), seen: !html.classList.contains('film'), elsewhere: scrollY > 2 })
 let stage: Stage | null = null
-let centres: number[] = []
+let rests: Rest[] = [[0, 0]]
 /** The film has reached the page's own words. */
 let arrived = false
 
@@ -45,10 +47,10 @@ function tell(signal: Signal): void {
     setTimeout(listen, 700)
   }
   if (state.world === 'none' && html.classList.contains('live')) {
-    const at = Math.round(clockAt(centres, scrollY))
+    const at = Math.round(clockAt(rests, scrollY))
     html.classList.replace('live', 'still')
     layout()
-    scrollTo(0, centres[at]!)
+    scrollTo(0, rests[at]![0])
   }
   update()
 }
@@ -59,15 +61,17 @@ function tone(u: number): string {
 }
 
 function update(): void {
-  const u = clockAt(centres, scrollY)
+  const u = clockAt(rests, scrollY)
   words.show(state.phase === 'film' && !arrived ? null : u, tall.matches)
   html.dataset.tone = tone(u)
   html.classList.toggle('away', u > 0.5)
+  // The window and the player pass under the bar.
+  html.classList.toggle('under', u > (tall.matches ? 12.35 : 12.9) && u < 13.85)
   stage?.to(u)
 }
 
 function layout(): void {
-  centres = measure(beats)
+  rests = measure(beats, innerHeight)
   update()
 }
 
@@ -96,11 +100,35 @@ async function raise(): Promise<void> {
     tell({ type: 'lost' })
     return
   }
-  stage.to(clockAt(centres, scrollY), true)
+  stage.panel = panel
+  stage.drawn = (u) => place.classList.toggle('behind', !tall.matches && u < HANDED_OVER && u > 12)
+  stage.to(clockAt(rests, scrollY), true)
   // The film hands over to a finished picture. Whoever skips it is not kept waiting.
   if (state.phase === 'film') await Promise.race([stage.rest(), leaving])
   tell({ type: 'ready' })
 }
+
+const place = $('[data-player]')
+/** Where on the screen the player is: the app's window lands on it. */
+function panel(): Panel {
+  const [b, w] = [place.getBoundingClientRect(), $('.world').getBoundingClientRect()]
+  return [b.left / w.width, b.top / w.height, b.right / w.width, b.bottom / w.height]
+}
+let brought = false
+function bring(): void {
+  if (brought) return
+  brought = true
+  bringPlayer(place).catch((e) => {
+    console.warn('The player did not load.', e)
+    place.textContent = 'The player did not load. Reload the page to try again.'
+  })
+}
+// A few screens before it comes into view, or once there is nothing else to do.
+new IntersectionObserver((seen, o) => {
+  if (!seen.some((e) => e.isIntersecting)) return
+  o.disconnect()
+  bring()
+}, { rootMargin: '400% 0px' }).observe(place)
 
 for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-dmg]')) {
   const more = document.createElement('span')
@@ -135,7 +163,7 @@ for (const b of document.querySelectorAll('.replay')) {
   })
 }
 html.classList.add('ready')
-if (import.meta.env.DEV) Object.assign(window, { site: { go: (u: number) => scrollTo({ top: scrollFor(centres, u), behavior: 'instant' }) } })
+if (import.meta.env.DEV) Object.assign(window, { site: { go: (u: number) => scrollTo({ top: scrollFor(rests, u), behavior: 'instant' }) } })
 
 if (state.phase === 'film') {
   // The film's first pictures go first.

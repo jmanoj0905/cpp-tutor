@@ -75,3 +75,7 @@ test('keyboard focus and visible height', () => {
   expect(acceptsKeys('page', 0.59)).toBe(false)
   expect(acceptsKeys('page', 0.6)).toBe(true)
 })
+test('an array is headed the way the app does it', () => {
+  const m = scene(recordings[0], 9)
+  expect(describeCell(m.s.heap[0], m.cells)).toBe('int[], 3 items')
+})

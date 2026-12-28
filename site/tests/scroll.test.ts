@@ -1,32 +1,42 @@
 import { describe, expect, test } from 'vitest'
 import { clockAt, scrollFor, spoken } from '../src/page/scroll'
 
-const centres = [0, 900, 2100, 2500]
+/** Where each beat rests: the third is longer than the screen. */
+const rests = [[0, 0], [900, 900], [2100, 2500], [3100, 3100]] as const
 
 describe('the clock that scrolling moves', () => {
-  test('says which beat is in the middle', () => {
-    centres.forEach((c, i) => expect(clockAt(centres, c)).toBe(i))
-    expect(clockAt(centres, 450)).toBeCloseTo(0.5)
-    expect(clockAt(centres, 1200)).toBeCloseTo(1.25)
+  test('says which beat is in place', () => {
+    rests.forEach(([from, to], i) => {
+      expect(clockAt(rests, from)).toBe(i)
+      expect(clockAt(rests, to)).toBe(i)
+    })
+    expect(clockAt(rests, 450)).toBeCloseTo(0.5)
+    expect(clockAt(rests, 1200)).toBeCloseTo(1.25)
+  })
+
+  test('stands still while a long beat goes by', () => {
+    expect(clockAt(rests, 2300)).toBe(2)
+    expect(clockAt(rests, 2800)).toBeCloseTo(2.5)
   })
 
   test('stops at both ends', () => {
-    expect(clockAt(centres, -200)).toBe(0)
-    expect(clockAt(centres, 99999)).toBe(3)
-    expect(clockAt([0], 50)).toBe(0)
+    expect(clockAt(rests, -200)).toBe(0)
+    expect(clockAt(rests, 99999)).toBe(3)
+    expect(clockAt([[0, 0]], 50)).toBe(0)
   })
 
   test('never runs backwards', () => {
     let last = -1
-    for (let y = -50; y < 2700; y += 7) {
-      const u = clockAt(centres, y)
+    for (let y = -50; y < 3300; y += 7) {
+      const u = clockAt(rests, y)
       expect(u).toBeGreaterThanOrEqual(last)
       last = u
     }
   })
 
-  test('can be turned round', () => {
-    for (const u of [0, 0.3, 1, 1.9, 3]) expect(clockAt(centres, scrollFor(centres, u))).toBeCloseTo(u, 9)
+  test('can be turned round, to where a beat begins', () => {
+    for (const u of [0, 0.3, 1, 1.9, 2, 2.4, 3]) expect(clockAt(rests, scrollFor(rests, u))).toBeCloseTo(u, 9)
+    expect(scrollFor(rests, 2)).toBe(2100)
   })
 })
 

@@ -5,12 +5,13 @@ import { RED } from './cast'
 import { type Key, type Shot, eye, ground, mixShot, shotPath } from './camera'
 import { ease, seg } from './clock'
 import { type Cut, cutFor, layoutOf, litBy } from './landing'
-import { type Mood, dark, mixMood, pink } from './moods'
+import { type Mood, dark, mixMood, pink, white } from './moods'
 import { type Part, together } from './part'
 import { CALLS_AT, calls, callsShot } from './scenes/calls'
 import { LIST_AT, list, listShots } from './scenes/list'
 import { lostAt, pointerShots, pointers } from './scenes/pointers'
 import { TABLE_AT, table, tableShot } from './scenes/table'
+import { type Panel, WINDOW_AT, appWindow, windowShots } from './scenes/window'
 import { FACE, FACES, TOP, type Wave, type WorldState } from './state'
 
 /** The blocks of words in index.html, in order. Beat `n` is at `n` on the clock. */
@@ -40,6 +41,7 @@ interface Turn {
 const TURNS: Turn[] = [
   { from: 4.46, to: 4.98, at: [2, 2], face: FACE.ink, mood: dark },
   { from: 6.32, to: 6.92, at: LIST_AT, face: FACE.pink, mood: pink },
+  { from: 11.4, to: 11.96, at: [TABLE_AT[0] + 3, TABLE_AT[1] + 5], face: FACE.white, mood: white },
 ]
 
 function day(u: number, shot: Shot): Pick<WorldState, 'face' | 'waves' | 'mood'> & { night: number; field: V3 } {
@@ -73,7 +75,7 @@ function path(aspect: number): (u: number) => Shot {
   const known = paths.get(aspect)
   if (known) return known
   const cut = cutFor(aspect)
-  const shots = [...pointerShots(cut, aspect), ...listShots(cut, aspect), callsShot(cut, aspect), tableShot(cut, aspect)]
+  const shots = [...pointerShots(cut, aspect), ...listShots(cut, aspect), callsShot(cut, aspect), tableShot(cut, aspect), ...windowShots(cut, aspect)]
   const keys: Key[] = [{ u: 0.06, shot: shots[0]! }]
   shots.forEach((shot, i) => {
     if (i) keys.push({ u: i - 0.16, shot }, { u: i + 0.24, shot: { ...shot, dist: shot.dist * 0.965, yaw: shot.yaw + 0.025 } })
@@ -100,6 +102,8 @@ function lit(u: number, cut: Cut): WorldState['lit'] {
     [9.7, { at: [cx + (wide ? 8.5 : 4), 0, cz + (wide ? 6 : 8)], size: 12 }],
     [10.45, { at: [cx + (wide ? 8.5 : 4), 0, cz + (wide ? 6 : 8)], size: 12 }],
     [10.75, { at: [tx + 1, 0, tz + 2], size: 7 }],
+    [11.5, { at: [tx + 1, 0, tz + 2], size: 7 }],
+    [11.8, { at: [WINDOW_AT[0], 0, WINDOW_AT[2]], size: 12 }],
   ]
   let now = stops[0]!
   for (const s of stops.slice(1)) {
@@ -110,7 +114,8 @@ function lit(u: number, cut: Cut): WorldState['lit'] {
   return now[1]
 }
 
-export function worldAt(u: number, aspect: number, touch?: Touch): WorldState {
+/** `panel`: where on the screen the page's own player is. */
+export function worldAt(u: number, aspect: number, touch?: Touch, panel?: Panel): WorldState {
   const cut = cutFor(aspect)
   let shot = path(aspect)(u)
   const { night, field, ...light } = day(u, shot)
@@ -118,7 +123,7 @@ export function worldAt(u: number, aspect: number, touch?: Touch): WorldState {
   if (u < 6.9) parts.push(pointers(u, cut, field, night))
   if (u > 6.45 && u < 10.3) parts.push(list(u, cut, field))
   if (u > 9.5 && u < 10.9) parts.push(calls(u, cut, field))
-  if (u > 10.4) parts.push(table(u, field))
+  if (u > 10.4 && u < 11.9) parts.push(table(u, field))
   const { bumps, ...things } = together(parts)
   const lost = lostAt(u)
   if (lost > 0 && night > 0) light.mood = { ...light.mood, thread: mix3(light.mood.thread, scale(RED, 5), lost) }
@@ -129,10 +134,20 @@ export function worldAt(u: number, aspect: number, touch?: Touch): WorldState {
     if (at) bumps.push({ x: at[0], z: at[2], radius: 2.3, height: 0.24 * touch.force })
     shot = { ...shot, yaw: shot.yaw + touch.x * 0.016 * touch.force, pitch: shot.pitch - touch.y * 0.008 * touch.force }
   }
+  if (cut === 'tall') {
+    // On a phone the window goes up and away as the page is scrolled.
+    const gone = 2.6 * seg(u, 12.3, 13)
+    shot = { ...shot, shift: [shot.shift[0], shot.shift[1] + gone] }
+  }
   // Clear enough to see the far end of the list. Where the camera looks down,
-  // it closes behind the words.
+  // it closes behind the words, and around the player there is hardly a field.
   const row = seg(u, 6.5, 6.8) * (1 - seg(u, 7.5, 7.9))
-  const down = cut === 'tall' ? seg(u, 7.5, 7.9) : seg(u, 9.4, 9.8)
-  const air: [number, number] = [1 + 0.4 * row + 0.1 * down, 1 + 0.4 * row - 0.37 * down]
-  return { shot, air, ...light, ...things, bumps, lit: lit(u, cut) }
+  const down = (cut === 'tall' ? seg(u, 7.5, 7.9) : seg(u, 9.4, 9.8)) * (1 - seg(u, 11.3, 11.6))
+  const paper = seg(u, 12.4, 12.75) * (1 - seg(u, 13.2, 13.5))
+  const [near, far] = cut === 'tall' ? [0.05, 0.34] : [0.52, 0.47]
+  const air: [number, number] = [
+    lerp(1 + 0.4 * row + 0.1 * down, near, paper),
+    lerp(1 + 0.4 * row - 0.37 * down, far, paper),
+  ]
+  return { shot, air, ...light, ...things, bumps, lit: lit(u, cut), slab: appWindow(u, shot, aspect, cut, panel) }
 }
