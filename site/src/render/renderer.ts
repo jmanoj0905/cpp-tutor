@@ -66,7 +66,7 @@ export class Renderer {
   private readonly frame = new Float32Array(FRAME_VECTORS * 4)
   private readonly frameBuffer: WebGLBuffer
   private readonly empty: WebGLVertexArrayObject
-  private readonly field: Field
+  readonly field: Field
   private readonly near: Instances
   private readonly far: Instances
   private readonly casting: Instances
@@ -612,7 +612,7 @@ export class Renderer {
 const gap = (samples: number): number => 2.2 / Math.sqrt(samples)
 
 /** The air is as clear from far away as it is from the landing. */
-const haze = (s: WorldState): number => Math.max(1, s.shot.dist / 17)
+const haze = (s: WorldState): number => (s.air ?? 1) * Math.max(1, s.shot.dist / 17)
 
 const slabTile = (s: SlabSpec): TileSpec => ({
   at: s.at,

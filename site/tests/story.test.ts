@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { bezier } from '../src/gl/math'
+import { type Packed, expand } from '../src/player/trace'
 import { eye, project } from '../src/world/camera'
 import { landing } from '../src/world/landing'
 import { STORY } from '../src/world/memory'
+import { LIST } from '../src/world/scenes/list'
 import { FACE, type TileSpec, type WorldState } from '../src/world/state'
 import { BEATS, type Beat, worldAt } from '../src/world/story'
 
@@ -97,4 +99,46 @@ test('what a beat is about stays on the screen, whatever its shape', () => {
           expect(Math.abs(y), `${beat} ${t.front?.text} at ${a}`).toBeLessThan(0.97)
         }
       }
+})
+
+describe('the list', () => {
+  const run = expand(JSON.parse(readFileSync(new URL('../src/data/reverse-list.json', import.meta.url), 'utf8')) as Packed)
+  /** Node -> the address in its `next`, at a recorded step. */
+  const links = (step: number) =>
+    run.steps[step]!.heap.map((h) => {
+      const [val, next] = h.children![0]!.children!
+      return [val!.address, val!.value, next!.address, next!.points === 'null' ? 'null' : next!.at!] as const
+    })
+  /** The same, read off the picture: whose thread ends on whose first tile. */
+  const drawn = (s: WorldState) =>
+    LIST.nodes.map((node, n) => {
+      const next = marked(s, LIST.next[n]!)!
+      const thread = s.threads.find((t) => t.to > t.from && Math.hypot(t.curve[0][0] - next.at[0], t.curve[0][2] - next.at[2]) < 1)
+      const [x, , z] = thread ? bezier(thread.curve, 1) : [NaN, 0, NaN]
+      const to = LIST.nodes.find((a) => Math.hypot(marked(s, a)!.at[0] - x, marked(s, a)!.at[2] - z) < 0.6)
+      return [node, shown(marked(s, node)!), LIST.next[n], to ?? 'null'] as const
+    })
+
+  test('stands as recorded, before and after it is turned round', () => {
+    for (const a of [1.6, 0.46]) {
+      expect(drawn(at('nodes', a))).toEqual(links(14))
+      expect(drawn(at('list', a))).toEqual(links(14))
+      expect(drawn(at('reverse', a))).toEqual(links(40))
+    }
+  })
+
+  test('lies in memory at its true distances: a tile is four bytes', () => {
+    const s = at('nodes')
+    const first = marked(s, LIST.nodes[0]!)!
+    LIST.nodes.forEach((n, i) => {
+      expect(marked(s, n)!.at[0] - first.at[0]).toBe((Number(n) - Number(LIST.nodes[0])) / 4)
+      expect(marked(s, LIST.next[i]!)!.at[0] - 0.5 - marked(s, n)!.at[0]).toBe((Number(LIST.next[i]) - Number(n)) / 4)
+    })
+  })
+
+  test('says null where a pointer is null', () => {
+    const says = (beat: Beat) => LIST.next.map((n) => shown(marked(at(beat), n)!))
+    expect(says('list')).toEqual(['next', 'next', 'next', 'null'])
+    expect(says('reverse')).toEqual(['null', 'next', 'next', 'next'])
+  })
 })

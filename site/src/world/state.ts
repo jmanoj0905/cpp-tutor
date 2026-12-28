@@ -94,6 +94,8 @@ export interface WorldState {
   shot: Shot
   /** Nothing closer than this is drawn. */
   near?: number
+  /** How many times clearer than usual the air is. */
+  air?: number
   mood: Mood
   /** The side up where no wave has been. */
   face: number

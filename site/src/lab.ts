@@ -48,6 +48,8 @@ const lab = {
   frame(t: number, cut: Cut, samples: number, shutter: number, grain: number): void {
     renderer.film((at) => filmState(Math.max(at, 0), cut), t, t < FILM.join ? shutter : 0, samples, (target ??= renderer.filmTarget()), grain)
   },
+  /** Tiles of the field in the last picture. */
+  count: (): number => renderer.field.near.count + renderer.field.far.count,
   picture: (): string => canvas.toDataURL('image/png'),
   /** Hands the picture over as it is, the last row first. */
   async send(url: string): Promise<void> {

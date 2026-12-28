@@ -92,7 +92,7 @@ export function thread(a: V3, b: V3, o: ThreadOptions = {}): ThreadSpec {
   return {
     curve: [a, lean(0.26, a[1] + h), lean(0.54, b[1] + h * 0.88), b],
     thick: o.thick ?? 0.034,
-    head: 0.1,
+    head: (o.thick ?? 0.034) * 3,
     from: o.from ?? 0,
     to: o.to ?? 1,
     color: o.color ?? CABLE,
