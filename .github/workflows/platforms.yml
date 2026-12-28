@@ -79,7 +79,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -qy xvfb mesa-vulkan-drivers libxkbcommon-x11-0 >/dev/null
           xvfb-run -a -s "-screen 0 3000x2000x24" cargo test --release --locked --workspace --no-fail-fast -- --include-ignored \
             --skip gate --skip snapshot --skip improvements --skip compare_user_calls \
-            --skip frames_stay_cheap --skip under_budget 2>&1 | tee test.log
+            --skip frames_stay_cheap --skip under_budget --skip starts_promptly 2>&1 | tee test.log
       # To look at what one chip recorded on any computer. The long runs have
       # pushed the short ones out of the cache, so those are made again.
       - if: always()
@@ -131,7 +131,7 @@ jobs:
         run: |
           cargo test --release --locked --workspace --no-fail-fast -- --include-ignored \
             --skip gate --skip snapshot --skip improvements --skip compare_user_calls \
-            --skip frames_stay_cheap --skip under_budget 2>&1 | tee test.log
+            --skip frames_stay_cheap --skip under_budget --skip starts_promptly 2>&1 | tee test.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

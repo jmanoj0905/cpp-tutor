@@ -137,18 +137,14 @@ fn leftover_processes(id: &str) -> String {
     String::from_utf8_lossy(&live.stdout).into_owned()
 }
 
+/// Asks the daemon: a connection to a Docker inside WSL drops what an `exec`
+/// without standard input prints.
 fn agent_running(id: &str) -> bool {
     let out = std::process::Command::new("docker")
-        .args([
-            "exec",
-            id,
-            "/bin/sh",
-            "-c",
-            r#"for p in /proc/[0-9]*; do read -r n < "$p/comm" 2>/dev/null; [ "$n" = agent.sh ] && echo yes; done"#,
-        ])
+        .args(["top", id, "-eo", "pid,comm"])
         .output()
         .unwrap();
-    String::from_utf8_lossy(&out.stdout).contains("yes")
+    String::from_utf8_lossy(&out.stdout).contains("agent.sh")
 }
 
 fn printing(n: i32) -> RecordRequest {
@@ -199,13 +195,27 @@ fn agent_runs_two_jobs_back_to_back() {
 #[ignore = "requires CPP_TUTOR_DOCKER=1 and the recorder image"]
 fn agent_reports_unopenable_shared_files_and_survives() {
     assert_eq!(std::env::var("CPP_TUTOR_DOCKER").as_deref(), Ok("1"));
+    let docker = |args: &[&str]| {
+        let out = std::process::Command::new("docker")
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
     // No /ctl mount: the job's stdin does not exist.
-    let out = std::process::Command::new("docker")
-        .args(["run", "--rm", "--net=none", runner::IMAGE, "/bin/sh", "-c"])
-        .arg("printf 'cpp\ncpp\n' | /recorder/agent.sh")
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
+    let script = "printf 'cpp\ncpp\n' | /recorder/agent.sh";
+    let id = docker(&[
+        "run",
+        "-d",
+        "--net=none",
+        runner::IMAGE,
+        "/bin/sh",
+        "-c",
+        script,
+    ]);
+    docker(&["wait", &id]);
+    let text = docker(&["logs", &id]);
+    docker(&["rm", "-f", &id]);
     let done: Vec<_> = text.lines().filter(|l| l.starts_with("done")).collect();
     assert_eq!(done, ["done 65", "done 65"], "{text}");
 }
