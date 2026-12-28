@@ -649,28 +649,33 @@ void main() {
 `
 export { SCREEN_VERTEX }
 
+/** Reads a picture of which only a part is in use. */
+const FROM = /* glsl */ `
+uniform sampler2D uFrom;
+uniform vec4 uFromPart;  // the share in use, and the middle of its last pixel
+vec4 from(vec2 at) { return texture(uFrom, min(at, uFromPart.zw)); }
+`
+
 /** Half size, for the lens blur: colour with its blur. */
 export const HALVE_FRAGMENT = /* glsl */ `
-uniform sampler2D uFrom;
+${FROM}
 in vec2 vUv;
 out vec4 outColor;
 void main() {
-  vec2 t = .5 / vec2(textureSize(uFrom, 0));
-  vec4 a = texture(uFrom, vUv + t * vec2(-1., -1.)), b = texture(uFrom, vUv + t * vec2(1., -1.));
-  vec4 c = texture(uFrom, vUv + t * vec2(-1., 1.)), d = texture(uFrom, vUv + t * vec2(1., 1.));
-  outColor = (a + b + c + d) * .25;
+  vec2 at = vUv * uFromPart.xy, t = .5 / vec2(textureSize(uFrom, 0));
+  outColor = (from(at + t * vec2(-1., -1.)) + from(at + t * vec2(1., -1.)) + from(at + t * vec2(-1., 1.)) + from(at + t)) * .25;
 }
 `
 
 /** The lens: gathers from a disc the size of each point's own blur. */
 export const LENS_FRAGMENT = /* glsl */ `
-uniform sampler2D uFrom;
+${FROM}
 uniform float uMax;  // widest blur, in pixels of this picture
 in vec2 vUv;
 out vec4 outColor;
 void main() {
-  vec2 px = 1. / vec2(textureSize(uFrom, 0));
-  vec4 here = texture(uFrom, vUv);
+  vec2 at = vUv * uFromPart.xy, px = 1. / vec2(textureSize(uFrom, 0));
+  vec4 here = from(at);
   float own = abs(here.a * 2. - 1.) * uMax;
   vec3 sum = here.rgb;
   float weight = 1., wide = own;
@@ -678,7 +683,7 @@ void main() {
   for (int i = 1; i <= 40; i++) {
     float r = sqrt(float(i) / 40.) * uMax;
     a += 2.39996323;
-    vec4 s = texture(uFrom, vUv + vec2(cos(a), sin(a)) * r * px);
+    vec4 s = from(at + vec2(cos(a), sin(a)) * r * px);
     float c = abs(s.a * 2. - 1.) * uMax;
     // What is further away does not spill over what is nearer.
     if (s.a < here.a) c = min(c, own);
@@ -693,15 +698,15 @@ void main() {
 
 /** Light spilling over in the lens, a level at a time. */
 export const BLOOM_DOWN_FRAGMENT = /* glsl */ `
-uniform sampler2D uFrom;
+${FROM}
 uniform float uFirst;
 in vec2 vUv;
 out vec4 outColor;
 void main() {
-  vec2 t = 1. / vec2(textureSize(uFrom, 0));
+  vec2 at = vUv * uFromPart.xy, t = 1. / vec2(textureSize(uFrom, 0));
   vec3 c = vec3(0.);
   for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-    vec3 s = texture(uFrom, vUv + vec2(x, y) * t).rgb;
+    vec3 s = from(at + vec2(x, y) * t).rgb;
     float w = (x == 0 ? 2. : 1.) * (y == 0 ? 2. : 1.) / 16.;
     if (uFirst > 0.) s = max(s - .8, 0.) / (1. + max(s.r, max(s.g, s.b)) * .08);
     c += s * w;
@@ -710,37 +715,39 @@ void main() {
 }
 `
 export const BLOOM_UP_FRAGMENT = /* glsl */ `
-uniform sampler2D uFrom;
+${FROM}
 uniform float uGain;
 in vec2 vUv;
 out vec4 outColor;
 void main() {
-  vec2 t = 1. / vec2(textureSize(uFrom, 0));
+  vec2 at = vUv * uFromPart.xy, t = 1. / vec2(textureSize(uFrom, 0));
   vec3 c = vec3(0.);
   for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
     float w = (x == 0 ? 2. : 1.) * (y == 0 ? 2. : 1.) / 16.;
-    c += texture(uFrom, vUv + vec2(x, y) * t).rgb * w;
+    c += from(at + vec2(x, y) * t).rgb * w;
   }
   outColor = vec4(c * uGain, 1.);
 }
 `
 
 export const COPY_FRAGMENT = /* glsl */ `
-uniform sampler2D uFrom;
+${FROM}
 uniform float uGain;
 in vec2 vUv;
 out vec4 outColor;
-void main() { outColor = texture(uFrom, vUv) * uGain; }
+void main() { outColor = from(vUv * uFromPart.xy) * uGain; }
 `
 
 /** Film: exposure, tone, vignette, a trace of grain. */
 export const FINAL_FRAGMENT = /* glsl */ `
+in vec2 vUv;
 uniform sampler2D uSharp;
 uniform sampler2D uSoft;
 uniform sampler2D uBloom;
+uniform vec4 uSharpPart, uSoftPart, uBloomPart;
+vec4 read(sampler2D from, vec4 part) { return texture(from, min(vUv * part.xy, part.zw)); }
 uniform vec4 uGrade;   // exposure, vignette, bloom, grain
 uniform vec4 uMixes;   // widest blur in pixels, seed
-in vec2 vUv;
 out vec4 outColor;
 
 /** Khronos PBR neutral: keeps hues where the tiles need them. */
@@ -761,14 +768,14 @@ float noise(vec2 p) {
   return fract((q.x + q.y) * q.z);
 }
 void main() {
-  vec4 sharp = texture(uSharp, vUv);
+  vec4 sharp = read(uSharp, uSharpPart);
   vec3 c = sharp.rgb;
   if (uMixes.x > 0.) {
-    vec4 soft = texture(uSoft, vUv);
+    vec4 soft = read(uSoft, uSoftPart);
     float blur = max(abs(sharp.a * 2. - 1.), soft.a) * uMixes.x;
     c = mix(c, soft.rgb, smoothstep(.6, 2.2, blur));
   }
-  if (uGrade.z > 0.) c += texture(uBloom, vUv).rgb * uGrade.z;
+  if (uGrade.z > 0.) c += read(uBloom, uBloomPart).rgb * uGrade.z;
   vec2 q = vUv - .5;
   c *= uGrade.x * (1. - uGrade.y * smoothstep(.12, .85, dot(q, q) * 1.7));
   c = neutral(c);

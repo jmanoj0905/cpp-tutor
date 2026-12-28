@@ -13,6 +13,7 @@ import { Governor } from './governor'
 
 /** About 1.4 pixels for each CSS pixel on a 1440x900 screen. */
 const PIXELS = 2.6e6
+/** Pixels drawn for each CSS pixel, each way, when it cannot be more. */
 const FLOOR = 0.6
 /** Seconds the graphics card has to come back after it dropped everything. */
 const GONE = 5
@@ -26,7 +27,7 @@ export class Stage {
   private readonly x = new Follow(0, 9)
   private readonly y = new Follow(0, 9)
   private readonly force = new Follow(0, 5)
-  private readonly governor = new Governor(crispness(innerWidth, innerHeight), FLOOR)
+  private readonly governor = new Governor(FLOOR / crispness(innerWidth, innerHeight))
   private readonly watch: ResizeObserver
   private state: WorldState | null = null
   private frame = 0
@@ -162,10 +163,19 @@ export class Stage {
     this.frame = requestAnimationFrame(this.tick)
   }
 
+  private part = 1
+  private draw(part: number): void {
+    this.renderer.live(this.state!, part)
+    if (part === this.part) return
+    this.part = part
+    this.canvas.dataset.part = part.toFixed(2)
+  }
+
   private fit(now: number): void {
     const { clientWidth: w, clientHeight: h } = this.canvas
     if (!w || !h) return
-    const size = [Math.round(w * this.governor.scale), Math.round(h * this.governor.scale)] as const
+    const crisp = crispness(innerWidth, innerHeight)
+    const size = [Math.round(w * crisp), Math.round(h * crisp)] as const
     if (size[0] === this.canvas.width && size[1] === this.canvas.height) return
     // While a window is dragged, a few times a second is enough.
     if (now - this.resized < 120) {
@@ -193,10 +203,10 @@ export class Stage {
       const world = worldAt(this.clock.value, this.renderer.aspect / share, touch, this.panel(), this.words)
       const [right, bottom, thick] = world.veil!
       this.state = { ...world, shot: taller(world.shot, share), veil: [right, bottom * share, thick] }
-      this.renderer.live(this.state)
+      if (moving && this.wasMoving) this.governor.note(gone)
+      this.draw(this.governor.part)
       this.drawn(this.clock.value, this.state)
       this.shown = 0
-      if (moving && this.wasMoving && this.governor.note(gone)) this.stale = true
       // Too slow even at the lowest resolution.
       if (this.governor.beaten && this.renderer.quality !== LIGHT) void this.change(LIGHT)
     } else if (!this.renderer.refine(this.state!, this.pace)) {
@@ -205,6 +215,8 @@ export class Stage {
       this.shown = Math.min(1, this.shown + dt / 0.3)
       this.renderer.develop(this.state!, ease.inOut(this.shown))
     } else {
+      // Nothing better to come: then at least all of its pixels.
+      if (this.part < 1 && !this.renderer.quality.still) this.draw(1)
       for (const done of this.rested.splice(0)) done()
       return
     }

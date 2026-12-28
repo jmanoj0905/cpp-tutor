@@ -506,25 +506,27 @@ check('graphics that are too slow get less to do, and still draw', {
     }),
 }, async (page) => {
   await live(page)
-  const wide = () => page.evaluate(() => document.querySelector('.world canvas').width)
-  const before = await wide()
-  for (let i = 0; i < 260 && (await wide()) > 870; i++) {
-    await page.mouse.wheel(0, i % 40 < 20 ? 60 : -60)
-    await page.waitForTimeout(40)
+  const canvas = () => page.evaluate(() => { const c = document.querySelector('.world canvas'); return [c.width, +(c.dataset.part ?? 1)] })
+  const [before] = await canvas()
+  const shake = async (n, until) => {
+    for (let i = 0; i < n && !(await until()); i++) {
+      await page.mouse.wheel(0, i % 40 < 20 ? 60 : -60)
+      await page.waitForTimeout(40)
+    }
   }
-  const after = await wide()
-  yes(after < before && after <= 870, `The picture went from ${before} to ${after} pixels across`)
+  await shake(260, async () => (await canvas())[1] <= 0.6)
+  const [after, part] = await canvas()
+  yes(part <= 0.6, `It still draws ${part} of the picture`)
+  equal(after, before, 'The picture itself keeps its size')
   // And then the lighter way of drawing.
-  for (let i = 0; i < 200 && !(await page.locator('.world canvas[data-light]').count()); i++) {
-    await page.mouse.wheel(0, i % 40 < 20 ? 60 : -60)
-    await page.waitForTimeout(40)
-  }
+  await shake(300, () => page.locator('.world canvas[data-light]').count())
   yes(await page.locator('.world canvas[data-light]').count(), 'It never got the lighter way of drawing')
   const pictures = []
   for (const at of ['#memory', '#shapes']) {
     await page.evaluate((at) => document.querySelector(`.bar a[href="${at}"]`).click(), at)
     await page.waitForTimeout(2500)
     pictures.push(await worldAlone(page))
+    equal((await canvas())[1], 1, 'What is drawn of the picture once it is at rest')
   }
   yes(!pictures[0].equals(pictures[1]), 'The picture is frozen')
   yes(pictures.every((p) => p.length > 100000), `The picture is empty: ${pictures.map((p) => p.length)} bytes`)

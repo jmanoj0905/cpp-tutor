@@ -318,8 +318,9 @@ export class Renderer {
   }
 
   /** Fills the shared block: camera, light and everything that glows. */
-  private setFrame(s: WorldState, n: Nudge, soft: number): void {
+  private setFrame(s: WorldState, n: Nudge, soft: number, to: Target): void {
     const f = this.frame
+    const [wide, high] = to.size
     const { shot, mood } = s
     const hh = halfHeight(shot.fov)
     const hw = hh * this.aspect
@@ -327,8 +328,8 @@ export class Renderer {
     const sharp = shot.dist + shot.focus
     const lens = [n.lens[0] * shot.lens, n.lens[1] * shot.lens]
     const from = add(eye(shot), add(scale(right, lens[0]!), scale(up, lens[1]!)))
-    const cx = -lens[0]! / sharp - (shot.shift[0] + (n.pixel[0] * 2) / this.width) * hw
-    const cy = -lens[1]! / sharp - (shot.shift[1] + (n.pixel[1] * 2) / this.height) * hh
+    const cx = -lens[0]! / sharp - (shot.shift[0] + (n.pixel[0] * 2) / wide) * hw
+    const cy = -lens[1]! / sharp - (shot.shift[1] + (n.pixel[1] * 2) / high) * hh
     frustum(this.project, hw, hh, cx, cy, s.near ?? 0.25, 420)
     view(this.look, from, right, up, back)
     f.set(multiply(this.both, this.project, this.look), 0)
@@ -338,11 +339,10 @@ export class Renderer {
     const key = mood.keyDir
     const kx = norm(cross([0, 1, 0], key))
     const ky = cross(key, kx)
-    const wide = n.light[0] * mood.keySize
-    const tall = n.light[1] * mood.keySize
-    const to = norm(add(key, add(scale(kx, wide), scale(ky, tall))))
-    const lx = norm(cross([0, 1, 0], to))
-    const ly = cross(to, lx)
+    const [east, north] = [n.light[0] * mood.keySize, n.light[1] * mood.keySize]
+    const sun = norm(add(key, add(scale(kx, east), scale(ky, north))))
+    const lx = norm(cross([0, 1, 0], sun))
+    const ly = cross(sun, lx)
     const { at, size } = s.lit
     const texel = (size * 2) / this.quality.shadow
     const snap = (a: V3) => {
@@ -350,7 +350,7 @@ export class Renderer {
       return Math.round(d / texel) * texel - d
     }
     const centre = add(at, add(scale(lx, snap(lx)), scale(ly, snap(ly))))
-    view(this.look, add(centre, scale(to, 40)), lx, ly, to)
+    view(this.look, add(centre, scale(sun, 40)), lx, ly, sun)
     orthographic(this.project, size, 1, 80)
     multiply(this.sun, this.project, this.look)
     f.set(this.sun, 16)
@@ -377,7 +377,7 @@ export class Renderer {
     put(mood.keyColor, mood.keySize)
     put([mood.rough, mood.coat, mood.coatRough], 0)
     put(mood.ground, 0)
-    put([shot.lens, sharp, hh], this.height)
+    put([shot.lens, sharp, hh], high)
     put(mood.glow, 0)
     put(mood.thread, Math.max(0, ...s.threads.map((t) => t.glow)))
 
@@ -512,60 +512,70 @@ export class Renderer {
     to.resolve()
   }
 
-  private pass(name: string, to: Target | null, from: (WebGLTexture | null)[]): Program {
+  /** `from`: what each of its samplers reads. */
+  private pass(name: string, to: Target | null, from: Record<string, Target | null>): Program {
     const { gl } = this
     if (to) to.bind()
     else {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, this.width, this.height)
     }
-    from.forEach((t, i) => texture(gl, i, t))
     gl.disable(gl.DEPTH_TEST)
     gl.disable(gl.CULL_FACE)
     gl.bindVertexArray(this.empty)
-    return this.programs[name]!.use()
+    const program = this.programs[name]!.use()
+    Object.entries(from).forEach(([sampler, t], i) => {
+      texture(gl, i, t?.color ?? this.blank)
+      program.set(`${sampler}Part`, ...(t?.part ?? [1, 1, 1, 1]))
+    })
+    return program
   }
   private go(): void {
     this.gl.drawArrays(this.gl.TRIANGLES, 0, 3)
   }
 
-  private bloom(from: WebGLTexture, gain: number): WebGLTexture | null {
+  private bloom(from: Target, [w, h]: readonly [number, number], gain: number): Target | null {
     const { gl, blooms } = this
     if (!blooms.length || gain <= 0) return null
     let source = from
     blooms.forEach((t, i) => {
-      this.pass('down', t, [source]).set('uFirst', i ? 0 : 1)
+      t.use(Math.ceil(w / (4 << i)), Math.ceil(h / (4 << i)))
+      this.pass('down', t, { uFrom: source }).set('uFirst', i ? 0 : 1)
       this.go()
-      source = t.color!
+      source = t
     })
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.ONE, gl.ONE)
     for (let i = blooms.length - 1; i > 0; i--) {
-      this.pass('up', blooms[i - 1]!, [blooms[i]!.color]).set('uGain', 0.9)
+      this.pass('up', blooms[i - 1]!, { uFrom: blooms[i]! }).set('uGain', 0.9)
       this.go()
     }
     gl.disable(gl.BLEND)
-    return blooms[0]!.color
+    return blooms[0]!
   }
 
-  /** Lens, bloom, tone and grain. `widest`: pixels that the most blurred points
-   * are still to be spread over. `over`: how much of it covers what is there. */
-  private finish(s: WorldState, from: WebGLTexture, o: { widest: number; over?: number; grain?: number; seed?: number }): void {
+  /** Lens, bloom, tone and grain. `spread`: how much of the blur is still to be
+   * done. `over`: how much of it covers what is there. */
+  private finish(s: WorldState, from: Target, o: { spread?: number; over?: number; grain?: number; seed?: number } = {}): void {
     const { gl } = this
     const { mood } = s
-    let soft: WebGLTexture | null = null
-    if (this.half && s.shot.lens > 0 && o.widest > 0) {
+    const [w, h] = from.size
+    // The widest blur there is: the lens pass costs the same for any.
+    const widest = h * 0.03 * (o.spread ?? 1)
+    let soft: Target | null = null
+    if (this.half && s.shot.lens > 0) {
       const [a, b] = this.half
-      this.pass('halve', a, [from])
+      for (const t of this.half) t.use(Math.ceil(w / 2), Math.ceil(h / 2))
+      this.pass('halve', a, { uFrom: from })
       this.go()
-      this.pass('lens', b, [a.color]).set('uMax', o.widest / 2)
+      this.pass('lens', b, { uFrom: a }).set('uMax', widest / 2)
       this.go()
-      soft = b.color
+      soft = b
     }
-    const glow = this.bloom(soft ?? from, mood.bloom)
-    this.pass('final', null, [from, soft ?? this.blank, glow ?? this.blank])
+    const glow = this.bloom(soft ?? from, from.size, mood.bloom)
+    this.pass('final', null, { uSharp: from, uSoft: soft, uBloom: glow })
       .set('uGrade', mood.exposure, mood.vignette, glow ? mood.bloom : 0, o.grain ?? 0.012)
-      .set('uMixes', soft ? o.widest : 0, o.seed ?? 0, 0, 0)
+      .set('uMixes', soft ? widest : 0, o.seed ?? 0, 0, 0)
     const over = o.over ?? 1
     if (over < 1) {
       gl.enable(gl.BLEND)
@@ -575,19 +585,15 @@ export class Renderer {
     this.go()
     gl.disable(gl.BLEND)
   }
-  /** The widest blur there is: the lens pass costs the same for any. */
-  private get widest(): number {
-    return this.height * 0.03
-  }
-
-  /** One picture, now. */
-  live(s: WorldState): void {
+  /** One picture, now, drawn with this share of the pixels each way. */
+  live(s: WorldState, part = 1): void {
     if (this.lost || !this.live_) return
+    this.live_.use(Math.ceil(this.width * part), Math.ceil(this.height * part))
     this.place(s)
-    this.setFrame(s, STILL, 1)
+    this.setFrame(s, STILL, 1, this.live_)
     this.drawScene(s, this.live_)
     if (this.still_) this.still_.done = 0
-    this.finish(s, this.live_.color!, { widest: this.widest })
+    this.finish(s, this.live_)
   }
 
   /** Adds `more` samples to a better picture of something that stands still.
@@ -608,15 +614,15 @@ export class Renderer {
   /** Shows `share` of the better picture over the live one. */
   develop(s: WorldState, share: number): void {
     if (this.lost || !this.live_ || !this.still_) return
-    if (share < 1) this.finish(s, this.live_.color!, { widest: this.widest })
-    this.finish(s, this.still_.sum.color!, { widest: this.widest * gap(this.quality.still), over: share })
+    if (share < 1) this.finish(s, this.live_)
+    this.finish(s, this.still_.sum, { spread: gap(this.quality.still), over: share })
   }
 
   private sample(s: WorldState, one: Target, sum: Target, n: number, weight: number): void {
     const { gl } = this
-    this.setFrame(s, nudge(n), 0.35)
+    this.setFrame(s, nudge(n), 0.35, one)
     this.drawScene(s, one)
-    const copy = this.pass('copy', sum, [one.color])
+    const copy = this.pass('copy', sum, { uFrom: one })
     if (n === 0) {
       gl.clearColor(0, 0, 0, 0)
       gl.clear(gl.COLOR_BUFFER_BIT)
@@ -638,7 +644,7 @@ export class Renderer {
       }
       this.sample(s, target.one, target.sum, n, 1 / samples)
     }
-    this.finish(at(t), target.sum.color!, { widest: this.widest * gap(samples), grain, seed: Math.round(t * 1000) })
+    this.finish(at(t), target.sum, { spread: gap(samples), grain, seed: Math.round(t * 1000) })
   }
 
   filmTarget(): { sum: Target; one: Target } {

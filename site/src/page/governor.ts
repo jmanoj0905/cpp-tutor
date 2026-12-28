@@ -1,41 +1,68 @@
-/** Draws fewer pixels when the graphics card cannot keep up. */
+/** Draws less of the picture while the graphics card cannot keep up, and more
+ * again once it can. */
 
-const FRAMES = 20
-/** Slower than this is not sixty a second any more. */
-const SLOW = 20.5
-const STEP = 0.8
+/** So many frames are looked at together: one late frame says nothing. */
+const FRAMES = 8
+/** Later than this is not sixty a second any more, and this is far from it. */
+const [LATE, FAR] = [20.5, 40]
+const STEP = 0.88
+/** Good frames before it tries for more, at first and at most. */
+const [SOON, SELDOM] = [90, 1440]
 
 export class Governor {
-  private times: number[] = []
-  private rest = 0
+  /** The share of the picture's width and height that is drawn. */
+  part = 1
   /** Too slow even at the floor. */
   beaten = false
+  private times: number[] = []
+  private rest = 0
+  private good = 0
+  private wait = SOON
+  /** Frames since it last tried for more, and whether that has held. */
+  private tried = Infinity
+  private held = false
+  private stuck = 0
 
-  constructor(
-    /** Pixels drawn for each CSS pixel, in each direction. */
-    public scale: number,
-    private readonly floor: number,
-  ) {}
+  constructor(private readonly floor: number) {}
 
-  /** Takes the time since the last frame. True when `scale` changed. */
-  note(ms: number): boolean {
-    // The first frames after a change are spent on the change.
+  /** Takes the time since the last frame, in milliseconds. */
+  note(ms: number): void {
+    this.tried++
+    // The frames right after a change were begun before it.
     if (this.rest > 0) {
       this.rest--
-      return false
+      return
     }
     this.times.push(ms)
-    if (this.times.length < FRAMES) return false
-    // One long frame says nothing. Slow is when a third of them are.
-    const slow = this.times.sort((a, b) => a - b)[Math.floor(FRAMES * 0.7)]! > SLOW
+    if (this.times.length < FRAMES) return
+    const [much, some] = [FRAMES >> 1, FRAMES - 3]
+    this.times.sort((a, b) => a - b)
+    const [middle, high] = [this.times[much]!, this.times[some]!]
     this.times = []
-    if (!slow) return false
-    if (this.scale <= this.floor) {
-      this.beaten = true
-      return false
+    if (high <= LATE) {
+      this.good += FRAMES
+      this.stuck = 0
+      if (this.part < 1 && this.good >= this.wait) this.more()
+      return
     }
-    this.scale = Math.max(this.floor, this.scale * STEP)
-    this.rest = 5
-    return true
+    this.good = 0
+    if (this.part <= this.floor) {
+      this.beaten = ++this.stuck > 5
+      return
+    }
+    // It was not ready for more: it is asked less often.
+    if (this.tried < SOON) this.wait = Math.min(this.wait * 2, SELDOM)
+    this.held = false
+    this.part = Math.max(this.floor, this.part * (middle > FAR ? 0.75 : STEP))
+    this.rest = 3
+  }
+
+  private more(): void {
+    if (this.held) this.wait = Math.max(SOON, this.wait / 2)
+    this.part = Math.min(1, this.part / STEP)
+    this.good = 0
+    this.tried = 0
+    this.held = true
+    this.rest = 3
   }
 }

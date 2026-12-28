@@ -122,6 +122,9 @@ export class Layers {
 /** Somewhere to draw. With `samples` it is drawn multisampled and `resolve`
  * copies it into `color`. */
 export class Target {
+  /** What is drawn into and read, from the lower left corner. A new size of
+   * this costs nothing, one of the target itself stops everything. */
+  private used: [number, number]
   readonly fbo: WebGLFramebuffer
   readonly color: WebGLTexture | null = null
   readonly depth: WebGLTexture | null = null
@@ -134,6 +137,7 @@ export class Target {
     readonly height: number,
     o: { format?: number; samples?: number; depth?: boolean; linear?: boolean; shadow?: boolean },
   ) {
+    this.used = [width, height]
     const bind = (fbo: WebGLFramebuffer) => gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
     this.fbo = gl.createFramebuffer()!
     bind(this.fbo)
@@ -186,14 +190,27 @@ export class Target {
     return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE
   }
 
+  use(width: number, height: number): void {
+    this.used = [Math.min(this.width, width), Math.min(this.height, height)]
+  }
+  get size(): readonly [number, number] {
+    return this.used
+  }
+  /** The used part of the whole, and the middle of its last pixel. */
+  get part(): [number, number, number, number] {
+    const [[w, h], { width, height }] = [this.used, this]
+    return [w / width, h / height, (w - 0.5) / width, (h - 0.5) / height]
+  }
+
   bind(): void {
     const { gl } = this
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.multi?.fbo ?? this.fbo)
-    gl.viewport(0, 0, this.width, this.height)
+    gl.viewport(0, 0, ...this.used)
   }
 
   resolve(): void {
-    const { gl, width: w, height: h } = this
+    const { gl } = this
+    const [w, h] = this.used
     if (!this.multi) return
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.multi.fbo)
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.fbo)
