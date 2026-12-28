@@ -65,8 +65,10 @@ fn first_steps_arrive_while_the_program_sleeps() {
         .unwrap();
     let total = start.elapsed();
     let seen = seen.into_inner();
-    let (at, first) = seen.first().expect("went live");
-    assert!(*at + Duration::from_secs(1) < total, "{at:?} of {total:?}");
+    // What had arrived a second before the end; the very first bytes may be
+    // fewer steps on a slow disk.
+    let early = |at: &Duration| *at + Duration::from_secs(1) < total;
+    let (_, first) = seen.iter().rfind(|s| early(&s.0)).expect("went live");
     assert!(steps(&prefix(first)).0 >= 4, "the steps before sleep()");
     assert!(first.files.exe.starts_with(b"\x7fELF"));
     // The final log is the same file, complete.

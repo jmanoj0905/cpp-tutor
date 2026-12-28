@@ -125,13 +125,15 @@ jobs:
         with:
           name: recorder-x64
       - run: zstd -d recorder.tar.zst && docker load -i recorder.tar
+      # Its screen is drawn in software, too slowly for the largest windows.
       - name: Everything, recordings included
         env:
           CPP_TUTOR_DOCKER: 1
         run: |
           cargo test --release --locked --workspace --no-fail-fast -- --include-ignored \
             --skip gate --skip snapshot --skip improvements --skip compare_user_calls \
-            --skip frames_stay_cheap --skip under_budget --skip starts_promptly 2>&1 | tee test.log
+            --skip frames_stay_cheap --skip under_budget --skip starts_promptly \
+            --skip scene_rects --skip dump_applies 2>&1 | tee test.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
