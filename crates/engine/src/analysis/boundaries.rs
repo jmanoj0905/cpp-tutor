@@ -2,7 +2,7 @@
 //! once per row, in order, so that a press of a button is a lookup however
 //! long the run or deep the recursion.
 use crate::{
-    frames::FrameId,
+    frames::{FrameId, UNKNOWN},
     names,
     session::{Session, SessionFrameKey},
     steps::Event,
@@ -169,7 +169,8 @@ impl CallSteps {
                 && self.after_return
                 && frames.len() + 1 == self.seen.len()
                 && kept + 1 == frames.len()
-                && self.seen[kept].1 == frames[kept].frame_id;
+                && self.seen[kept].1 == frames[kept].frame_id
+                && &*self.seen[kept].0 != UNKNOWN;
             if misnamed {
                 kept = frames.len();
             }

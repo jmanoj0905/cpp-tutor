@@ -171,6 +171,8 @@ pub fn build_call_tree_until(s: &Session, stop: &Stop) -> Option<CallTree> {
             common -= 1;
         }
         // A one-step post-return name glitch retains the caller's address.
+        // Library code that returned is another matter: what the code it
+        // returned to calls next can stand where it stood.
         let mut glitch_absorbed = false;
         if row.event != Event::Call
             && !new_call
@@ -179,6 +181,7 @@ pub fn build_call_tree_until(s: &Session, stop: &Stop) -> Option<CallTree> {
             && common + 1 == frames.len()
             && !frames.is_empty()
             && drafts[live[common]].frame_id == frames[common].frame_id
+            && drafts[live[common]].func_name != UNKNOWN
         {
             common = frames.len();
             glitch_absorbed = true;
