@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(pump.advance(6).unwrap().unwrap().available, 6);
         assert!(pump.advance(6).unwrap().is_none());
         let moved = host.with_file_name("moved");
-        fs::rename(&host, &moved).unwrap();
+        crate::platform::publish_open(&host, &moved).unwrap();
         let mut got = [0; 6];
         crate::platform::read_exact_at(&first.files.log, &mut got, 0).unwrap();
         assert_eq!(&got, b"abcdef");

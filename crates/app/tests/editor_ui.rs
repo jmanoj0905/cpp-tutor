@@ -3,6 +3,7 @@
 //! CodeMirror draws them.
 use cpp_tutor_app::{
     edit::Sel,
+    keymap::MAC,
     run::RunState,
     scene::SceneRecorder,
     state::AppState,
@@ -141,10 +142,12 @@ fn undo_and_redo_go_through_the_editor_history() {
     assert_eq!(h.editor.model.sel, Sel::cursor(6));
     h.frame(vec![key(Key::Z, CMD_SHIFT)]);
     assert_eq!(h.s.source, "int x; y\n");
-    // Cmd-Y is not redo on macOS, and the text widget's own undo never runs.
+    // Cmd-Y is not redo on macOS, as Ctrl-Y is elsewhere, and the text
+    // widget's own undo never runs.
     h.frame(vec![key(Key::Z, CMD)]);
     h.frame(vec![key(Key::Y, CMD)]);
-    assert_eq!(h.s.source, "int x;\n");
+    let after = if MAC { "int x;\n" } else { "int x; y\n" };
+    assert_eq!(h.s.source, after);
 }
 
 #[test]

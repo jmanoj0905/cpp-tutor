@@ -129,8 +129,11 @@ fn main() -> eframe::Result<()> {
                         .backend
                 )
             }
+            let mut state = AppState::new(ctx, test);
+            // To see on a Mac what Windows and Linux have.
+            state.window_menus |= std::env::args().any(|a| a == "--window-menus");
             Ok(Box::new(Tutor {
-                state: AppState::new(ctx, test),
+                state,
                 editor: Editor::default(),
                 automation,
                 // Scripted runs (dumps, benches) keep the default menu.

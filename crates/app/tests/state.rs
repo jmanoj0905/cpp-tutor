@@ -447,8 +447,15 @@ mod shell {
                 "⌘O / ⌘S / ⇧⌘S",
                 "⌘K / ?",
                 "⌘+ / ⌘- / ⌘0",
-                "⌘Q"
+                "⌘Q",
             ]
+            .map(|keys| match cpp_tutor_app::keymap::MAC {
+                true => keys.to_owned(),
+                false => keys
+                    .replace("⇧⌘", "Ctrl+Shift+")
+                    .replace('⌘', "Ctrl+")
+                    .replace('⇧', "Shift+"),
+            })
         );
         let panel = centre(node(&nodes, "help"));
         let close = centre(node(&nodes, "help.close"));

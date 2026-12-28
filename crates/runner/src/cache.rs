@@ -18,11 +18,13 @@ fn size(path: &Path) -> io::Result<u64> {
 }
 
 // Another process can finish or remove a temporary run between read_dir,
-// stat and the recursive walk. Ignore only entries that disappeared.
+// stat and the recursive walk. Ignore only entries that disappeared, and on
+// Windows those that are moving or open elsewhere, which it does not let in.
 fn if_present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -71,13 +73,10 @@ pub fn enforce_cap(root: &Path, max_bytes: u64) -> io::Result<()> {
         if total <= max_bytes {
             break;
         }
-        match if_present(fs::remove_dir_all(path)) {
-            // Open somewhere, which Windows does not allow: it goes later.
-            Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => {}
-            done => {
-                done?;
-                total = total.saturating_sub(bytes);
-            }
+        if_present(fs::remove_dir_all(&path))?;
+        // One that is open somewhere on Windows goes later.
+        if !path.exists() {
+            total = total.saturating_sub(bytes);
         }
     }
     Ok(())

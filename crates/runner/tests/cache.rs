@@ -80,8 +80,12 @@ fn scanning_while_another_runner_installs_a_recording() {
     let paths = (tmp.clone(), installed.clone());
     let moving = std::thread::spawn(move || {
         for _ in 0..300 {
-            fs::rename(&paths.0, &paths.1).unwrap();
-            fs::rename(&paths.1, &paths.0).unwrap();
+            for (from, to) in [(&paths.0, &paths.1), (&paths.1, &paths.0)] {
+                // Windows does not move a folder that is being read.
+                while let Err(e) = fs::rename(from, to) {
+                    assert!(cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied);
+                }
+            }
         }
     });
     let mut scan = Ok(());
