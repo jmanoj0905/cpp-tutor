@@ -1,0 +1,98 @@
+/** The page's world: what there is to see at each beat, and between them. */
+
+import { type V3, clamp, lerp, mix3, scale } from '../gl/math'
+import { RED } from './cast'
+import { type Key, type Shot, eye, ground, shotPath } from './camera'
+import { ease, seg } from './clock'
+import { cutFor, layoutOf, litBy } from './landing'
+import { type Mood, dark, mixMood, pink } from './moods'
+import { type Part, together } from './part'
+import { lostAt, pointerShots, pointers } from './scenes/pointers'
+import { FACE, FACES, TOP, type Wave, type WorldState } from './state'
+
+/** The blocks of words in index.html, in order. Beat `n` is at `n` on the clock. */
+export const BEATS = [
+  'landing', 'int', 'copy', 'move', 'write', 'free', 'error',
+  'nodes', 'list', 'reverse', 'calls', 'table', 'window', 'try',
+  'made', 'film', 'maker', 'download',
+] as const
+export type Beat = (typeof BEATS)[number]
+
+/** The visitor's pointer: where on the screen, -1 to 1, and how much it counts. */
+export interface Touch {
+  x: number
+  y: number
+  force: number
+}
+
+/** The field turns over, and with it the time of day. */
+interface Turn {
+  from: number
+  to: number
+  /** Where the front starts. */
+  at: [number, number]
+  face: number
+  mood: Mood
+}
+const TURNS: Turn[] = [{ from: 4.46, to: 4.98, at: [2, 2], face: FACE.ink, mood: dark }]
+
+function day(u: number, shot: Shot): Pick<WorldState, 'face' | 'waves' | 'mood'> & { night: number; field: V3 } {
+  let [face, mood]: [number, Mood] = [FACE.pink, pink]
+  let field = FACES[face]!
+  let night = 0
+  const waves: Wave[] = []
+  for (const t of TURNS) {
+    const way = seg(u, t.from, t.to)
+    if (way <= 0) break
+    const light = ease.inOut(clamp((way - 0.06) / 0.72))
+    mood = mixMood(mood, t.mood, light)
+    field = mix3(field, FACES[t.face]!, light)
+    night = lerp(night, t.mood === dark ? 1 : 0, light)
+    if (way >= 1) {
+      face = t.face
+      continue
+    }
+    // Past everything the camera can see by the time it is done.
+    const from = eye(shot)
+    const far = Math.hypot(from[0] - t.at[0], from[2] - t.at[1]) + mood.fogFar * Math.max(1, shot.dist / 17) + 8
+    waves.push({ x: t.at[0], z: t.at[1], reach: way ** 1.6 * far, width: 5.5, to: t.face, lift: 1.05, soft: 9, rough: 0.9 })
+  }
+  return { face, mood, waves, night, field }
+}
+
+const paths = new Map<number, (u: number) => Shot>()
+
+/** The camera stops at each beat, and is never quite still there. */
+function path(aspect: number): (u: number) => Shot {
+  const known = paths.get(aspect)
+  if (known) return known
+  const cut = cutFor(aspect)
+  const shots = pointerShots(cut, aspect)
+  const keys: Key[] = [{ u: 0.06, shot: shots[0]! }]
+  shots.forEach((shot, i) => {
+    if (i) keys.push({ u: i - 0.16, shot }, { u: i + 0.24, shot: { ...shot, dist: shot.dist * 0.965, yaw: shot.yaw + 0.025 } })
+  })
+  const p = shotPath(keys)
+  if (paths.size > 8) paths.clear()
+  paths.set(aspect, p)
+  return p
+}
+
+export function worldAt(u: number, aspect: number, touch?: Touch): WorldState {
+  const cut = cutFor(aspect)
+  let shot = path(aspect)(u)
+  const { night, field, ...light } = day(u, shot)
+  const parts: Part[] = []
+  if (u < 7) parts.push(pointers(u, cut, field, night))
+  const { bumps, ...things } = together(parts)
+  const lost = lostAt(u)
+  if (lost > 0 && night > 0) light.mood = { ...light.mood, thread: mix3(light.mood.thread, scale(RED, 5), lost) }
+
+  if (touch && touch.force > 0) {
+    // The tiles rise to the pointer, and the camera leans a little its way.
+    const at = ground(shot, aspect, touch.x, touch.y, TOP)
+    if (at) bumps.push({ x: at[0], z: at[2], radius: 2.3, height: 0.24 * touch.force })
+    shot = { ...shot, yaw: shot.yaw + touch.x * 0.016 * touch.force, pitch: shot.pitch - touch.y * 0.008 * touch.force }
+  }
+  return { shot, ...light, ...things, bumps, lit: litBy(layoutOf(cut)) }
+}

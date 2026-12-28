@@ -65,3 +65,20 @@ test('what has not risen is part of the field', () => {
   expect(m.tiles).toHaveLength(0)
   expect(m.threads).toHaveLength(0)
 })
+
+test('a second half turn brings the first side back', () => {
+  const at = (turned: number) => memory({ ...atRest(WIDE), cells: [{ rise: 1, up: '10', under: '99', turned }, { rise: 1 }, { rise: 1 }] }).tiles[0]!
+  expect(Math.cos(at(2).turn as number)).toBeCloseTo(1)
+  expect(at(1.5).at[1]).toBeCloseTo(at(0.5).at[1])
+})
+
+test('an arrow makes room for the tile that turns under it', () => {
+  const end = (turned: number) => {
+    const m = memory({ ...atRest(WIDE), cells: [{ rise: 1, up: '10', under: '99', turned }, { rise: 1 }, { rise: 1 }] })
+    return bezier(m.threads[0]!.curve, 1)[1]
+  }
+  expect(end(1)).toBeCloseTo(end(0))
+  // A tile half way over reaches as high as it is deep.
+  const half = memory({ ...atRest(WIDE), cells: [{ rise: 1, turned: 0.5 }, { rise: 1 }, { rise: 1 }] }).tiles[0]!
+  expect(end(0.5)).toBeGreaterThan(half.at[1] + 0.475)
+})

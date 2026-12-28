@@ -1,7 +1,7 @@
 /** The story's memory: three ints and two pointers into them. */
 
-import { type V3, lerp } from '../gl/math'
-import { INK, PALE, RAISED, piece, thread } from './cast'
+import { type V3, clamp, lerp, mix3 } from '../gl/math'
+import { CABLE, INK, PALE, PORCELAIN, RAISED, RED, YELLOW, leap, piece, thread } from './cast'
 import { ease } from './clock'
 import { FACE, FACES, TOP, type ThreadSpec, type TileSpec, type WorldState } from './state'
 
@@ -32,7 +32,10 @@ export interface CellFace {
   rise: number
   up?: string
   under?: string
+  underEm?: number
   turned?: number
+  /** How yellow its other side is: it has just been written. */
+  mark?: number
   glow?: number
 }
 export interface PointerState {
@@ -41,6 +44,8 @@ export interface PointerState {
   thread: number
   /** The element it points at; a fraction is on the way to the next. */
   at?: number
+  /** How much of its light its thread gives at night. */
+  bright?: number
 }
 export interface Memory {
   layout: Layout
@@ -53,6 +58,8 @@ export interface Memory {
   field?: V3
   /** 1: the block is gone and the pointers are left hanging. */
   lost?: number
+  /** 1: the threads stay close to the ground, for a camera that is close too. */
+  low?: number
 }
 
 export const atRest = (layout: Layout): Memory => ({
@@ -82,13 +89,18 @@ export function memory(m: Memory): Pick<WorldState, 'tiles' | 'threads' | 'calm'
 
   m.cells.forEach((c, i) => {
     if (c.rise <= 0) return
+    // Of a block that is gone, only the hole is left.
+    const here = lost < 1
     const t = piece(cx + i, cz, {
       field,
       rise: c.rise,
-      up: c.up,
-      under: c.under,
+      up: here ? c.up : undefined,
+      under: here ? c.under : undefined,
+      underEm: c.underEm,
+      // The mark shows once the tile is on its way over.
+      underneath: c.mark ? mix3(PORCELAIN, YELLOW, c.mark * clamp((c.turned ?? 0) * 6)) : undefined,
       turned: c.turned,
-      front: STORY.cells[i],
+      front: here ? STORY.cells[i] : undefined,
       glow: (c.glow ?? 1) * night * (1 - lost),
     })
     t.at[1] -= ease.in(lost) * 1.6
@@ -106,8 +118,11 @@ export function memory(m: Memory): Pick<WorldState, 'tiles' | 'threads' | 'calm'
     const f = at - n
     const [from, to] = [landing(a, cx + n, cz, aside), landing(a, cx + n + 1, cz, aside)]
     const e = ease.inOut(f)
-    const end: V3 = [lerp(from[0], to[0], e), from[1] + Math.sin(Math.PI * e) * 0.55, lerp(from[2], to[2], e)]
-    threads.push(thread(a, end, { to: who.thread, glow: night }))
+    // It lifts while the tile under it turns.
+    const room = lerp(leap(m.cells[n]!.turned ?? 0), leap(m.cells[n + 1]?.turned ?? 0), e) * (1 - lost)
+    const end: V3 = [lerp(from[0], to[0], e), from[1] + Math.sin(Math.PI * e) * 0.55 + room * 1.25, lerp(from[2], to[2], e)]
+    const arc = lerp(0.5 * Math.hypot(end[0] - a[0], end[2] - a[2]) + 0.25, 1.05, m.low ?? 0)
+    threads.push(thread(a, end, { to: who.thread, glow: night * (who.bright ?? 1), height: arc, color: mix3(CABLE, RED, lost) }))
   }
   point(m.p, 'p', 0.1)
   if (m.best) point(m.best, 'best', -0.1)

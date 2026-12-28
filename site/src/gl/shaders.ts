@@ -654,9 +654,8 @@ export const FINAL_FRAGMENT = /* glsl */ `
 uniform sampler2D uSharp;
 uniform sampler2D uSoft;
 uniform sampler2D uBloom;
-uniform sampler2D uStill;
 uniform vec4 uGrade;   // exposure, vignette, bloom, grain
-uniform vec4 uMixes;   // lens blur on, share of the still, widest blur, seed
+uniform vec4 uMixes;   // widest blur in pixels, seed
 in vec2 vUv;
 out vec4 outColor;
 
@@ -682,16 +681,15 @@ void main() {
   vec3 c = sharp.rgb;
   if (uMixes.x > 0.) {
     vec4 soft = texture(uSoft, vUv);
-    float blur = max(abs(sharp.a * 2. - 1.), soft.a) * uMixes.z;
+    float blur = max(abs(sharp.a * 2. - 1.), soft.a) * uMixes.x;
     c = mix(c, soft.rgb, smoothstep(.6, 2.2, blur));
   }
-  if (uMixes.y > 0.) c = mix(c, texture(uStill, vUv).rgb, uMixes.y);
   if (uGrade.z > 0.) c += texture(uBloom, vUv).rgb * uGrade.z;
   vec2 q = vUv - .5;
   c *= uGrade.x * (1. - uGrade.y * smoothstep(.12, .85, dot(q, q) * 1.7));
   c = neutral(c);
   c = mix(c * 12.92, 1.055 * pow(max(c, vec3(0.)), vec3(1. / 2.4)) - .055, step(.0031308, c));
-  float g = noise(gl_FragCoord.xy + uMixes.w) + noise(gl_FragCoord.xy + 71.7 + uMixes.w) - 1.;
+  float g = noise(gl_FragCoord.xy + uMixes.y) + noise(gl_FragCoord.xy + 71.7 + uMixes.y) - 1.;
   c += g * (uGrade.w + 1. / 255.) * .5;
   outColor = vec4(c, 1.);
 }

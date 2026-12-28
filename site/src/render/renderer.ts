@@ -121,7 +121,7 @@ export class Renderer {
     make('fieldDepth', `#define DEPTH\n${FIELD_VERTEX}`, DEPTH_FRAGMENT)
     make('tileDepth', `#define DEPTH\n${TILE_VERTEX}`, DEPTH_FRAGMENT)
     make('threadDepth', `#define DEPTH\n${THREAD_VERTEX}`, DEPTH_FRAGMENT)
-    make('final', SCREEN_VERTEX, FINAL_FRAGMENT, ['uSharp', 'uSoft', 'uBloom', 'uStill'])
+    make('final', SCREEN_VERTEX, FINAL_FRAGMENT, ['uSharp', 'uSoft', 'uBloom'])
     make('copy', SCREEN_VERTEX, COPY_FRAGMENT, ['uFrom'])
     make('screen', TILE_VERTEX, `#define SCREEN\n${TILE_FRAGMENT}`, ['uShadowMap', 'uGlyphs', 'uScreenA', 'uScreenB'])
     if (quality.lens) {
@@ -503,39 +503,51 @@ export class Renderer {
     return blooms[0]!.color
   }
 
-  private finish(s: WorldState, sharp: WebGLTexture, o: { lens: boolean; still?: WebGLTexture; share?: number; grain?: number; seed?: number }): void {
+  /** Lens, bloom, tone and grain. `widest`: pixels that the most blurred points
+   * are still to be spread over. `over`: how much of it covers what is there. */
+  private finish(s: WorldState, from: WebGLTexture, o: { widest: number; over?: number; grain?: number; seed?: number }): void {
+    const { gl } = this
     const { mood } = s
-    const widest = this.height * 0.03
-    let soft: WebGLTexture | null = this.blank
-    const lens = o.lens && !!this.half && s.shot.lens > 0
-    if (lens) {
-      const [a, b] = this.half!
-      this.pass('halve', a, [sharp])
+    let soft: WebGLTexture | null = null
+    if (this.half && s.shot.lens > 0 && o.widest > 0) {
+      const [a, b] = this.half
+      this.pass('halve', a, [from])
       this.go()
-      this.pass('lens', b, [a.color]).set('uMax', widest / 2)
+      this.pass('lens', b, [a.color]).set('uMax', o.widest / 2)
       this.go()
       soft = b.color
     }
-    const glow = this.bloom(o.share === 1 ? o.still! : lens ? soft! : sharp, mood.bloom)
-    this.pass('final', null, [sharp, soft, glow ?? this.blank, o.still ?? this.blank])
+    const glow = this.bloom(soft ?? from, mood.bloom)
+    this.pass('final', null, [from, soft ?? this.blank, glow ?? this.blank])
       .set('uGrade', mood.exposure, mood.vignette, glow ? mood.bloom : 0, o.grain ?? 0.012)
-      .set('uMixes', lens ? 1 : 0, o.share ?? 0, widest, o.seed ?? 0)
+      .set('uMixes', soft ? o.widest : 0, o.seed ?? 0, 0, 0)
+    const over = o.over ?? 1
+    if (over < 1) {
+      gl.enable(gl.BLEND)
+      gl.blendColor(0, 0, 0, over)
+      gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA)
+    }
     this.go()
+    gl.disable(gl.BLEND)
+  }
+  /** The widest blur there is: the lens pass costs the same for any. */
+  private get widest(): number {
+    return this.height * 0.03
   }
 
   /** One picture, now. */
-  live(s: WorldState, seed = 0): void {
+  live(s: WorldState): void {
     if (this.lost || !this.live_) return
     this.place(s)
     this.setFrame(s, STILL, 1)
     this.drawScene(s, this.live_)
     if (this.still_) this.still_.done = 0
-    this.finish(s, this.live_.color!, { lens: true, seed })
+    this.finish(s, this.live_.color!, { widest: this.widest })
   }
 
-  /** Adds `more` samples to a picture of something that stands still and shows
-   * it. True when it is as good as it gets. Call `live` once before. */
-  refine(s: WorldState, more: number, seed = 0): boolean {
+  /** Adds `more` samples to a better picture of something that stands still.
+   * True when it has them all. Call `live` once before. */
+  refine(s: WorldState, more: number): boolean {
     const total = this.quality.still
     if (this.lost || !this.live_ || !total) return true
     if (!this.still_) {
@@ -545,10 +557,14 @@ export class Renderer {
     const still = this.still_
     const end = Math.min(total, still.done + more)
     for (; still.done < end; still.done++) this.sample(s, still.one, still.sum, still.done, 1 / total)
-    // The sum so far is dimmer than the whole: fade it in only once it is one.
-    const whole = still.done >= total
-    if (whole) this.finish(s, this.live_.color!, { lens: false, still: still.sum.color!, share: 1, seed })
-    return whole
+    return still.done >= total
+  }
+
+  /** Shows `share` of the better picture over the live one. */
+  develop(s: WorldState, share: number): void {
+    if (this.lost || !this.live_ || !this.still_) return
+    if (share < 1) this.finish(s, this.live_.color!, { widest: this.widest })
+    this.finish(s, this.still_.sum.color!, { widest: this.widest * gap(this.quality.still), over: share })
   }
 
   private sample(s: WorldState, one: Target, sum: Target, n: number, weight: number): void {
@@ -577,7 +593,7 @@ export class Renderer {
       }
       this.sample(s, target.one, target.sum, n, 1 / samples)
     }
-    this.finish(at(t), target.sum.color!, { lens: false, still: target.sum.color!, share: 1, grain, seed: Math.round(t * 1000) })
+    this.finish(at(t), target.sum.color!, { widest: this.widest * gap(samples), grain, seed: Math.round(t * 1000) })
   }
 
   filmTarget(): { sum: Target; one: Target } {
@@ -590,6 +606,10 @@ export class Renderer {
     this.gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
 }
+
+/** Sharp pictures added up leave gaps between them where the lens blurs a
+ * lot. This share of the blur, once more, closes the gaps. */
+const gap = (samples: number): number => 2.2 / Math.sqrt(samples)
 
 /** The air is as clear from far away as it is from the landing. */
 const haze = (s: WorldState): number => Math.max(1, s.shot.dist / 17)

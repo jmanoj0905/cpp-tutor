@@ -2,10 +2,12 @@
 
 import glyphsUrl from './assets/glyphs.png'
 import { plateDrawer } from './film/plate'
-import { FILM, type FilmState, filmState } from './film/timeline'
+import { FILM } from './film/cues'
+import { type FilmState, filmState } from './film/timeline'
 import { BEST, FULL, LIGHT, Renderer } from './render/renderer'
 import { type Cut, landing } from './world/landing'
 import type { WorldState } from './world/state'
+import { worldAt } from './world/story'
 
 const canvas = document.querySelector('canvas')!
 const image = await createImageBitmap(await (await fetch(glyphsUrl)).blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
@@ -24,6 +26,7 @@ let pixels = new Uint8Array(0)
 const states: Record<string, (...a: never[]) => WorldState> = {
   landing: (aspect: number) => landing(aspect),
   film: (t: number, cut: Cut) => filmState(t, cut),
+  page: (u: number, aspect: number) => worldAt(u, aspect),
 }
 
 const lab = {

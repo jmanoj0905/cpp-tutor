@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en" data-tone="pink">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>cpp-tutor: see what your C++ is really doing</title>
+    <meta
+      name="description"
+      content="A Mac app that runs your C or C++ program and shows its memory one step at a time: the stack, the heap, every pointer and every call."
+    />
+    <meta name="theme-color" content="#ff8fc0" />
+    <link rel="stylesheet" href="/src/styles/page.css" />
+    <script>
+      // Before anything is drawn: still pictures for those who asked for less
+      // motion or cannot have 3D, the live page for everyone else. The film
+      // plays once a visit, and only for those who start at the top.
+      ;(function (html) {
+        var still = matchMedia('(prefers-reduced-motion: reduce)').matches || !window.WebGL2RenderingContext
+        var seen = false
+        try {
+          seen = !!sessionStorage.getItem('film')
+        } catch (e) {}
+        html.classList.add(still ? 'still' : 'live')
+        if (!still && !seen && location.hash.length < 2) html.classList.add('film')
+      })(document.documentElement)
+    </script>
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <a class="past" href="#memory">Skip to the content</a>
+
+    <header class="bar">
+      <a class="brand" href="#top">
+        <svg viewBox="0 0 1024 1024" aria-hidden="true">
+          <path
+            d="M808 428.2A324 324 0 1 1 216 428.2L351.2 488.4A176 176 0 1 0 672.8 488.4ZM308 104h88v76h76v88h-76v76h-88v-76h-76v-88h76ZM628 104h88v76h76v88h-76v76h-88v-76h-76v-88h76Z"
+          />
+        </svg>
+        cpp-tutor
+      </a>
+      <nav aria-label="Chapters">
+        <a href="#memory">Memory</a>
+        <a href="#shapes">Shapes</a>
+        <a href="#try">Try it</a>
+        <a href="#made">How it was made</a>
+      </nav>
+      <button class="sound" type="button" aria-pressed="false">Sound<span aria-hidden="true"> off</span></button>
+      <a class="get" href="#download">Download</a>
+    </header>
+
+    <div class="world" aria-hidden="true">
+      <canvas></canvas>
+      <video muted playsinline preload="none" tabindex="-1" disablepictureinpicture disableremoteplayback></video>
+    </div>
+    <div class="reel">
+      <p class="caption" aria-hidden="true"></p>
+      <button class="skip" type="button">Skip</button>
+      <button class="replay" type="button">Watch the film</button>
+    </div>
+
+    <main>
+      <section class="beat" id="top" data-beat="landing" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/landing-tall.webp" />
+            <img src="./stills/landing-wide.webp" alt="" />
+          </picture>
+          <div class="words">
+            <h1>See what your C++ <br />is really doing.</h1>
+            <p>Step through your program and watch the stack, the heap and every pointer change.</p>
+            <p class="do">
+              <a class="tile" data-dmg href="https://github.com/jmanoj0905/cpp-tutor/releases/latest">
+                <span>Download for Mac</span>
+              </a>
+              <a class="plain" href="#try">Try it here</a>
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" id="memory" data-beat="int" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/int-tall.webp" />
+            <img src="./stills/int-wide.webp" alt="One tile turned over: its four bytes are 0a 00 00 00." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>Start with one int.</h2>
+            <p>It holds 10. Turn it over and that is four bytes in a row. The number on its edge is its address.</p>
+            <p class="line"><b>6</b><code>p[0] = 10;</code></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="copy" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/copy-tall.webp" />
+            <img src="./stills/copy-wide.webp" alt="Two pointers, p and best, with arrows that end on the same int." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>Pointers land where they point.</h2>
+            <p>best is a copy of p: the same address, so the same int. An arrow ends on the exact element, never just near it.</p>
+            <p class="line"><b>10</b><code>int* best = p;</code></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="move" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/move-tall.webp" />
+            <img src="./stills/move-wide.webp" alt="The arrow from best has moved two elements on, to the 30." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>Move one, and you see where it went.</h2>
+            <p>Each best++ goes one int further, four bytes on. After two of them it points at the 30.</p>
+            <p class="line"><b>12</b><code>best++;</code></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="write" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/write-tall.webp" />
+            <img src="./stills/write-wide.webp" alt="The third int has turned over from 30 to 90 and is marked in yellow." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>Write through it.</h2>
+            <p>The line never mentions p[2], but p[2] is what changes. The app marks it in yellow.</p>
+            <p class="line"><b>13</b><code>*best = 90;</code></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="free" data-tone="dark">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/free-tall.webp" />
+            <img src="./stills/free-wide.webp" alt="It is dark. The three ints are gone and both arrows end over an empty place, in red." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>Give the memory back.</h2>
+            <p>The three ints are gone. p and best still hold their old addresses, and C++ says nothing about it.</p>
+            <p class="line"><b>15</b><code>delete[] p;</code></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="error" data-tone="dark">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/error-tall.webp" />
+            <img src="./stills/error-wide.webp" alt="The arrow from best hangs over the hole where the third int was." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>Then read it anyway.</h2>
+            <p>Often this prints a number that looks fine. cpp-tutor stops on the line and tells you what is wrong with it.</p>
+            <p class="line"><b>17</b><code>cout &lt;&lt; *best &lt;&lt; endl;</code></p>
+            <div class="report" data-report></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" id="shapes" data-beat="nodes" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/nodes-tall.webp" />
+            <img src="./stills/nodes-wide.webp" alt="Four list nodes far apart in one long row of memory, each with an arrow to the next." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>A linked list, as it lies in memory.</h2>
+            <p>Four nodes, 80 bytes apart. Each holds the address of the next, and that is all that makes them a list.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="list" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/list-tall.webp" />
+            <img src="./stills/list-wide.webp" alt="The four nodes side by side: 1, 2, 3, 4, with an arrow from each to the next." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>The same list, as you would draw it.</h2>
+            <p>cpp-tutor follows the pointers and lines the nodes up. Trees and graphs get their own drawings too.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="reverse" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/reverse-tall.webp" />
+            <img src="./stills/reverse-wide.webp" alt="The arrows run the other way: from 4 to 3, to 2, to 1." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>Now turn it round.</h2>
+            <p>One arrow at a time. Go forwards, go back, and stop on the step where you lost track.</p>
+            <p class="line"><b>15</b><code>curr-&gt;next = prev;</code></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="calls" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/calls-tall.webp" />
+            <img src="./stills/calls-wide.webp" alt="The nine calls of fib(4) as a tree. Some have returned, some wait and one is running." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>See every call.</h2>
+            <p>fib(4) makes nine of them. One runs, the others wait, and each turns over to what it returned. fib(2) is worked out twice.</p>
+            <p class="line"><b>11</b><code>return a + b;</code></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="table" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/table-tall.webp" />
+            <img src="./stills/table-wide.webp" alt="The edit distance table of horse and ros. Each entry stands as high as its value; the last one is 3." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>Watch a table fill in.</h2>
+            <p>How many edits turn horse into ros? Every entry rises to its value, next to the ones it was worked out from.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="window" data-tone="white">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/window-tall.webp" />
+            <img src="./stills/window-wide.webp" alt="The cpp-tutor window: code on the left, memory with arrows on the right." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>All of it in one window.</h2>
+            <p>Your code on the left, its memory on the right. Step both ways, set breakpoints, or go straight to any step.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" id="try" data-beat="try" data-tone="white">
+        <div class="held">
+          <div class="words">
+            <h2>Try it here.</h2>
+            <p>Five programs, recorded by the app. The arrow keys work too.</p>
+          </div>
+          <div class="player-place" data-player>
+            <noscript>
+              <img src="./stills/app.webp" alt="cpp-tutor showing a program that reads freed memory: Invalid read on line 17." width="1440" height="900" />
+            </noscript>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" id="made" data-beat="made" data-tone="dark">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/made-tall.webp" />
+            <img src="./stills/made-wide.webp" alt="Three glowing tiles, recorder, engine and app, joined by threads of light." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>How it was made.</h2>
+            <p>Your program runs in Docker, under a patched Valgrind that writes down every step. An engine in Rust turns that log back into memory. The app draws it.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="film" data-tone="dark">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/film-tall.webp" />
+            <img src="./stills/film-wide.webp" alt="" loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>The film is this page.</h2>
+            <p>One WebGL scene drew both, with no 3D library. Each frame of the film is 72 pictures added up. Here you get one, sixty times a second.</p>
+            <p>Every value and address in it was recorded by cpp-tutor.</p>
+            <p class="do"><button class="plain replay" type="button">Watch it again</button></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" data-beat="maker" data-tone="dark">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/maker-tall.webp" />
+            <img src="./stills/maker-wide.webp" alt="" loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>Made by Manoj J.</h2>
+            <ul class="links">
+              <li><a href="https://jmanoj.pages.dev">Portfolio</a></li>
+              <li><a href="https://github.com/jmanoj0905">GitHub</a></li>
+              <li><a href="https://www.linkedin.com/in/manoj-j0905">LinkedIn</a></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="beat" id="download" data-beat="download" data-tone="pink">
+        <div class="held">
+          <picture class="still">
+            <source media="(max-aspect-ratio: 1099/1000)" srcset="./stills/download-tall.webp" />
+            <img src="./stills/download-wide.webp" alt="Tiles seen from above, turned to draw the cpp-tutor logo: a grin with two plus signs for eyes." loading="lazy" />
+          </picture>
+          <div class="words">
+            <h2>Run your own program.</h2>
+            <p class="do">
+              <a class="tile" data-dmg href="https://github.com/jmanoj0905/cpp-tutor/releases/latest">
+                <span>Download for Mac</span>
+              </a>
+              <a class="plain" href="https://github.com/jmanoj0905/cpp-tutor">Read the source</a>
+            </p>
+            <p>Free and open source. You need a Mac with Apple silicon, macOS 13 or later, and Docker Desktop or OrbStack. Your code never leaves your Mac.</p>
+            <details>
+              <summary>The first launch</summary>
+              <p>The app has no Apple Developer ID, so macOS stops it once. Allow it in System Settings, under Privacy &amp; Security, with Open Anyway. With Docker running it then fetches the recorder, about 660 MB.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

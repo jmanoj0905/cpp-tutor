@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { type Shot, coverShot, eye, frameShot, project, shotPath } from '../src/world/camera'
+import { type Shot, coverShot, eye, frameShot, ground, project, shotPath } from '../src/world/camera'
 import type { V3 } from '../src/gl/math'
 import { Follow, ease, seg } from '../src/world/clock'
 
@@ -122,4 +122,22 @@ test('eases start at 0, end at 1 and do not leave the range', () => {
   expect(seg(5, 4, 6)).toBe(0.5)
   expect(seg(3, 4, 6)).toBe(0)
   expect(seg(9, 4, 6)).toBe(1)
+})
+
+describe('the ground under a point of the screen', () => {
+  const s: Shot = { ...shot, yaw: 0.3, pitch: 0.4, dist: 14, fov: 26, shift: [0.1, -0.2] }
+
+  test('is where that point is drawn', () => {
+    for (const [x, y] of [[0, 0], [-0.8, -0.6], [0.5, 0.2]] as const) {
+      const p = ground(s, 1.6, x, y, 0.33)!
+      expect(p[1]).toBeCloseTo(0.33)
+      const back = project(s, 1.6, p)
+      expect(back[0]).toBeCloseTo(x, 5)
+      expect(back[1]).toBeCloseTo(y, 5)
+    }
+  })
+
+  test('is nowhere above the horizon', () => {
+    expect(ground({ ...s, pitch: 0.02 }, 1.6, 0, 0.9, 0.33)).toBeNull()
+  })
 })

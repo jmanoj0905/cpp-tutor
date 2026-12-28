@@ -9,9 +9,15 @@ export const INK = hex('#1c1418')
 export const TYPE = hex('#120d0b')
 export const PALE = hex('#ffd9e9')
 export const CABLE = hex('#1d1318')
+/** The app's yellow: just changed, or running now. */
+export const YELLOW = hex('#ffce33')
+export const RED = hex('#d6322a')
 
 /** How far a live tile stands out of the field. */
 export const RAISED = 0.44
+
+/** How far through its jump a turning tile is. */
+export const leap = (turned: number): number => Math.abs(Math.sin(Math.PI * turned))
 
 const text = (t: string | undefined, em: number): Line | undefined => (t ? { text: t, em } : undefined)
 
@@ -26,10 +32,14 @@ export interface PieceOptions {
   shine?: number
   up?: string
   under?: string
-  /** How far over it is, 0 to 1. */
+  /** Colour of the side that is down. */
+  underneath?: V3
+  /** How far over it is: 1 shows the other side, 2 is once round. */
   turned?: number
   front?: string
   em?: number
+  /** Size of the writing on the other side. */
+  underEm?: number
   /** Cells it takes. */
   wide?: number
 }
@@ -44,16 +54,18 @@ export function piece(i: number, k: number, o: PieceOptions): TileSpec {
   const color = mix3(o.field, o.color ?? PORCELAIN, shown)
   const seen = rise > 0.12
   return {
-    at: [i + (wide - 1) / 2, ease.inOut(clamp(rise)) * RAISED + Math.sin(Math.PI * turned) * 0.55, k],
+    at: [i + (wide - 1) / 2, ease.inOut(clamp(rise)) * RAISED + leap(turned) * 0.55, k],
     turn: -Math.PI * turned,
     half: [wide / 2 - 0.025, TOP, 0.475],
     up: color,
-    down: color,
+    down: o.underneath ? mix3(o.field, o.underneath, shown) : color,
+    // Thin enough to leave room for the writing on the edge.
+    seam: o.underneath ? -0.12 : undefined,
     ink: mix3(color, o.ink ?? TYPE, shown),
     shine: (o.shine ?? 0) * shown,
     glow: (o.glow ?? 0) * shown,
     top: seen ? text(o.up, o.em ?? 0.4) : undefined,
-    bottom: seen ? text(o.under, o.em ?? 0.4) : undefined,
+    bottom: seen ? text(o.under, o.underEm ?? o.em ?? 0.4) : undefined,
     front: seen ? text(o.front, 0.148) : undefined,
     cell: [i, k, wide],
   }

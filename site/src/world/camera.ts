@@ -43,6 +43,17 @@ export function project(s: Shot, aspect: number, p: V3): V3 {
   return [dot(d, right) / (z * h * aspect) + s.shift[0], dot(d, up) / (z * h) + s.shift[1], z]
 }
 
+/** What lies at height `y` under a point of the screen, if anything does. */
+export function ground(s: Shot, aspect: number, px: number, py: number, y: number): V3 | null {
+  const { right, up, back } = basis(s)
+  const from = eye(s)
+  const h = halfHeight(s.fov)
+  const [a, b] = [(px - s.shift[0]) * h * aspect, (py - s.shift[1]) * h]
+  const d: V3 = [right[0] * a + up[0] * b - back[0], right[1] * a + up[1] * b - back[1], right[2] * a + up[2] * b - back[2]]
+  const t = (y - from[1]) / d[1]
+  return d[1] < -1e-3 && t > 0 ? [from[0] + d[0] * t, y, from[2] + d[2] * t] : null
+}
+
 /** The shot that shows, at `view`, what `object-fit: cover` and this
  * `object-position` show of a film. */
 export function coverShot(s: Shot, film: number, view: number, [ox, oy]: readonly [number, number] = [0.5, 0.5]): Shot {

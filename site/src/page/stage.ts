@@ -1,0 +1,153 @@
+/** Runs the live world behind the page: draws while something moves, makes a
+ * better picture once nothing does, and then rests. */
+
+import glyphsUrl from '../assets/glyphs.png'
+import { FULL, LIGHT, Renderer } from '../render/renderer'
+import { Follow, ease } from '../world/clock'
+import type { WorldState } from '../world/state'
+import { worldAt } from '../world/story'
+import { Governor } from './governor'
+
+/** About 1.4 pixels for each CSS pixel on a 1440x900 screen. */
+const PIXELS = 2.6e6
+const FLOOR = 0.6
+
+const crispness = (w: number, h: number) => Math.min(devicePixelRatio, 2, Math.max(1, Math.sqrt(PIXELS / (w * h))))
+
+export class Stage {
+  private readonly clock = new Follow(0, 11)
+  private readonly x = new Follow(0, 9)
+  private readonly y = new Follow(0, 9)
+  private readonly force = new Follow(0, 5)
+  private readonly governor = new Governor(crispness(innerWidth, innerHeight), FLOOR)
+  private readonly watch: ResizeObserver
+  private state: WorldState | null = null
+  private frame = 0
+  private last = 0
+  private stale = true
+  private wasMoving = false
+  /** Samples of the better picture for each frame, and how much of it shows. */
+  private pace = 1
+  private shown = 0
+  private resized = 0
+  private readonly rested: (() => void)[] = []
+
+  private constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private renderer: Renderer,
+    private readonly glyphs: ImageBitmap,
+  ) {
+    this.watch = new ResizeObserver(() => this.redraw())
+    this.watch.observe(canvas)
+  }
+
+  /** Fails without WebGL 2. */
+  static async open(canvas: HTMLCanvasElement): Promise<Stage> {
+    const blob = await (await fetch(glyphsUrl)).blob()
+    const glyphs = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+    const renderer = new Renderer(canvas, FULL, glyphs)
+    await renderer.ready()
+    return new Stage(canvas, renderer, glyphs)
+  }
+
+  /** Where the page is. `now`: without a way there. */
+  to(u: number, now = false): void {
+    if (now) this.clock.jump(u)
+    else this.clock.target = u
+    this.stale ||= now
+    this.wake()
+  }
+
+  /** The visitor's pointer, -1 to 1, or null when it has left. */
+  touch(at: { x: number; y: number } | null): void {
+    if (at) {
+      // It rises where the pointer is, instead of running there.
+      if (this.force.value < 0.02) {
+        this.x.jump(at.x)
+        this.y.jump(at.y)
+      }
+      this.x.target = at.x
+      this.y.target = at.y
+    }
+    this.force.target = at ? 1 : 0
+    this.wake()
+  }
+
+  redraw(): void {
+    this.stale = true
+    this.wake()
+  }
+
+  /** Resolves when the picture is as good as it gets. */
+  rest(): Promise<void> {
+    this.wake()
+    return new Promise((done) => this.rested.push(done))
+  }
+
+  destroy(): void {
+    cancelAnimationFrame(this.frame)
+    this.watch.disconnect()
+    this.renderer.destroy()
+  }
+
+  private wake(): void {
+    if (this.frame) return
+    this.last = performance.now()
+    this.wasMoving = false
+    this.frame = requestAnimationFrame(this.tick)
+  }
+
+  private fit(now: number): void {
+    const { clientWidth: w, clientHeight: h } = this.canvas
+    if (!w || !h) return
+    const size = [Math.round(w * this.governor.scale), Math.round(h * this.governor.scale)] as const
+    if (size[0] === this.canvas.width && size[1] === this.canvas.height) return
+    // While a window is dragged, a few times a second is enough.
+    if (now - this.resized < 120) {
+      this.stale = true
+      return
+    }
+    this.resized = now
+    this.renderer.resize(...size)
+  }
+
+  private readonly tick = (now: number) => {
+    this.frame = 0
+    if (this.renderer.lost) return
+    const gone = now - this.last
+    const dt = Math.min(gone / 1000, 0.05)
+    this.last = now
+    const parts = [this.clock, this.x, this.y, this.force]
+    const moving = parts.some((p) => p.moving)
+    if (moving || this.stale) {
+      this.stale = false
+      this.fit(now)
+      for (const p of parts) p.step(dt)
+      this.state = worldAt(this.clock.value, this.renderer.aspect, { x: this.x.value, y: this.y.value, force: this.force.value })
+      this.renderer.live(this.state)
+      this.shown = 0
+      if (moving && this.wasMoving && this.governor.note(gone)) this.stale = true
+      if (this.governor.beaten && this.renderer.quality !== LIGHT) void this.lighten()
+    } else if (!this.renderer.refine(this.state!, this.pace)) {
+      this.pace = gone < 19 ? Math.min(4, this.pace + 1) : Math.max(1, this.pace - 1)
+    } else if (this.shown < 1 && this.renderer.quality.still) {
+      this.shown = Math.min(1, this.shown + dt / 0.3)
+      this.renderer.develop(this.state!, ease.inOut(this.shown))
+    } else {
+      for (const done of this.rested.splice(0)) done()
+      return
+    }
+    this.wasMoving = moving
+    this.frame = requestAnimationFrame(this.tick)
+  }
+
+  /** For a graphics card that is too slow even at the lowest resolution. */
+  private async lighten(): Promise<void> {
+    const light = new Renderer(this.canvas, LIGHT, this.glyphs)
+    this.governor.beaten = false
+    await light.ready()
+    this.renderer = light
+    this.resized = 0
+    this.redraw()
+  }
+}
