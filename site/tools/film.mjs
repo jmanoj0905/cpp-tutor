@@ -23,7 +23,7 @@ const SHUTTER = 0.5
 const GRAIN = 0.012
 // The same transfer curve as the page's canvas, so that the last frame of the
 // film and the first of the page are the same colours.
-const COLOR = ['-color_primaries', 'bt709', '-color_trc', 'iec61966-2-1', '-colorspace', 'bt709', '-color_range', 'tv']
+const COLOR = 'setparams=color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709:range=tv'
 
 const work = `${site}.film`
 const out = `${site}public/film`
@@ -59,8 +59,8 @@ async function render(cut) {
     await ffmpeg(
       [
         ...['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', `${fps}`, '-i', '-'],
-        ...['-vf', 'vflip,scale=out_color_matrix=bt709:out_range=tv', '-pix_fmt', 'yuv444p10le'],
-        ...['-c:v', 'libx264', '-preset', 'fast', '-crf', draft ? '14' : '5', ...COLOR, `${work}/${cut}${draft ? '-draft' : ''}.mkv`],
+        ...['-vf', `vflip,scale=out_color_matrix=bt709:out_range=tv,format=yuv444p10le,${COLOR}`],
+        ...['-c:v', 'libx264', '-preset', 'fast', '-crf', draft ? '14' : '5', `${work}/${cut}${draft ? '-draft' : ''}.mkv`],
       ],
       async (stdin) => {
         take = (frame) => new Promise((r) => (stdin.write(frame) ? r() : stdin.once('drain', r)))
@@ -88,13 +88,15 @@ async function encode(cut) {
   const track = `${work}/sound.wav`
   const sound = existsSync(track)
   const inputs = ['-i', master, ...(sound ? ['-i', track, '-map', '0:v', '-map', '1:a'] : [])]
-  const common = ['-pix_fmt', 'yuv420p', ...COLOR, ...(sound ? ['-c:a', 'aac', '-b:a', '128k', '-shortest'] : ['-an']), '-movflags', '+faststart']
-  await ffmpeg([...inputs, '-c:v', 'libx264', '-preset', 'veryslow', '-profile:v', 'high', '-crf', '21', '-g', '120', ...common, `${out}/${cut}.mp4`])
+  const common = [...(sound ? ['-c:a', 'aac', '-b:a', '128k', '-shortest'] : ['-an']), '-movflags', '+faststart']
+  const to = (format) => ['-vf', `scale=flags=lanczos+accurate_rnd,format=${format},${COLOR}`]
+  await ffmpeg([...inputs, ...to('yuv420p'), '-c:v', 'libx264', '-preset', 'veryslow', '-profile:v', 'high', '-crf', '21', '-g', '120', ...common, `${out}/${cut}.mp4`])
   await ffmpeg([
     ...inputs,
+    ...to('yuv420p10le'),
     ...['-c:v', 'libsvtav1', '-preset', '4', '-crf', '31', '-g', '240', '-svtav1-params', 'tune=0:film-grain=4'],
     ...common,
-    ...['-pix_fmt', 'yuv420p10le', `${out}/${cut}-av1.mp4`],
+    `${out}/${cut}-av1.mp4`,
   ])
   await ffmpeg(['-i', master, '-frames:v', '1', '-c:v', 'libwebp', '-quality', '90', `${out}/${cut}.webp`])
   for (const f of [`${cut}.mp4`, `${cut}-av1.mp4`, `${cut}.webp`]) console.log(f, `${(statSync(`${out}/${f}`).size / 1e6).toFixed(2)} MB`)
