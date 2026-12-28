@@ -447,7 +447,9 @@ impl<'a, 't> DecodeCx<'a, 't> {
             return Defined::Value;
         }
         let floor = self.stack_floor;
-        if addr < floor && floor - addr <= STACK_SPAN {
+        // A thread's stack is itself a mapping, not far above the heap.
+        let in_use = || self.mem.allocation_at(addr).is_some_and(|a| a.live);
+        if addr < floor && floor - addr <= STACK_SPAN && !in_use() {
             out.fill(0);
             self.mem.note(|l| l.sought(addr));
             return Defined::NoAccess;
@@ -1290,6 +1292,18 @@ fn decode_frame<'a, 't>(
                 .iter()
                 .any(|&(s, e, _, x)| !x && &st.names[s as usize..e as usize] == label);
             if !dup {
+                // GCC opens a loop's scope before it declares the loop's
+                // variable. Until then the name is still the outer one's.
+                let ahead = |v: &crate::frames::FrameVar| f.progress.is_before(v.var.declared);
+                let vi = if st.shown && !v.var.is_static && ahead(v) {
+                    let outer = |&(_, w): &(usize, &crate::frames::FrameVar)| {
+                        w.addr.is_some() && w.name == v.name && !w.var.is_static && !ahead(w)
+                    };
+                    let mut after = f.vars.iter().enumerate().skip(vi + 1);
+                    after.find(outer).map_or(vi, |(i, _)| i)
+                } else {
+                    vi
+                };
                 labels.push((start, end, vi, false));
             } else if label.starts_with("<anon") {
                 // `_dup_aware_pairs`: a repeated `<anon…>` key becomes `#2`, …

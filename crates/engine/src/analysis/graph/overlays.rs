@@ -141,6 +141,56 @@ fn fingers(m: &VisualMemory, cs: &[GCell]) -> Vec<(String, String, String)> {
         })
         .collect()
 }
+/// The nodes the running function works on: where the pointers of the
+/// innermost call that has any lead. One that only holds an end (`head`,
+/// `root`) counts in a call that is recursing, which moves it.
+fn at_work(
+    m: &VisualMemory,
+    links: &[(String, String, String)],
+    by_address: &HashMap<&String, &String>,
+) -> Vec<String> {
+    const ENDS: [&str; 10] = [
+        "head", "tail", "root", "first", "last", "front", "rear", "top", "dummy", "start",
+    ];
+    let end = |name: &str| {
+        let name = name.to_lowercase();
+        ENDS.iter()
+            .any(|e| name.starts_with(e) || name.ends_with(e))
+    };
+    // A cell's id has its frame's, less the punctuation of the signature.
+    let plain = |id: &str| -> String {
+        let kept = id.chars().filter(|c| c.is_alphanumeric() || *c == '_');
+        kept.collect()
+    };
+    let sources: Vec<_> = links.iter().map(|l| plain(&l.0)).collect();
+    for (i, f) in m.frames.iter().enumerate().rev() {
+        let from = format!("stack{}", plain(m.cells.get(f.id)));
+        let inside = |source: &str| {
+            let rest = source.strip_prefix(&from);
+            rest.is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        let mut own = links
+            .iter()
+            .zip(&sources)
+            .filter(|(l, from)| inside(from) && by_address.contains_key(&l.2))
+            .map(|(l, _)| l)
+            .peekable();
+        if own.peek().is_none() {
+            continue;
+        }
+        let name = m.cells.get(f.name);
+        let again = m.frames[..i].iter().any(|g| m.cells.get(g.name) == name);
+        let mut at: Vec<String> = vec![];
+        for (_, _, address) in own.filter(|l| again || !end(&l.1)) {
+            let id = by_address[address];
+            if !at.contains(id) {
+                at.push(id.clone())
+            }
+        }
+        return at;
+    }
+    vec![]
+}
 fn dist(cs: &[GCell], n: usize) -> Option<&GCell> {
     let mut candidates = cs.iter().filter(|c| c.children.len() == n && flat(c));
     candidates
@@ -402,6 +452,9 @@ impl History {
                 }) {
                     e.on_path = true;
                 }
+            }
+            if !s.as_site() {
+                o.current = at_work(m, &fingers(m, &cs), &by_address)
             }
             for (_, a) in self.pointers.at(step) {
                 if let Some(&id) = by_address.get(a) {

@@ -385,6 +385,8 @@ impl StepBuilder {
                 if let Some(msg) = end.error {
                     p.row.event = Event::Exception;
                     p.row.error = Some(msg.into());
+                    // The step it broke on shows, whatever it repeats.
+                    p.deleted &= self.limits == Limits::legacy();
                 } else {
                     p.row.event = Event::Return;
                 }

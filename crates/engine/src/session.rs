@@ -314,7 +314,11 @@ impl Session {
             sites,
             rows,
             output,
-            label: label.map(Label::message),
+            label: label.map(if as_site {
+                Label::message
+            } else {
+                Label::plain
+            }),
             revision,
             is_final,
             as_site,

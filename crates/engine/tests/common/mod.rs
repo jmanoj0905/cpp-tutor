@@ -16,6 +16,11 @@ fn gunzip(file: &str) -> Vec<u8> {
 }
 
 pub fn session(name: &str, source: &str) -> Session {
+    session_ending(name, source, None)
+}
+
+/// The recording of a run that ended with Valgrind's message `end_error`.
+pub fn session_ending(name: &str, source: &str, end_error: Option<&str>) -> Session {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -33,7 +38,7 @@ pub fn session(name: &str, source: &str) -> Session {
         exe,
         log,
         compile_error: None,
-        end_error: None,
+        end_error: end_error.map(str::to_owned),
         stages: None,
         limits: runner::Limits::raised(),
         stopped: None,

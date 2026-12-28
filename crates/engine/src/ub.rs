@@ -101,6 +101,34 @@ pub fn diagnose(msg: &str) -> Option<UbDiagnosis> {
             "A copy was asked to read and write the same bytes — the source and destination ranges overlap.",
             "`memcpy` and friends are specified only for non-overlapping ranges, so a copy may read bytes it has already overwritten. `memmove` is the defined way to do this.",
         )
+    } else if lower.contains("(sigtrap)") || lower.contains("(sigill)") {
+        (
+            UbCategory::Unknown,
+            "No value returned",
+            "The program reached the end of a function that must return a value, without a `return`.",
+            "What the caller would get is not defined, so the compiler ends the program there. Check that every way through the function returns something.",
+        )
+    } else if lower.contains("(sigfpe)") {
+        (
+            UbCategory::Unknown,
+            "Impossible arithmetic",
+            "The program divided an integer by zero, or asked for its remainder.",
+            "There is no integer to give back. Check the divisor before dividing.",
+        )
+    } else if lower.contains("(sigabrt)") {
+        (
+            UbCategory::Unknown,
+            "The program gave up",
+            "The program ended itself: an exception nobody caught, an `assert` that failed, or a call to `abort()`.",
+            "The output above often says which. `at()`, `stoi()` and `new` are common sources of exceptions.",
+        )
+    } else if lower.contains("(sigsegv)") || lower.contains("(sigbus)") {
+        (
+            UbCategory::Unknown,
+            "Crash",
+            "The program used an address that is not its own, so the system ended it.",
+            "The usual causes are a null pointer, an index far outside its array, and a recursion that never ends.",
+        )
     } else {
         (
             UbCategory::Unknown,

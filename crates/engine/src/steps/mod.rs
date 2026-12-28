@@ -172,6 +172,28 @@ impl Label {
             Label::InfiniteLoop { line } => loop_msg(line),
         }
     }
+
+    /// [`Self::message`] in the product's own words, which also fit a
+    /// program that is only long, or only stuck.
+    pub fn plain(self) -> String {
+        match self {
+            Label::TooLong => "The recording stops here: these are all the steps that fit in \
+                               one. The program itself may go on. If you did not expect so \
+                               many, look for a loop that never ends."
+                .into(),
+            Label::Stopped => {
+                "You stopped the recording here. The program would have gone on.".into()
+            }
+            Label::TooDeep => format!(
+                "The recording stops here: {MAX_OPEN_CALLS} calls are open at once. If you did \
+                 not expect that, a call may never reach its base case."
+            ),
+            Label::InfiniteLoop { line } => format!(
+                "The recording stops here: this looks like an endless loop. Around line {line} \
+                 the program keeps coming back to the same state."
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

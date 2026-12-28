@@ -120,3 +120,20 @@ fn a_trie_has_its_letters_in_its_nodes() {
         .collect();
     assert_eq!(nodes, [("", false), ("b", false), ("e", true)]);
 }
+
+/// The names say where every pointer is; yellow is for the one at work.
+#[test]
+fn the_ends_of_a_list_are_not_where_the_program_is() {
+    use engine::analysis::graph::graph_at;
+    let s = session();
+    let at = all_on(&s, "last = at->prev")[1];
+    let g = graph_at(&s, at).unwrap();
+    let named = |name: &str| {
+        let mut f = g.overlays.fingers.iter();
+        f.find(|f| f.1.iter().any(|n| n == name))
+            .map(|f| f.0.clone())
+    };
+    let (head, now) = (named("head").unwrap(), named("at").unwrap());
+    assert_ne!(head, now);
+    assert_eq!(g.overlays.current, [now]);
+}
