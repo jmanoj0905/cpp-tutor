@@ -36,7 +36,7 @@ const LARGEST = 25 * 2 ** 20
  * `built()`: the name and size of every file in dist, and `pages()`: what is in its pages.
  * `size(url)`: of what is there, or null.
  */
-export async function publish({ go, facts, run, built, pages, size }) {
+export async function publish({ go, downloads, run, built, pages, size }) {
   const changed = run('git', 'status', '--porcelain', '-uall', '--', '.', '../crates/app/Cargo.toml')
   if (changed) throw new Error(`Commit this first:\n${changed}`)
   run('npm', 'test')
@@ -51,9 +51,12 @@ export async function publish({ go, facts, run, built, pages, size }) {
   // Its last picture has to be the page's first, so it is made again whenever that changes.
   run('node', 'tools/check.mjs', 'film,')
 
-  const bytes = await size(facts.dmgUrl)
-  if (bytes == null) throw new Error(`The page offers a download that is not there: ${facts.dmgUrl}`)
-  if (bytes !== facts.dmgBytes) throw new Error(`The download has ${bytes} bytes. src/facts.ts says ${facts.dmgBytes}.`)
+  for (const { url, bytes } of downloads) {
+    if (!bytes) throw new Error(`Fill in the size of ${url} in src/facts.ts.`)
+    const actual = await size(url)
+    if (actual == null) throw new Error(`The page offers a download that is not there: ${url}`)
+    if (actual !== bytes) throw new Error(`${url} has ${actual} bytes. src/facts.ts says ${bytes}.`)
+  }
 
   const commit = run('git', 'rev-parse', 'HEAD')
   const command = ['npx', '--yes', 'wrangler@4', 'pages', 'deploy', 'dist', '--project-name', PROJECT, '--branch', BRANCH, '--commit-hash', commit, '--commit-dirty=false']
@@ -69,14 +72,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   const site = fileURLToPath(new URL('..', import.meta.url))
   const dist = join(site, 'dist')
-  const { createServer } = await import('vite')
-  const vite = await createServer({ root: site, logLevel: 'error', server: { middlewareMode: true, hmr: false, watch: null } })
-  const { facts } = await vite.ssrLoadModule('/src/facts.ts')
-  await vite.close()
+  const { release } = await import('../src/release.ts')
   try {
     const command = await publish({
       go: args.includes('--go'),
-      facts,
+      downloads: release,
       run(name, ...rest) {
         const { status, stdout } = spawnSync(name, rest, { cwd: site, encoding: 'utf8', stdio: ['inherit', name === 'git' ? 'pipe' : 'inherit', 'inherit'] })
         if (status !== 0) throw new Error(`${name} ${rest.join(' ')} failed.`)

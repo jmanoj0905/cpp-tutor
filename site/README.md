@@ -56,4 +56,4 @@ It refuses while something is not committed, or a file that a page names is miss
 
 The address is a branch of the Cloudflare Pages project that serves the portfolio at jmanoj.pages.dev. **The same `wrangler pages deploy` without `--branch cpp-tutor` would replace the portfolio**, so always publish with this tool.
 
-The page offers the version in `crates/app/Cargo.toml`. After a release, put the size of the new `.dmg` in `src/facts.ts` and publish again. The tool refuses while the download is not there or has another size.
+The page offers the version in `crates/app/Cargo.toml`. In the `builds` table in `src/facts.ts`, replace each `bytes: 0` with the exact byte count of the GitHub release asset ending in that row's `suffix`. Delete the row if that file will not ship. The first file for a system and chip goes on the buttons. Vite puts every link in the HTML, even for visitors without JavaScript. Publishing stops if a size is zero or a file is missing or has another size.

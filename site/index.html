@@ -3,19 +3,19 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>cpp-tutor: see what your C++ is really doing</title>
+    <title>cpp-tutor: see what your C++ is really doing on Windows, Linux and Mac</title>
     <meta
       name="description"
-      content="A Mac app that runs your C or C++ program and shows its memory one step at a time: the stack, the heap, every pointer and every call."
+      content="Step through C or C++ on Windows, Linux and Mac. Watch the stack, the heap and every pointer change as your program runs."
     />
     <link rel="canonical" href="https://cpp-tutor.jmanoj.pages.dev/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="cpp-tutor" />
     <meta property="og:url" content="https://cpp-tutor.jmanoj.pages.dev/" />
-    <meta property="og:title" content="See what your C++ is really doing" />
+    <meta property="og:title" content="See what your C++ is really doing on Windows, Linux and Mac" />
     <meta
       property="og:description"
-      content="A Mac app that runs your C or C++ program and shows its memory one step at a time: the stack, the heap, every pointer and every call."
+      content="Step through C or C++ on Windows, Linux and Mac. Watch the stack, the heap and every pointer change as your program runs."
     />
     <meta property="og:image" content="https://cpp-tutor.jmanoj.pages.dev/share.jpg" />
     <meta property="og:image:width" content="1200" />
@@ -94,8 +94,9 @@
             <h1>See what your C++ <br />is really doing.</h1>
             <p>Step through your program and watch the stack, the heap and every pointer change.</p>
             <p class="do">
-              <a class="tile" data-dmg href="https://github.com/jmanoj0905/cpp-tutor/releases/latest">
-                <span>Download for Mac</span>
+              <a class="tile" data-download href="https://github.com/jmanoj0905/cpp-tutor/releases/latest">
+                <span>Download cpp-tutor</span>
+                <span aria-hidden="true">Latest release</span>
               </a>
               <a class="plain" href="#try">Try it here</a>
             </p>
@@ -342,16 +343,28 @@
           <div class="words">
             <h2>Run your own program.</h2>
             <p class="do">
-              <a class="tile" data-dmg href="https://github.com/jmanoj0905/cpp-tutor/releases/latest">
-                <span>Download for Mac</span>
+              <a class="tile" data-download href="https://github.com/jmanoj0905/cpp-tutor/releases/latest">
+                <span>Download cpp-tutor</span>
+                <span aria-hidden="true">Latest release</span>
               </a>
               <a class="plain" href="https://github.com/jmanoj0905/cpp-tutor">Read the source</a>
             </p>
-            <p>Free and open source. You need a Mac with Apple silicon, macOS 13 or later, and Docker Desktop or OrbStack. Your code never leaves your Mac.</p>
-            <details>
-              <summary>The first launch</summary>
-              <p>The app has no Apple Developer ID, so macOS stops it once. Allow it in System Settings, under Privacy &amp; Security, with Open Anyway. With Docker running it then fetches the recorder, about 660 MB.</p>
-            </details>
+            <div class="packages">
+              <ul class="downloads" aria-label="All downloads"><!-- downloads --></ul>
+              <p>Free and open source. Your code never leaves your computer.</p>
+              <details>
+                <summary>What you need</summary>
+                <p>Windows 10 22H2 or Windows 11 with Docker Desktop. On ARM, use Docker Desktop for ARM. Docker still calls it Early Access.</p>
+                <p>Ubuntu 22.04 or later, or a similar Linux with glibc 2.35 or later. Use Docker Engine or Docker Desktop.</p>
+                <p>A Mac with Apple silicon and macOS 13 or later. Use Docker Desktop or OrbStack.</p>
+              </details>
+              <details>
+                <summary>The first launch</summary>
+                <p>The app is unsigned. Windows SmartScreen warns you once. Choose More info, then Run anyway.</p>
+                <p>On Mac, open System Settings, go to Privacy &amp; Security and choose Open Anyway.</p>
+                <p>Start Docker and open cpp-tutor. It downloads the C++ recorder the first time. It takes about 650 MB on disk.</p>
+              </details>
+            </div>
           </div>
         </div>
       </section>

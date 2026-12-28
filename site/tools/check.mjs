@@ -337,7 +337,7 @@ check('film: the keyboard reaches the sound without ending it', { film: true }, 
 check('film: whoever goes on to the links with the keyboard gets the page', { film: true }, async (page) => {
   await filmAt(page, 0.3)
   for (let i = 0; i < 12 && !(await page.evaluate(() => document.activeElement.closest('main'))); i++) await page.keyboard.press('Tab')
-  equal(await page.evaluate(() => document.activeElement.firstElementChild?.textContent), 'Download for Mac', 'The first link')
+  equal(await page.evaluate(() => document.activeElement.matches('#top [data-download]')), true, 'The first link')
   await filmOver(page, 500)
   await upOn(page, 'landing')
 })

@@ -1,6 +1,7 @@
 /** The page: film first, then a live world that follows the scrolling. */
 
-import { facts } from './facts'
+import { downloads } from './facts'
+import { description, downloadFor } from './download'
 import { type Signal, next, opening, screen } from './page/boot'
 import { Film, TALL } from './page/film'
 import { bringPlayer } from './page/player'
@@ -291,13 +292,15 @@ $('main').addEventListener('focusin', (e) => {
   if (Math.abs(clockAt(rests, scrollY) - i) > 0.15) scrollTo({ top: rests[i]![0], behavior: 'instant' })
 })
 
-for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-dmg]')) {
-  const more = document.createElement('span')
-  more.setAttribute('aria-hidden', 'true')
-  more.textContent = `${(facts.dmgBytes / 1e6).toFixed(1)} MB, Apple silicon`
-  a.append(more)
-  if (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints < 2) a.href = facts.dmgUrl
-}
+declare const __APP_VERSION__: string
+void downloadFor(navigator, downloads(__APP_VERSION__)).then((file) => {
+  if (!file) return
+  for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-download]')) {
+    a.href = file.url
+    a.firstElementChild!.textContent = `Download for ${file.system}`
+    a.lastElementChild!.textContent = description(file)
+  }
+})
 
 world.dataset.screen = screen(state)
 world.dataset.world = state.world

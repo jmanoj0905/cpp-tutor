@@ -14,7 +14,7 @@ const run = (...command: string[]) => {
 const attempt = (over = {}): Promise<string> =>
   publish({
     go: true,
-    facts: { dmgUrl: 'https://example.com/a.dmg', dmgBytes: 9 },
+    downloads: [{ url: 'a.dmg', bytes: 9 }, { url: 'b.exe', bytes: 9 }],
     run,
     built: () => new Map(NEEDED.map((name: string) => [name, 1000])),
     pages: () => '',
@@ -91,6 +91,10 @@ test('every file the page needs is there, and small enough', async () => {
 test('the download the page offers is there, and as large as it says', async () => {
   await expect(attempt({ size: async () => null })).rejects.toThrow('a.dmg')
   await expect(attempt({ size: async () => 10 })).rejects.toThrow('10')
+  for (const bytes of [null, 10]) {
+    await expect(attempt({ size: async (url: string) => url === 'a.dmg' ? 9 : bytes })).rejects.toThrow('b.exe')
+  }
+  await expect(attempt({ downloads: [{ url: 'c.deb', bytes: 0 }], size: async () => 0 })).rejects.toThrow('c.deb')
   expect(sent()).toEqual([])
 })
 

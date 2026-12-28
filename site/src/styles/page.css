@@ -203,6 +203,7 @@ button {
     color 0.5s,
     background 0.4s;
 }
+html:has(#download.up) .bar,
 .under .bar {
   background: color-mix(in srgb, var(--back) 84%, transparent);
   backdrop-filter: blur(12px);
@@ -428,6 +429,28 @@ button {
 .links a {
   text-underline-offset: 0.28em;
   text-decoration-thickness: 1px;
+}
+.packages {
+  display: grid;
+  gap: 0.7em;
+  max-width: min(100%, 29em);
+  padding: 0.9em 1em;
+  background: white;
+  border: 1px dotted;
+}
+.downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55em 1em;
+  padding: 0 0 0.8em;
+  border-bottom: 1px dotted;
+  list-style: none;
+}
+.words .packages :is(li, p, summary) {
+  font-size: max(15px, var(--text) * 0.87);
+}
+.downloads a {
+  text-underline-offset: 0.2em;
 }
 details {
   max-width: 32em;
@@ -668,15 +691,21 @@ html:not(.film) .skip,
     --h2: clamp(30px, min(9.3vw, 7vh), 80px);
     --text: clamp(17px, 2.3vw, 23px);
   }
+  /* The still cannot move the logo out of the way as the live scene does. */
+  html:not(.live) #download .held {
+    padding-bottom: 80vw;
+  }
+  #download .scene {
+    top: auto;
+    height: min(100%, 160vw);
+    mask-image: linear-gradient(transparent, black 30%);
+  }
+  #download .scene img {
+    object-position: bottom;
+  }
   .held > .words,
   #top .words {
     width: min(100%, 44em);
-  }
-  /* What opens lies over the picture. */
-  details p {
-    padding: 12px 14px;
-    border-radius: 8px;
-    background: var(--back);
   }
 }
 /* The smallest phones have no room for more than the headline and what to do. */
