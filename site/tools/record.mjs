@@ -10,7 +10,7 @@ const examples = `${site}../crates/app/assets/examples`
 const target = process.env.CARGO_TARGET_DIR ?? `${homedir()}/.cache/cpp-tutor/target`
 
 const PROGRAMS = [
-  { id: 'story', file: `${site}programs/story.cpp`, title: 'Pointers', about: 'The program from the film. It goes wrong on its last line.' },
+  { id: 'story', file: `${site}programs/story.cpp`, title: 'Pointers', about: 'The program from the film. It reads memory it has given back.' },
   { id: 'binary-search', file: `${examples}/binary-search.cpp`, title: 'Binary search', about: 'Halving a sorted vector to find 23, then failing to find 7.' },
   { id: 'reverse-list', file: `${examples}/reverse-list.cpp`, title: 'Reverse a list', about: 'Four nodes on the heap. Each arrow is turned round in one pass.' },
   { id: 'recursion', file: `${examples}/recursion.cpp`, title: 'Recursion', about: 'fib(4), with every call it makes.' },

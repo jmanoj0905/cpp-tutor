@@ -294,7 +294,7 @@ $('main').addEventListener('focusin', (e) => {
 for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-dmg]')) {
   const more = document.createElement('span')
   more.setAttribute('aria-hidden', 'true')
-  more.textContent = `${(facts.dmgBytes / 1e6).toFixed(1)} MB, version ${facts.version}`
+  more.textContent = `${(facts.dmgBytes / 1e6).toFixed(1)} MB, Apple silicon`
   a.append(more)
   if (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints < 2) a.href = facts.dmgUrl
 }

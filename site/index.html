@@ -111,7 +111,7 @@
           </picture>
           <div class="words">
             <h2>Start with one int.</h2>
-            <p>It holds 10. Turn it over and that is four bytes in a row. The number on its edge is its address.</p>
+            <p>It holds 10, which is four bytes in a row: 0a 00 00 00. The number on its edge is its address.</p>
             <p class="line"><b>6</b><code>p[0] = 10;</code></p>
           </div>
         </div>
@@ -124,7 +124,7 @@
             <img src="/stills/copy-wide.webp" alt="Two pointers, p and best, with arrows that end on the same int." loading="lazy" />
           </picture>
           <div class="words">
-            <h2>Pointers land where they point.</h2>
+            <h2>Two pointers, one address.</h2>
             <p>best is a copy of p: the same address, so the same int. An arrow ends on the exact element, never just near it.</p>
             <p class="line"><b>10</b><code>int* best = p;</code></p>
           </div>
@@ -167,7 +167,7 @@
           </picture>
           <div class="words">
             <h2>Give the memory back.</h2>
-            <p>The three ints are gone. p and best still hold their old addresses, and C++ says nothing about it.</p>
+            <p>The three ints are gone. p and best still hold the old addresses, and C++ says nothing about it.</p>
             <p class="line"><b>15</b><code>delete[] p;</code></p>
           </div>
         </div>
@@ -199,7 +199,7 @@
           </picture>
           <div class="words">
             <h2>A linked list, as it lies in memory.</h2>
-            <p>Four nodes, 80 bytes apart. Each holds the address of the next, and that is all that makes them a list.</p>
+            <p>Four nodes, 80 bytes apart in this run. Each holds the address of the next, and that is all that makes them a list.</p>
           </div>
         </div>
       </section>
@@ -239,7 +239,7 @@
           </picture>
           <div class="words">
             <h2>See every call.</h2>
-            <p>fib(4) makes nine of them. One runs, the others wait, and each turns over to what it returned. fib(2) is worked out twice.</p>
+            <p>fib(4) takes nine of them. One runs, the others wait, and each turns over to what it returned. fib(2) is worked out twice.</p>
             <p class="line"><b>11</b><code>return a + b;</code></p>
           </div>
         </div>
