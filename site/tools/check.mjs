@@ -838,7 +838,9 @@ for (const size of [[1280, 633], [844, 340], [640, 360], [375, 553], [320, 480],
           scrollTo({ top: y, behavior: 'instant' })
           await frame()
           if (!beat.matches('.up')) continue
-          const under = document.querySelector('.bar').getBoundingClientRect().bottom
+          // The bar hides what is behind all of it only where it has a colour of its own.
+          const bar = document.querySelector('.bar')
+          const under = Math.max(...(bar.matches('.under *') ? [bar] : [...bar.children]).map((e) => e.getBoundingClientRect().bottom))
           for (const t of all) {
             range.selectNodeContents(t)
             // A line's box is higher than its letters.
