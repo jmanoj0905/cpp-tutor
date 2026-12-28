@@ -47,7 +47,8 @@ function read(s: Cells, x: number, z: number, i: number, k: number): CellState {
     }
     const e = t * t * (3 - 2 * t)
     turn = -Math.PI * e
-    lift += Math.sin(Math.PI * e) * w.lift
+    const full = w.soft ? Math.min(1, 0.4 + (0.6 * d) / w.soft) : 1
+    lift += Math.sin(Math.PI * e) * w.lift * full
   }
   for (const b of s.bumps) {
     const d = ((x - b.x) ** 2 + (z - b.z) ** 2) / (b.radius * b.radius)
@@ -132,9 +133,22 @@ export class Field {
       return [Math.ceil(a - 0.5), Math.floor(b + 0.5)]
     }
 
+    // The rows between the nearest and the furthest ground on the edge of the
+    // picture, nearest first.
+    let [behind, ahead] = [Infinity, -Infinity]
+    for (let n = 0; n < 32; n++) {
+      const [e, t] = [n >> 3, (n & 7) / 4 - 1]
+      const [px, py] = e === 0 ? [t, -1] : e === 1 ? [1, t] : e === 2 ? [-t, 1] : [-1, -t]
+      const [a, b] = [(px! - shot.shift[0]) * hw, (py! - shot.shift[1]) * hh]
+      const [x, y, z] = [0, 1, 2].map((i) => right[i]! * a + up[i]! * b - back[i]!) as [number, number, number]
+      const flat = Math.hypot(x, z) || 1e-6
+      const far = y < -1e-4 ? Math.min(reach, ((from[1] + 1) / -y) * flat) : reach
+      behind = Math.min(behind, from[2] + (z / flat) * far)
+      ahead = Math.max(ahead, from[2] + (z / flat) * far)
+    }
     const step = back[2] >= 0 ? -1 : 1
-    const first = Math.round(from[2]) - step * Math.ceil(slack + 2)
-    const rows = Math.ceil(reach) + 6
+    const first = step < 0 ? Math.ceil(ahead) + 3 : Math.floor(behind) - 3
+    const rows = Math.ceil(ahead) - Math.floor(behind) + 6
     let width = 0
     let low = Infinity
     const spans: [number, number][] = []

@@ -1,68 +1,61 @@
 /** The things that stand in the field: an int, a pointer, a thread. */
 
-import { type V3, hex, mix3 } from '../gl/math'
+import { type V3, clamp, hex, mix3 } from '../gl/math'
+import { ease } from './clock'
 import { type Line, TOP, type ThreadSpec, type TileSpec } from './state'
 
 export const PORCELAIN = hex('#fbf4ee')
 export const INK = hex('#1c1418')
-export const DARK_INK = hex('#120d0b')
+export const TYPE = hex('#120d0b')
 export const PALE = hex('#ffd9e9')
 export const CABLE = hex('#1d1318')
 
 /** How far a live tile stands out of the field. */
 export const RAISED = 0.44
 
-export interface IntOptions {
-  /** 0 is level with the field, 1 stands out of it. */
-  lift?: number
-  glow?: number
-  value?: string
-  address?: string
-  /** Radians it has turned, and what is on its other side. */
-  turn?: number
-  under?: string
-  color?: V3
-  ink?: V3
-}
-
 const text = (t: string | undefined, em: number): Line | undefined => (t ? { text: t, em } : undefined)
 
-/** One int: its value on top, its address on the edge that faces you. */
-export function int(x: number, z: number, o: IntOptions = {}): TileSpec {
-  const color = o.color ?? PORCELAIN
-  return {
-    at: [x, (o.lift ?? 1) * RAISED, z],
-    turn: o.turn ?? 0,
-    up: color,
-    down: color,
-    ink: o.ink ?? DARK_INK,
-    glow: o.glow ?? 0,
-    top: text(o.value, 0.4),
-    bottom: text(o.under, 0.4),
-    front: text(o.address, 0.148),
-    cell: [Math.round(x), Math.round(z), 1],
-  }
-}
-
-export interface PointerOptions {
-  lift?: number
-  address?: string
+export interface PieceOptions {
+  /** 0 is a tile of the field, 1 stands out of it. */
+  rise?: number
+  /** What it was before it rose. */
+  field: V3
   color?: V3
   ink?: V3
+  glow?: number
   shine?: number
+  up?: string
+  under?: string
+  /** How far over it is, 0 to 1. */
+  turned?: number
+  front?: string
+  em?: number
+  /** Cells it takes. */
+  wide?: number
 }
 
-/** A pointer is eight bytes: two tiles in one. `i` is the left of its cells. */
-export function pointer(i: number, z: number, name: string, o: PointerOptions = {}): TileSpec {
+/** One value: what it is on top, where it is on the edge that faces you.
+ * `i` is the left of its cells. */
+export function piece(i: number, k: number, o: PieceOptions): TileSpec {
+  const wide = o.wide ?? 1
+  const rise = o.rise ?? 1
+  const turned = o.turned ?? 0
+  const shown = clamp(rise * 2.2)
+  const color = mix3(o.field, o.color ?? PORCELAIN, shown)
+  const seen = rise > 0.12
   return {
-    at: [i + 0.5, (o.lift ?? 1) * RAISED, z],
-    half: [0.975, TOP, 0.475],
-    up: o.color ?? INK,
-    ink: o.ink ?? PALE,
-    shine: o.shine ?? 0,
-    top: text(name, 0.4),
-    front: text(o.address, 0.148),
-    cell: [i, z, 2],
+    at: [i + (wide - 1) / 2, ease.inOut(clamp(rise)) * RAISED + Math.sin(Math.PI * turned) * 0.55, k],
+    turn: -Math.PI * turned,
+    half: [wide / 2 - 0.025, TOP, 0.475],
+    up: color,
+    down: color,
+    ink: mix3(color, o.ink ?? TYPE, shown),
+    shine: (o.shine ?? 0) * shown,
+    glow: (o.glow ?? 0) * shown,
+    top: seen ? text(o.up, o.em ?? 0.4) : undefined,
+    bottom: seen ? text(o.under, o.em ?? 0.4) : undefined,
+    front: seen ? text(o.front, 0.148) : undefined,
+    cell: [i, k, wide],
   }
 }
 

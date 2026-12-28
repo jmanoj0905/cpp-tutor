@@ -10,7 +10,7 @@ import {
 import { roundedBox, tube } from '../gl/shapes'
 import { basis, eye, halfHeight } from '../world/camera'
 import { FIELD_FLOATS, Field } from '../world/field'
-import { type Line, type SlabSpec, TOP, type TileSpec, type WorldState } from '../world/state'
+import { FACES, type Line, type SlabSpec, TOP, type TileSpec, type WorldState } from '../world/state'
 
 export interface Quality {
   /** Multisampling of the live picture. */
@@ -24,6 +24,8 @@ export interface Quality {
   still: number
 }
 export const FULL: Quality = { samples: 4, lens: true, bloom: true, shadow: 2048, room: 9000, still: 48 }
+/** For tools/film.mjs. */
+export const BEST: Quality = { ...FULL, shadow: 4096, room: 40000 }
 export const LIGHT: Quality = { samples: 4, lens: false, bloom: false, shadow: 1024, room: 5000, still: 0 }
 
 const FRAME_VECTORS = 25 + 8 + MAX_LINES + MAX_GLOWS + MAX_OCCLUDERS
@@ -31,14 +33,6 @@ const TILE_FLOATS = 48
 const THREAD_FLOATS = 20
 const MAX_TILES = 160
 const MAX_THREADS = 40
-const FACES: V3[] = [
-  [0.0105, 0.0102, 0.0126], // ink
-  [1.0, 0.168, 0.434], // pink
-  [0.9, 0.883, 0.855], // white
-  [0.018, 0.084, 0.604], // blue
-  [0.888, 0.445, 0.0], // yellow
-]
-
 /** One small change of a picture: where in the pixel, on the lens, on the light. */
 interface Nudge {
   pixel: [number, number]
@@ -85,7 +79,7 @@ export class Renderer {
   private readonly tileText = new Uint32Array(this.tileData.buffer)
   private readonly threadData = new Float32Array(MAX_THREADS * THREAD_FLOATS)
   private readonly pictures = new Map<string, WebGLTexture>()
-  private readonly glyphs: WebGLTexture
+  readonly glyphs: WebGLTexture
   private readonly blank: WebGLTexture
   private tileCount = 0
   private threadCount = 0
@@ -256,7 +250,7 @@ export class Renderer {
       const [i, k, wide] = t.cell
       for (let n = 0; n < wide; n++) holes.set(Field.key(i + n, k), t.at[1] + (t.half?.[1] ?? TOP))
     }
-    this.field.collect(s, s.shot, this.aspect, s.mood.fogFar + 1, holes)
+    this.field.collect(s, s.shot, this.aspect, s.mood.fogFar * haze(s) + 1, holes)
     const { near, far, casting } = this.field
     this.near.upload(near.data, near.count * FIELD_FLOATS)
     this.far.upload(far.data, far.count * FIELD_FLOATS)
@@ -321,7 +315,7 @@ export class Renderer {
     const from = add(eye(shot), add(scale(right, lens[0]!), scale(up, lens[1]!)))
     const cx = -lens[0]! / sharp - (shot.shift[0] + (n.pixel[0] * 2) / this.width) * hw
     const cy = -lens[1]! / sharp - (shot.shift[1] + (n.pixel[1] * 2) / this.height) * hh
-    frustum(this.project, hw, hh, cx, cy, 0.25, 420)
+    frustum(this.project, hw, hh, cx, cy, s.near ?? 0.25, 420)
     view(this.look, from, right, up, back)
     f.set(multiply(this.both, this.project, this.look), 0)
 
@@ -361,7 +355,7 @@ export class Renderer {
     put([-back[0] - right[0] * sx - up[0] * sy, -back[1] - right[1] * sx - up[1] * sy, -back[2] - right[2] * sx - up[2] * sy], -back[2])
     put(mood.skyLow, mood.exposure)
     put(mood.skyHigh, mood.vignette)
-    put([mood.fogNear, mood.fogFar, mood.overhead], 0)
+    put([mood.fogNear * haze(s), mood.fogFar * haze(s), mood.overhead], 0)
     put(mood.domeLow, 0)
     put(mood.domeHigh, 0)
     put(key, mood.keySoft * soft * (12 / size))
@@ -596,6 +590,9 @@ export class Renderer {
     this.gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
 }
+
+/** The air is as clear from far away as it is from the landing. */
+const haze = (s: WorldState): number => Math.max(1, s.shot.dist / 17)
 
 const slabTile = (s: SlabSpec): TileSpec => ({
   at: s.at,

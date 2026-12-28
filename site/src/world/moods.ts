@@ -32,14 +32,14 @@ export interface Mood {
 }
 
 export const dark: Mood = {
-  skyLow: hex('#111218'),
+  skyLow: hex('#101115'),
   skyHigh: hex('#050507'),
-  domeLow: [0.08, 0.088, 0.13],
-  domeHigh: [0.052, 0.056, 0.08],
+  domeLow: [0.078, 0.084, 0.115],
+  domeHigh: [0.05, 0.053, 0.07],
   keyDir: norm([-0.62, 0.42, -0.72]),
-  keyColor: [1.02, 1.1, 1.38],
-  overhead: 2.6,
-  keySize: 0.34,
+  keyColor: [0.42, 0.47, 0.62],
+  overhead: 6,
+  keySize: 0.2,
   keySoft: 0.004,
   ground: scale(hex('#1b1b22'), 0.12),
   glow: scale(hex('#ffe9dc'), 0.72),

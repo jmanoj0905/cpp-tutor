@@ -56,8 +56,8 @@ float softbox(vec3 d, float blur) {
 vec3 dome(vec3 d, float blur) {
   return mix(uDomeLow.rgb, uDomeHigh.rgb, smoothstep(-.15 - blur, 1. + blur * .4, d.y));
 }
-/** A wide light overhead that, from most places, only the round edges of a
- * tile can mirror. */
+/** A wide light overhead, for round edges and turning tiles: what lies flat
+ * would only go grey under it. */
 float overhead(vec3 d, float blur) {
   return smoothstep(.66 - blur, .72 + blur, d.y) * smoothstep(1. + blur, .94 - blur, d.y) * uFog.z;
 }
@@ -171,7 +171,7 @@ vec3 shade(Surface s) {
   vec3 base = dome(r, s.rough) + uKeyColor.rgb * softbox(r, s.rough * .9) * key * 2.;
   color += base * seen * (.04 + (.75 - s.rough * .6) * f);
   float fc = (.04 + .96 * f) * s.coat;
-  vec3 coat = dome(r, cr) + uKeyColor.rgb * (softbox(r, cr * .8) * key * 5. + overhead(r, cr)) + shows * mix(.4, 1., seen);
+  vec3 coat = dome(r, cr) + uKeyColor.rgb * (softbox(r, cr * .8) * key * 5. + overhead(r, cr) * smoothstep(.998, .97, s.n.y)) + shows * mix(.4, 1., seen);
   return color * (1. - fc) + coat * seen * fc;
 }
 
@@ -324,26 +324,30 @@ void main() {
 `
 
 /** Characters come from a sheet of distances: 16 a row, from the space on. */
-const GLYPHS = /* glsl */ `
+export const GLYPHS = /* glsl */ `
 uniform sampler2D uGlyphs;
 const vec2 CELL = vec2(56., 96.);
 const float EM = 64.;
 const float ADVANCE = .6;
 const float SPREAD = 8.;
 
-/** Distance to the ink of a line of text, in ems, positive inside. p from its
- * middle, in ems. px: size of a pixel in ems. */
-float ink(vec2 p, uvec4 text, float count, float px) {
-  float x = p.x / ADVANCE + count * .5;
-  if (x < 0. || x >= count || abs(p.y) > .62) return -1.;
-  int i = int(x);
-  uint c = (text[i >> 2] >> uint(8 * (i & 3))) & 255u;
-  if (c <= 32u) return -1.;
-  vec2 at = vec2((fract(x) - .5) * ADVANCE * EM, -p.y * EM) + CELL * .5;
+/** Distance to the ink of one character, in ems, positive inside. x across it,
+ * 0 to 1; y above the middle of a capital. px: size of a pixel in ems. */
+float inkOf(float x, float y, uint c, float px) {
+  if (c <= 32u || abs(y) > .62) return -1.;
+  vec2 at = vec2((x - .5) * ADVANCE * EM, -y * EM) + CELL * .5;
   vec2 cell = vec2(float((c - 32u) % 16u), float((c - 32u) / 16u)) * CELL;
   float lod = clamp(log2(px * EM), 0., 3.);
   float d = textureLod(uGlyphs, (cell + at) / vec2(896., 576.), lod).r;
   return (d - .5) * 2. * SPREAD / EM;
+}
+
+/** The same for a line of text. p from its middle, in ems. */
+float ink(vec2 p, uvec4 text, float count, float px) {
+  float x = p.x / ADVANCE + count * .5;
+  if (x < 0. || x >= count) return -1.;
+  int i = int(x);
+  return inkOf(fract(x), p.y, (text[i >> 2] >> uint(8 * (i & 3))) & 255u, px);
 }
 `
 

@@ -13,16 +13,24 @@ const points: V3[] = [
 
 describe('coverShot shows the film as object-fit: cover does', () => {
   const film = 16 / 9
+  const places: [number, number][] = [
+    [0.5, 0.5],
+    [0.55, 0.9],
+    [0, 1],
+  ]
   test.each([0.46, 0.75, 1, 1.5, 16 / 9, 2, 2.4])('aspect %s', (view) => {
-    const c = coverShot(shot, film, view)
-    // The video keeps its shape and fills the box; the rest is cut off.
-    const kx = view < film ? film / view : 1
-    const ky = view > film ? view / film : 1
-    for (const p of points) {
-      const a = project(shot, film, p)
-      const b = project(c, view, p)
-      expect(b[0]).toBeCloseTo(a[0] * kx, 6)
-      expect(b[1]).toBeCloseTo(a[1] * ky, 6)
+    for (const [ox, oy] of places) {
+      const c = coverShot(shot, film, view, [ox, oy])
+      // The size of the video when the box is `view` wide and 1 high.
+      const [w, h] = view < film ? [film, 1] : [view, view / film]
+      for (const p of points) {
+        const a = project(shot, film, p)
+        const b = project(c, view, p)
+        const left = (view - w) * ox + (w * (a[0] + 1)) / 2
+        const top = (1 - h) * oy + (h * (1 - a[1])) / 2
+        expect((view * (b[0] + 1)) / 2).toBeCloseTo(left, 6)
+        expect((1 - b[1]) / 2).toBeCloseTo(top, 6)
+      }
     }
   })
 })

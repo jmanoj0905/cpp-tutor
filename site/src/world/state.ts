@@ -1,6 +1,6 @@
 /** What there is to draw at one moment. Scenes make it, the renderer draws it. */
 
-import type { V3 } from '../gl/math'
+import { type V3, hex } from '../gl/math'
 import type { Shot } from './camera'
 import type { Mood } from './moods'
 
@@ -9,6 +9,7 @@ export const TOP = 0.33
 
 /** The two sides and other faces a tile of the field can have. */
 export const FACE = { ink: 0, pink: 1, white: 2, blue: 3, yellow: 4 } as const
+export const FACES: V3[] = ['#1a1a1d', '#ff72b0', '#f3f1ee', '#2452cc', '#f2b100'].map(hex)
 
 /** A front that turns every tile it passes over to its other side. */
 export interface Wave {
@@ -20,7 +21,9 @@ export interface Wave {
   width: number
   /** The side that comes up, or which one for each tile. */
   to: number | ((i: number, k: number) => number)
+  /** How high a tile jumps to turn, once the front is `soft` away from its start. */
   lift: number
+  soft?: number
   /** How ragged the front is, in tiles. */
   rough: number
 }
@@ -89,6 +92,8 @@ export interface SlabSpec {
 
 export interface WorldState {
   shot: Shot
+  /** Nothing closer than this is drawn. */
+  near?: number
   mood: Mood
   /** The side up where no wave has been. */
   face: number

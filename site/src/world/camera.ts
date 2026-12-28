@@ -43,11 +43,16 @@ export function project(s: Shot, aspect: number, p: V3): V3 {
   return [dot(d, right) / (z * h * aspect) + s.shift[0], dot(d, up) / (z * h) + s.shift[1], z]
 }
 
-/** The shot that shows, at `view`, what `object-fit: cover` shows of a film. */
-export function coverShot(s: Shot, film: number, view: number): Shot {
-  if (view <= film) return { ...s, shift: [(s.shift[0] * film) / view, s.shift[1]] }
-  const fov = (Math.atan((halfHeight(s.fov) * film) / view) * 360) / Math.PI
-  return { ...s, fov, shift: [s.shift[0], (s.shift[1] * view) / film] }
+/** The shot that shows, at `view`, what `object-fit: cover` and this
+ * `object-position` show of a film. */
+export function coverShot(s: Shot, film: number, view: number, [ox, oy]: readonly [number, number] = [0.5, 0.5]): Shot {
+  if (view <= film) {
+    const seen = view / film
+    return { ...s, shift: [(s.shift[0] + (1 - seen) * (1 - 2 * ox)) / seen, s.shift[1]] }
+  }
+  const seen = film / view
+  const fov = (Math.atan(halfHeight(s.fov) * seen) * 360) / Math.PI
+  return { ...s, fov, shift: [s.shift[0], (s.shift[1] + (1 - seen) * (2 * oy - 1)) / seen] }
 }
 
 export interface Framing {

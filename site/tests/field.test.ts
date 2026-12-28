@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest'
+import { basis, eye, halfHeight } from '../src/world/camera'
 import { type Cells, Field, cellAt } from '../src/world/field'
 import { FACE, TOP, type Wave } from '../src/world/state'
 
@@ -90,6 +91,36 @@ describe('the field that is drawn', () => {
     expect(seen.has('2,-1')).toBe(false)
     expect(seen.has('3,-1')).toBe(false)
     for (const [i, k] of [[0, 0], [1, -1], [4, -1], [-3, 2], [0, -12]]) expect(seen.has(`${i},${k}`)).toBe(true)
+  })
+
+  test.each([
+    ['along the ground', 0.12, 9, 0],
+    ['from the side', 0.5, 14, -1.3],
+    ['from behind', 0.4, 12, 2.8],
+    ['steeply', 1.25, 30, 0.3],
+    ['straight down', Math.PI / 2, 40, 0.4],
+  ])('has a tile wherever the camera sees ground: %s', (_, pitch, dist, yaw) => {
+    const s = { ...shot, pitch, dist, yaw, fov: 40 }
+    const reach = Math.max(38, dist * 1.6)
+    for (const aspect of [0.5, 1.78]) {
+      const f = new Field(60000)
+      f.collect(cells([]), s, aspect, reach, new Map())
+      const seen = new Set<string>()
+      for (const t of read(f)) for (const x of t.half > 0.5 ? [t.x - 0.5, t.x + 0.5] : [t.x]) seen.add(`${x},${t.z}`)
+      const from = eye(s)
+      const { right, up, back } = basis(s)
+      const h = halfHeight(s.fov)
+      for (let a = -1; a <= 1; a += 0.1) {
+        for (let b = -1; b <= 1; b += 0.1) {
+          const d = [0, 1, 2].map((n) => right[n]! * a * h * aspect + up[n]! * b * h - back[n]!) as [number, number, number]
+          if (d[1] >= 0) continue
+          const t = (0.33 - from[1]) / d[1]
+          const [x, z] = [from[0] + d[0] * t, from[2] + d[2] * t]
+          if (Math.hypot(x - from[0], z - from[2]) > reach) continue
+          expect(seen.has(`${Math.round(x) + 0},${Math.round(z) + 0}`), `${x},${z}`).toBe(true)
+        }
+      }
+    }
   })
 
   test('stays within its size', () => {
