@@ -73,6 +73,9 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - Lists inside lists take one row each, pairs read `(1, 4)`, and the type is said once, as in "4 lists of (first, second)".
 - A string is its text, and opens into numbered characters on a click or while an index variable points into it.
 - The tree of a priority queue is drawn in its own box and stays while stepping.
+- A function's last brace is a step only when the function ends there. GCC also gives it to the clean-up of a list such as `{1, 2, 3}`, in the middle of the function.
+- What has no value yet is never marked as changed.
+- **Fit** in the call tree always shows the whole tree.
 
 Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap.
 

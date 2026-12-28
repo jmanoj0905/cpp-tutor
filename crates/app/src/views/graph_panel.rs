@@ -802,7 +802,12 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
             vec2(content.width(), detail_h),
         );
         rec.node(|| "graph.detail".into(), row, NodeStyle::new());
-        let t = format!("node {id} — inspected at step {}", step_number(step));
+        // An object is known by its address.
+        let name = match id.strip_prefix("heap-heap-") {
+            Some(address) => address.to_lowercase(),
+            None => id,
+        };
+        let t = format!("node {name} — inspected at step {}", step_number(step));
         let f = FontSpec::mono(15.);
         let tr = Rect::from_min_size(
             row.min + vec2(0., 1.),

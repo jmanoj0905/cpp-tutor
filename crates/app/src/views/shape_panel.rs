@@ -459,7 +459,7 @@ pub fn paint(
         );
         let title = selected
             .and_then(|s| shape.nodes.iter().find(|n| n.id == s))
-            .map(|n| format!("{} @ {}", shape.type_name, n.address))
+            .map(|n| format!("{} @ {}", shape.type_name, n.address.to_lowercase()))
             .unwrap_or_default();
         let tr = at(d.title);
         css_text(

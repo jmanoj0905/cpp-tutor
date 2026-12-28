@@ -137,9 +137,8 @@
 {"id":"frame[5:ok(int, int)]/r","rect":[665.0,206.0,596.0,26.0],"fill":"rgba(241, 178, 0, 0.22)"},
 {"id":"frame[5:ok(int, int)]/r/type","rect":[1235.0,210.0,18.0,18.0],"text":"int","font":{"size":10.0,"weight":400},"color":"#555555"},
 {"id":"frame[5:ok(int, int)]/r/value","rect":[761.0,210.0,7.2,18.0],"text":"3","font":{"size":12.0,"weight":700},"color":"#111111"},
-{"id":"frame[5:ok(int, int)]/i.inset","rect":[665.0,174.0,2.0,26.0],"fill":"#f2b100"},
 {"id":"frame[5:ok(int, int)]/i/label","rect":[673.0,178.0,7.2,18.0],"text":"i","font":{"size":12.0,"weight":700},"color":"#111111"},
-{"id":"frame[5:ok(int, int)]/i","rect":[665.0,174.0,596.0,26.0],"fill":"rgba(241, 178, 0, 0.22)"},
+{"id":"frame[5:ok(int, int)]/i","rect":[665.0,174.0,596.0,26.0]},
 {"id":"frame[5:ok(int, int)]/i/type","rect":[1235.0,178.0,18.0,18.0],"text":"int","font":{"size":10.0,"weight":400},"color":"#555555"},
 {"id":"frame[5:ok(int, int)]/i/value","rect":[761.0,178.0,79.2,18.0],"text":"not set yet","font":{"size":12.0,"weight":700},"color":"rgba(86, 86, 86, 0.55)"}
 ]}

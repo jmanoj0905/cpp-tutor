@@ -65,7 +65,7 @@
 {"id":"frame[0:main]/pq/label","rect":[673.0,380.0,14.4,18.0],"text":"pq","font":{"size":12.0,"weight":700},"color":"#111111"},
 {"id":"frame[0:main]/pq","rect":[665.0,376.0,560.0,132.0],"border":{"style":"dotted","width":1.0,"color":"#111111"}},
 {"id":"frame[0:main]/pq/value","rect":[761.0,380.0,288.0,18.0],"text":"priority_queue<int>, 3 items, top is [0]","font":{"size":12.0,"weight":700},"color":"#111111"},
-{"id":"frame[0:main]/pq/badge","rect":[1101.6,380.0,69.0,18.0],"border":{"style":"dotted","width":1.0,"color":"#111111"},"text":"max-heap","font":{"size":12.0,"weight":400},"color":"#555555"},
+{"id":"frame[0:main]/pq/badge","rect":[1101.6,380.0,69.0,18.0],"text":"max-heap","font":{"size":12.0,"weight":400},"color":"#555555"},
 {"id":"frame[0:main]/pq/children","rect":[673.0,402.0,544.0,102.0]},
 {"id":"frame[0:main]/pq/[2].inset","rect":[951.0,476.0,2.0,24.0],"fill":"#f2b100"},
 {"id":"frame[0:main]/pq/[2]/label","rect":[951.0,460.0,24.0,16.0],"text":"2","font":{"size":10.0,"weight":400},"color":"#555555"},

@@ -383,3 +383,18 @@ fn a_big_tree_shows_the_levels_that_fit() {
     let l = lay(true);
     assert!(l.more.is_empty() && l.content_size.0 > 714.);
 }
+
+#[test]
+fn what_has_no_value_yet_is_not_marked_as_changed() {
+    let mut m = memory(&[("main", vec![("k", Int(2)), ("n", Int(3))])]);
+    let k = cell(&m, "main/k");
+    let unset = m.cells.str("<UNINITIALIZED>");
+    m.cells.cell_mut(k).display_value = unset;
+    let opts = MemoryOptions {
+        changed: &|_| true,
+        ..Default::default()
+    };
+    let l = layout_memory(&m, 12., 714., &opts);
+    assert!(!of(&l, k).tinted);
+    assert!(of(&l, cell(&m, "main/n")).tinted);
+}

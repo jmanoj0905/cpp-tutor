@@ -801,24 +801,18 @@ pub fn paint_with(
                     let clipped = painter.with_clip_rect(painter.clip_rect().intersect(r));
                     if b.clamped && wraps {
                         let per = ((vr.width() / (DATA_PX * k * 0.6)).floor() as usize).max(1);
-                        let mut remaining = full;
                         let mut y = vr.top();
-                        while !remaining.is_empty() {
-                            let end = remaining
-                                .char_indices()
-                                .nth(per)
-                                .map_or(remaining.len(), |(i, _)| i);
+                        for text in layout::value_lines(full, per) {
                             css_text(
                                 &clipped,
                                 Pos2::new(x, y),
-                                &remaining[..end],
+                                text,
                                 data,
                                 0.,
                                 line_h,
                                 color,
                                 None,
                             );
-                            remaining = &remaining[end..];
                             y += line_h;
                         }
                     } else {
@@ -882,12 +876,17 @@ pub fn paint_with(
                 }
                 if let Some(br) = b.badge {
                     let br = at(br);
-                    crate::theme::dotted(&painter, br);
-                    let text = match cell.heap_kind {
-                        Some(engine::model::HeapKind::Min) => "min-heap",
-                        Some(engine::model::HeapKind::Max) => "max-heap",
-                        _ => "heap",
+                    let (text, hint) = match cell.heap_kind {
+                        Some(engine::model::HeapKind::Min) => {
+                            ("min-heap", "The smallest item is always on top")
+                        }
+                        Some(engine::model::HeapKind::Max) => {
+                            ("max-heap", "The largest item is always on top")
+                        }
+                        _ => ("heap", "The item that comes first is always on top"),
                     };
+                    ui.interact(br, Id::new(("heap-kind", b.cell)), Sense::hover())
+                        .on_hover_text(hint);
                     let font = FontSpec::mono(BADGE_PX * k);
                     css_text(
                         &painter,
@@ -902,11 +901,7 @@ pub fn paint_with(
                     rec.node(
                         || format!("{}/badge", path(b.cell)),
                         br,
-                        style(NodeStyle::new().border(Line::dotted(Theme::INK)).text(
-                            text,
-                            font,
-                            Theme::INK_SOFT,
-                        )),
+                        style(NodeStyle::new().text(text, font, Theme::INK_SOFT)),
                     );
                 }
                 if let Some((cr, kind)) = b.children {

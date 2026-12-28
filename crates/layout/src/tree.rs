@@ -10,6 +10,8 @@ pub const NODE_H: f32 = 34.0;
 pub const H_GAP: f32 = 14.0;
 pub const V_GAP: f32 = 30.0;
 pub const MIN_ZOOM: f32 = 0.2;
+/// The smallest that Fit goes: the shape of a tree of a few hundred calls.
+pub const WHOLE_ZOOM: f32 = 0.05;
 pub const MAX_ZOOM: f32 = 3.0;
 const PAD_X: f32 = 10.0;
 /// Text is 12px at a zoom of 1. Below 9px it is hard to read: the tree does
@@ -129,7 +131,7 @@ impl Camera {
     }
 
     pub fn zoom_at(self, factor: f32, sx: f32, sy: f32) -> Self {
-        let zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let zoom = (self.zoom * factor).clamp(MIN_ZOOM.min(self.zoom), MAX_ZOOM);
         if zoom == self.zoom {
             return self;
         }
@@ -156,6 +158,19 @@ impl Camera {
         }
     }
 
+    /// All of the tree, its root at the top and never larger than life, or
+    /// `None` when it is too big even for [`WHOLE_ZOOM`].
+    pub fn whole(all: Rect, viewport: Size) -> Option<Self> {
+        let zoom = ((viewport.w - 2.0 * MARGIN) / all.w.max(1.0))
+            .min((viewport.h - MARGIN - MARGIN_TOP) / all.h.max(1.0))
+            .min(1.0);
+        (zoom >= WHOLE_ZOOM).then(|| Self {
+            x: all.x + (all.w - viewport.w / zoom) / 2.0,
+            y: all.y - MARGIN_TOP / zoom,
+            zoom,
+        })
+    }
+
     /// Where the tree opens: all of it (its root at the top, never larger
     /// than life) when that can be read, else around the current `call` and
     /// as many of its `callers`, nearest first, as fit.
@@ -165,15 +180,8 @@ impl Camera {
         callers: impl Iterator<Item = Rect>,
         viewport: Size,
     ) -> Self {
-        let zoom = ((viewport.w - 2.0 * MARGIN) / all.w.max(1.0))
-            .min((viewport.h - MARGIN - MARGIN_TOP) / all.h.max(1.0))
-            .min(1.0);
-        if zoom >= READABLE_ZOOM {
-            return Self {
-                x: all.x + (all.w - viewport.w / zoom) / 2.0,
-                y: all.y - MARGIN_TOP / zoom,
-                zoom,
-            };
+        if let Some(c) = Self::whole(all, viewport).filter(|c| c.zoom >= READABLE_ZOOM) {
+            return c;
         }
         let zoom = READABLE_ZOOM;
         let (w, h) = (viewport.w / zoom, viewport.h / zoom);

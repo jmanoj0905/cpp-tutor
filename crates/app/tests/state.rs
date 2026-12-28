@@ -1210,16 +1210,16 @@ mod traced {
         let step = (0..s.rows()).rev().find(|&i| s.row(i).line == 7).unwrap();
         app.s.player.goto(step);
         let nodes = app.click("frame[0:main]/pq/chip");
-        assert!(find(&nodes, "stack.tree-edge").is_some());
+        assert!(find(&nodes, "stack.tree-edge[0]").is_some());
         assert_eq!(
             node(&nodes, "frame[0:main]/pq/chip").text.as_deref(),
             Some("list")
         );
         let nodes = app.key(Key::ArrowRight);
         assert_eq!(app.s.player.index, step + 1);
-        assert!(find(&nodes, "stack.tree-edge").is_some());
+        assert!(find(&nodes, "stack.tree-edge[0]").is_some());
         let nodes = app.click("frame[0:main]/pq/chip");
-        assert!(find(&nodes, "stack.tree-edge").is_none());
+        assert!(find(&nodes, "stack.tree-edge[0]").is_none());
     }
 
     /// `GraphPanel`: the Graph tab appears for a graph program; clicking a

@@ -123,7 +123,7 @@
 {"id":"shapes[TreeNode].node[4]","rect":[1242.0,334.9,66.0,42.0],"fill":"#ffffff","border":{"style":"dotted","width":1.0,"color":"#111111"},"text":"4","font":{"size":12.0,"weight":400},"color":"#111111"},
 {"id":"shapes[TreeNode].node[4].address","rect":[1248.0,356.9,54.0,15.0],"text":"0x4e53200","font":{"size":10.0,"weight":400},"color":"#2452cc"},
 {"id":"shapes[TreeNode].detail","rect":[1136.0,412.9,293.0,178.8],"border":{"style":"dotted","width":1.0,"color":"#111111","sides":[{"style":"dotted","width":1.0,"color":"#111111"},{"style":"none","width":0.0,"color":"rgba(0, 0, 0, 0)"},{"style":"none","width":0.0,"color":"rgba(0, 0, 0, 0)"},{"style":"none","width":0.0,"color":"rgba(0, 0, 0, 0)"}]}},
-{"id":"shapes[TreeNode].detail.title","rect":[1142.0,419.9,144.0,18.8],"text":"TreeNode @ 0x4E53080","font":{"size":12.0,"weight":400},"color":"#111111"},
+{"id":"shapes[TreeNode].detail.title","rect":[1142.0,419.9,144.0,18.8],"text":"TreeNode @ 0x4e53080","font":{"size":12.0,"weight":400},"color":"#111111"},
 {"id":"shapes[TreeNode].detail.close","rect":[1401.8,419.9,21.2,18.8],"fill":"#ffffff","border":{"style":"dotted","width":1.0,"color":"#111111"},"text":"×","font":{"size":12.0,"weight":400},"color":"#555555"},
 {"id":"shapes[TreeNode].detail.steps","rect":[1142.0,569.7,281.0,16.0],"text":"allocated at step 8","font":{"size":12.0,"weight":400},"color":"#555555"},
 {"id":"shapes[TreeNode].detail/[0]/label","rect":[1150.0,446.7,21.6,18.0],"text":"[0]","font":{"size":12.0,"weight":700},"color":"#111111"},

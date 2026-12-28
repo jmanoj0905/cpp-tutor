@@ -6,7 +6,7 @@
 {"id":"divider","rect":[720.0,36.0,6.0,864.0]},
 {"id":"vcr","rect":[0.0,828.0,719.0,72.0],"border":{"style":"dotted","width":1.0,"color":"#111111","sides":[{"style":"dotted","width":1.0,"color":"#111111"},{"style":"none","width":0.0,"color":"rgba(0, 0, 0, 0)"},{"style":"none","width":0.0,"color":"rgba(0, 0, 0, 0)"},{"style":"none","width":0.0,"color":"rgba(0, 0, 0, 0)"}]}},
 {"id":"vcr.slider","rect":[12.0,837.0,577.0,18.0]},
-{"id":"vcr.counter","rect":[599.0,837.0,108.0,18.0],"text":"Step 240 of 241","font":{"size":12.0,"weight":400},"color":"#555555"},
+{"id":"vcr.counter","rect":[599.0,837.0,108.0,18.0],"text":"Step 237 of 238","font":{"size":12.0,"weight":400},"color":"#555555"},
 {"id":"vcr.first","rect":[169.3,863.0,61.0,29.0],"fill":"#ffffff","border":{"style":"dotted","width":1.0,"color":"#111111"},"text":"First","font":{"size":13.0,"weight":400},"color":"#111111"},
 {"id":"vcr.prev","rect":[236.3,863.0,68.8,29.0],"fill":"#ffffff","border":{"style":"dotted","width":1.0,"color":"#111111"},"text":"◂ Back","font":{"size":13.0,"weight":400},"color":"#111111"},
 {"id":"vcr.next","rect":[311.1,863.0,68.8,29.0],"fill":"#111111","border":{"style":"dotted","width":1.0,"color":"#111111"},"text":"Step ▸","font":{"size":13.0,"weight":400},"color":"#ffffff"},
@@ -161,6 +161,6 @@
 {"id":"graph.node[5].order","rect":[905.51,395.55,25.2,27.0],"text":"#6","font":{"size":12.0,"weight":400},"color":"#111111"},
 {"id":"graph.node[5].dist","rect":[880.31,423.55,75.6,27.0],"text":"dist 5","font":{"size":12.0,"weight":400},"color":"#111111"},
 {"id":"graph.detail","rect":[734.0,869.5,698.0,22.5]},
-{"id":"graph.detail.text","rect":[734.0,870.5,270.0,20.0],"text":"node 2 — inspected at step 240","font":{"size":15.0,"weight":400},"color":"#111111"},
+{"id":"graph.detail.text","rect":[734.0,870.5,270.0,20.0],"text":"node 2 — inspected at step 237","font":{"size":15.0,"weight":400},"color":"#111111"},
 {"id":"graph.detail.close","rect":[1004.0,872.5,21.2,18.8],"fill":"#ffffff","border":{"style":"dotted","width":1.0,"color":"#111111"},"text":"×","font":{"size":12.0,"weight":400},"color":"#555555"}
 ]}

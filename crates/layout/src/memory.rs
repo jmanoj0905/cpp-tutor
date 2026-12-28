@@ -72,6 +72,27 @@ pub fn wrap_lines(text: &str, max_w: f32, em: f32) -> Vec<std::ops::Range<usize>
     lines
 }
 
+/// The lines of a value set `per` characters wide: broken at spaces, and a
+/// word longer than a line wherever the line ends.
+pub fn value_lines(text: &str, per: usize) -> impl Iterator<Item = &str> {
+    let per = per.max(1);
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let t = rest?;
+        let Some((cut, next)) = t.char_indices().nth(per) else {
+            rest = None;
+            return Some(t);
+        };
+        let end = if next == ' ' {
+            cut
+        } else {
+            t[..cut].rfind(' ').filter(|&at| at > 0).unwrap_or(cut)
+        };
+        rest = Some(t[end..].trim_start_matches(' ')).filter(|t| !t.is_empty());
+        Some(&t[..end])
+    })
+}
+
 /// A cell's border as the site's cascade resolves it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Border {
@@ -709,9 +730,8 @@ fn record(m: &VisualMemory, c: &Cell) -> bool {
 }
 fn plain(s: &str) -> &str {
     match s {
-        "<UNINITIALIZED>" => "not set yet",
+        "<UNINITIALIZED>" | "<UNALLOCATED>" => "not set yet",
         "<DESTROYED>" => "destroyed",
-        "<UNALLOCATED>" => "not allocated",
         _ => s,
     }
 }
@@ -1126,11 +1146,13 @@ impl Engine<'_, '_> {
         }
         Some(width)
     }
-    /// Whether `i` or something in it changed.
+    /// Whether `i` or something in it changed. What has no value yet did
+    /// not: it only came into being.
     fn touched(&self, i: u32) -> bool {
-        (self.opts.changed)(i)
-            || kids(self.m.cells.cell(i))
-                .is_some_and(|r| (r.start..r.start + r.len).any(|j| self.touched(j)))
+        let c = self.m.cells.cell(i);
+        let unset = plain(self.m.cells.get(c.display_value)) == "not set yet";
+        !unset && (self.opts.changed)(i)
+            || kids(c).is_some_and(|r| (r.start..r.start + r.len).any(|j| self.touched(j)))
     }
     /// Adds `i` and what is in it that something points at.
     fn landed(&self, i: u32, out: &mut Vec<u32>) {
@@ -1499,7 +1521,7 @@ impl Engine<'_, '_> {
         let wraps = (inner.is_some() || c.kind == Kind::Container) && vy > top && kind != "string";
         let lines = if c.kind == Kind::Reference || wraps {
             let per = (avail / (DATA_PX * k * 0.6)).floor().max(1.) as usize;
-            shown.chars().count().div_ceil(per).max(1)
+            value_lines(shown, per).count()
         } else {
             1
         };
@@ -2963,6 +2985,22 @@ pub fn layout_memory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_value_breaks_between_words() {
+        let lines = |t, per| super::value_lines(t, per).collect::<Vec<_>>();
+        assert_eq!(
+            lines("queue<TreeNode*>, 2 items, front to back", 20),
+            ["queue<TreeNode*>, 2", "items, front to back"]
+        );
+        assert_eq!(lines("vector<int>, 7 items", 20), ["vector<int>, 7 items"]);
+        assert_eq!(
+            lines("vector<int>, 7 items", 19),
+            ["vector<int>, 7", "items"]
+        );
+        // A word longer than the line is cut.
+        assert_eq!(lines("abcdefgh ij", 5), ["abcde", "fgh", "ij"]);
+        assert_eq!(lines("", 5), [""]);
+    }
     #[test]
     fn wrap_breaks_after_spaces_only() {
         let t = "__normal_iterator<int*, std::vector<int, std::allocator<int> > >";

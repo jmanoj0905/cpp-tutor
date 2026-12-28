@@ -211,3 +211,15 @@ fn a_shorter_final_trace_trims_hits_and_clamps() {
     assert_eq!(p.hits(), &[1, 2], "no hit past the end comes back");
     assert_eq!(p.dead_breakpoint_lines(), Vec::<i32>::new());
 }
+
+/// Output that does not fit starts with a whole line: it shows its end.
+#[test]
+fn output_that_is_cut_starts_with_a_whole_line() {
+    use cpp_tutor_app::views::stdout_pane::whole_lines;
+    let content = layout::shell::stdout_content_height(7);
+    let h = whole_lines(content - 11., content, 12.);
+    assert!(h <= content - 11.);
+    let lines = (h - layout::shell::stdout_content_height(0) + 8.) / 18.;
+    assert!((lines - lines.round()).abs() < 1e-3, "{lines} lines");
+    assert_eq!(whole_lines(content, content, 12.), content);
+}

@@ -108,3 +108,24 @@ fn only_what_crosses_the_view_is_found() {
     assert_eq!(find(71., 80.), 3..3);
     assert_eq!(find(-5., 500.), 0..4);
 }
+
+#[test]
+fn fit_shows_the_whole_tree_unless_it_cannot() {
+    let view = Size { w: 634., h: 620. };
+    let all = |w| Rect {
+        x: 0.,
+        y: 0.,
+        w,
+        h: 600.,
+    };
+    let c = Camera::whole(all(1_900.), view).unwrap();
+    assert!(c.zoom < READABLE_ZOOM);
+    let shown = |x: f32| (x - c.x) * c.zoom;
+    assert!(shown(0.) >= 0. && shown(1_900.) <= view.w);
+    assert_eq!(Camera::whole(all(100.), view).unwrap().zoom, 552. / 600.);
+    let c = Camera::whole(all(6_000.), view).unwrap();
+    assert!(c.zoom < layout::tree::MIN_ZOOM);
+    assert!(c.zoom_at(1.25, 0., 0.).zoom < 0.2, "zooms in step by step");
+    assert_eq!(c.zoom_at(0.8, 0., 0.).zoom, c.zoom);
+    assert_eq!(Camera::whole(all(90_000.), view), None);
+}

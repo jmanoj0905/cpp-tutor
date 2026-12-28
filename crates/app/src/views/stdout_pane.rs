@@ -80,7 +80,23 @@ pub fn region_height(
         return STDOUT_EMPTY_H;
     }
     let content = content_height(ctx, output, size, right.x, rows);
-    height(content, right.y, pinned, fixed, below)
+    let h = height(content, right.y, pinned, fixed, below);
+    if pinned.is_some() {
+        h
+    } else {
+        whole_lines(h, content, size)
+    }
+}
+
+/// `height`, less the part of a line that would show at the top when the
+/// `content` does not fit: the pane shows the end of the output.
+pub fn whole_lines(height: f32, content: f32, size: f32) -> f32 {
+    if height >= content - 0.5 {
+        return height;
+    }
+    let line = size * LINE;
+    let around = stdout_content_height(0) - 8.;
+    around + ((height - around) / line).floor().max(1.) * line
 }
 
 /// The region's height in a right column `column` high: its content held

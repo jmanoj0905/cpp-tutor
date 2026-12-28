@@ -1,6 +1,6 @@
 //! The site's `CallTreePanel`: the whole run as an SVG-like canvas inside a
 //! dotted box, panned by dragging and zoomed by the wheel or the + / −
-//! buttons. It opens fitted to the pane, and Fit brings that back; clicking a node opens its `NodeDetail`. Selection is an
+//! buttons. It opens as big as can be read, and Fit shows all of it; clicking a node opens its `NodeDetail`. Selection is an
 //! invocation, so it survives stepping.
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
@@ -34,6 +34,8 @@ pub struct State {
     /// The tree is shown as [`Camera::open`] puts it, until the user pans
     /// or zooms: the pane size it was put for, if it was already.
     fitted: Option<Option<Vec2>>,
+    /// Fit was pressed: all of the tree, however small.
+    whole: bool,
     placed: Option<Rc<Placed>>,
 }
 
@@ -101,6 +103,7 @@ impl Default for State {
             followed: None,
             tree_followed: None,
             fitted: Some(None),
+            whole: false,
             placed: None,
         }
     }
@@ -258,7 +261,9 @@ pub fn canvas(
     if state.fitted.is_some_and(|to| to != Some(view.size())) {
         let call = current.unwrap_or(0);
         let callers = std::iter::successors(tree.parent(call), |&c| tree.parent(c));
-        state.camera = Camera::open(placed.all, world(call), callers.map(world), size);
+        let whole = Camera::whole(placed.all, size).filter(|_| state.whole);
+        state.camera = whole
+            .unwrap_or_else(|| Camera::open(placed.all, world(call), callers.map(world), size));
         state.fitted = Some(Some(view.size()));
     }
     let response = ui.interact(view, Id::new("call-tree-canvas"), Sense::click_and_drag());
@@ -413,12 +418,7 @@ pub fn canvas(
     rec.node(|| "tree.zoom".into(), zoom, NodeStyle::new());
     let mut x = zoom.left();
     for (label, id, width, tip) in [
-        (
-            "Fit",
-            "tree.zoom.fit",
-            40.,
-            "Show the whole tree, or the current call if the tree is too big to read",
-        ),
+        ("Fit", "tree.zoom.fit", 40., "Show the whole tree"),
         ("+", "tree.zoom.in", 28., "Zoom in (or scroll up)"),
         ("−", "tree.zoom.out", 28., "Zoom out (or scroll down)"),
     ] {
@@ -450,6 +450,7 @@ pub fn canvas(
         if hit.clicked() {
             state.fitted = if label == "Fit" {
                 state.tree_followed = None;
+                state.whole = true;
                 ctx.request_repaint();
                 Some(None)
             } else {

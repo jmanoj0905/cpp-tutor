@@ -167,7 +167,11 @@ pub fn show(
             .as_ref()
             .map_or(0., |l| 4. + 6. + 12. + l.len() as f32 * LINE + 6.)
     };
-    let head = CLOSE.y.max(LINE);
+    let ctx = ui.ctx().clone();
+    let bold = FontSpec::new(12., 700);
+    let title_w = inner - 8. - CLOSE.x;
+    let heading = css_galley(&ctx, &title, bold, 0., LINE, T::INK, Some(title_w + 0.5));
+    let head = CLOSE.y.max(heading.size().y);
     let body: f32 = rows.iter().zip(&expansions).map(|(r, e)| row_h(r, e)).sum();
     let height = 1. + 8. + head + 4. + 1. + 6. + body + 6. + lines(&steps) * LINE + 8. + 1.;
     let r = Rect::from_min_size(
@@ -184,7 +188,6 @@ pub fn show(
         r,
         NodeStyle::new().fill(T::PANEL).border(Line::dotted(T::INK)),
     );
-    let ctx = ui.ctx().clone();
     let x = r.left() + 11.;
     let top = r.top() + 9.;
     let text =
@@ -192,19 +195,23 @@ pub fn show(
             let g = css_galley(&ctx, t, font, 0., LINE, color, wrap);
             p.galley(at + vec2(0., half_leading(&ctx, font, LINE)), g, color);
         };
-    let bold = FontSpec::new(12., 700);
     let plain = FontSpec::mono(12.);
-    let tr = Rect::from_min_size(pos2(x, top + (head - LINE) / 2.), vec2(w(&title), LINE));
-    text(&p, tr.min, &title, bold, T::INK, None);
+    let title_h = heading.size().y;
+    let tr = Rect::from_min_size(
+        pos2(x, top + (head - title_h) / 2.),
+        vec2(w(&title).min(title_w), title_h),
+    );
+    p.galley(
+        tr.min + vec2(0., half_leading(&ctx, bold, LINE)),
+        heading,
+        T::INK,
+    );
     rec.node(
         || "detail.title".into(),
         tr,
         NodeStyle::new().text(&title, bold, T::INK),
     );
-    let close = Rect::from_min_size(
-        pos2(r.right() - 11. - CLOSE.x, top + (head - CLOSE.y) / 2.),
-        CLOSE,
-    );
+    let close = Rect::from_min_size(pos2(r.right() - 11. - CLOSE.x, top), CLOSE);
     let closed = close_button(ui, rec, "detail.close".into(), close, 0);
     let rule = top + head + 4.;
     crate::theme::dots(&p, pos2(x, rule), pos2(x + inner, rule));
