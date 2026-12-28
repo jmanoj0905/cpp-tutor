@@ -339,6 +339,7 @@ impl DwarfModel {
         let lines: Vec<&str> = source.split('\n').collect();
         for v in &mut self.vars {
             if v.declared != Place::UNKNOWN {
+                v.in_for = scopes::in_for(&lines, v.declared);
                 v.declared = scopes::declaration_end(&lines, v.declared);
             }
         }
@@ -818,6 +819,7 @@ impl<'d, 'a> Builder<'d, 'a> {
             is_static,
             is_artificial,
             declared,
+            in_for: false,
         }))
     }
 

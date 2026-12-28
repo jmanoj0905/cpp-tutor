@@ -23,12 +23,27 @@ impl Place {
             ),
         }
     }
+    /// Before anything on its line.
+    pub(crate) fn line_start(self) -> Place {
+        Place(self.0 - self.column())
+    }
     fn line(self) -> u32 {
         self.0 / Self::COLUMNS
     }
     fn column(self) -> u32 {
         self.0 % Self::COLUMNS
     }
+}
+
+/// Whether the name at `at` is the first thing that a `for` declares.
+pub(super) fn in_for(lines: &[&str], at: Place) -> bool {
+    let line = lines.get(at.line().saturating_sub(1) as usize);
+    let before = line.and_then(|l| l.get(..at.column().saturating_sub(1) as usize));
+    before.is_some_and(|b| {
+        let head = b.rsplit(['{', '}', ';']).next().unwrap_or(b);
+        let mut words = head.split(|c: char| !c.is_alphanumeric() && c != '_');
+        words.any(|w| w == "for")
+    })
 }
 
 /// Where the declaration whose name is at `from` ends: at the `;` or `,`
@@ -99,6 +114,8 @@ pub struct Var {
     /// Where the program's own source declares it; the default if elsewhere.
     /// After [`super::DwarfModel::end_declarations`], where that ends.
     pub declared: Place,
+    /// Whether the head of a `for` declares it, as far as its line tells.
+    pub in_for: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

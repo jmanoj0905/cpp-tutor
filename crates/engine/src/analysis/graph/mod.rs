@@ -394,6 +394,13 @@ pub fn graph_at(s: &Session, step: usize) -> Option<GraphScene> {
     graph_as(s, step, "auto")
 }
 pub fn graph_as(s: &Session, step: usize, mode: &str) -> Option<GraphScene> {
+    // The kind that `auto` has chosen is the same picture by its own name.
+    if !s.as_site() && mode != "auto" {
+        let chosen = graph_as(s, step, "auto");
+        if let Some(g) = chosen.filter(|g| (g.kind == GraphKind::Grid) == (mode == "grid")) {
+            return Some(g);
+        }
+    }
     let mem = s.model_at(step, &mut Default::default());
     if !s.as_site() && mode == "auto" {
         let linked = || {

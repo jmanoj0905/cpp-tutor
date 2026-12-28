@@ -1294,7 +1294,7 @@ fn decode_frame<'a, 't>(
             if !dup {
                 // GCC opens a loop's scope before it declares the loop's
                 // variable. Until then the name is still the outer one's.
-                let ahead = |v: &crate::frames::FrameVar| f.progress.is_before(v.var.declared);
+                let ahead = |v: &crate::frames::FrameVar| f.progress.is_before(v.var);
                 let vi = if st.shown && !v.var.is_static && ahead(v) {
                     let outer = |&(_, w): &(usize, &crate::frames::FrameVar)| {
                         w.addr.is_some() && w.name == v.name && !w.var.is_static && !ahead(w)
@@ -1378,7 +1378,7 @@ fn decode_frame<'a, 't>(
             // holds what another one left there.
             let waits = cx.st.shown
                 && !(v.var.is_param || v.var.is_static)
-                && frame.is_some_and(|f| f.progress.is_before(v.var.declared));
+                && frame.is_some_and(|f| f.progress.is_before(v.var));
             if waits {
                 let size = cx.elem_size(v.var.ty);
                 cx.mem.blank.set((addr, addr.wrapping_add(size)));

@@ -1087,6 +1087,15 @@ fn tokens(b: &[u8], mut j: usize, toks: &[&str]) -> Option<usize> {
 /// buffer). A custom policy stays.
 pub fn write_short_type(out: &mut String, ty: &str) {
     let ty = ty.trim();
+    // `vector<string>[15]`: what comes after the type stays.
+    if let Some(end) = ty.rfind('>').filter(|_| ty.ends_with(']')) {
+        let sizes = &ty[end + 1..];
+        if sizes.trim_start().starts_with('[') {
+            write_short_type(out, &ty[..=end]);
+            out.push_str(sizes);
+            return;
+        }
+    }
     let mut head = ty;
     for scope in ["std::", "__cxx11::"] {
         head = head.strip_prefix(scope).unwrap_or(head);

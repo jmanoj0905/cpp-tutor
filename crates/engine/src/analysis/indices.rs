@@ -12,6 +12,20 @@ struct Use {
     dim: u8,
     var: String,
     offset: i64,
+    /// The loop that declares `var` ([`Loop::id`]); 0 for none.
+    of: usize,
+}
+/// A variable that the head of a `for` declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Loop {
+    /// The place of its `for` among the program's tokens.
+    id: usize,
+    var: String,
+    /// Its lines, first to last.
+    first: u32,
+    last: u32,
+    /// Its last token.
+    end: usize,
 }
 /// The lines of a function, first to last, and its uses by place.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +33,8 @@ struct Function {
     first: u32,
     last: u32,
     uses: Vec<Use>,
+    /// Outer ones first.
+    loops: Vec<Loop>,
     /// What it declares, parameters included: no global of that name.
     own: Vec<String>,
     /// It goes from `i` to `2 * i + 1`: the arrays it indexes are trees.
@@ -214,10 +230,12 @@ impl Indices {
                 };
                 if body {
                     let end = close[i];
+                    let loops = loops(&t, i..end, &close);
                     let mut f = Function {
                         first: t[k].line,
                         last: t[end].line,
-                        uses: uses(&t[i..end], i, &close),
+                        uses: uses(&t[i..end], i, &close, &loops),
+                        loops,
                         own: declared(&t[k..end]),
                         doubles: doubles(&t[i..end]),
                     };
@@ -241,6 +259,62 @@ impl Indices {
     fn at(&self, line: u32) -> Option<&Function> {
         self.0.iter().find(|f| (f.first..=f.last).contains(&line))
     }
+}
+
+impl Function {
+    /// The loop that declares the `var` that is in scope at `line`.
+    fn loop_of(&self, var: &str, line: u32) -> usize {
+        let around = |l: &&Loop| l.var == var && (l.first..=l.last).contains(&line);
+        self.loops.iter().rfind(around).map_or(0, |l| l.id)
+    }
+}
+
+/// Where the statement at `i` ends.
+fn statement_end(t: &[Token], i: usize, close: &[usize]) -> usize {
+    let mut i = i;
+    while i < t.len() {
+        match t[i].text {
+            ";" => return i,
+            "{" => return close[i],
+            "(" | "[" => i = close[i].max(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    t.len().saturating_sub(1)
+}
+
+/// The variables of the loops in `within`.
+fn loops(t: &[Token], within: std::ops::Range<usize>, close: &[usize]) -> Vec<Loop> {
+    let mut out = Vec::new();
+    for i in within {
+        if t[i].text != "for" || t.get(i + 1).is_none_or(|x| x.text != "(") {
+            continue;
+        }
+        let head = close[i + 1];
+        let end = statement_end(t, head + 1, close);
+        // Up to its first value: `int i = 0, n = 5` and `auto &x : all`.
+        let mut names = Vec::new();
+        for k in i + 3..head {
+            let name = t[k].word() && matches!(t[k + 1].text, "=" | ":" | "{");
+            let typed = t[k - 1].word() || matches!(t[k - 1].text, "&" | "*" | ">" | "&&");
+            let next = !names.is_empty() && t[k - 1].text == ",";
+            if name && (typed || next) {
+                names.push(t[k].text.to_owned())
+            }
+            if t[k].text == ";" || t[k].text == ":" {
+                break;
+            }
+        }
+        out.extend(names.into_iter().map(|var| Loop {
+            id: i,
+            var,
+            first: t[i].line,
+            last: t[end].line,
+            end,
+        }));
+    }
+    out
 }
 
 /// `int n`: a name that follows another.
@@ -271,9 +345,13 @@ fn doubles(t: &[Token]) -> bool {
 }
 
 /// The uses in `t`, which starts at token `base` of the program.
-fn uses(t: &[Token], base: usize, close: &[usize]) -> Vec<Use> {
+fn uses(t: &[Token], base: usize, close: &[usize], loops: &[Loop]) -> Vec<Use> {
     let mut out: Vec<Use> = Vec::new();
     let end = |i: usize| close[base + i] - base;
+    let of = |var: &str, i: usize| {
+        let around = |l: &&Loop| l.var == var && (l.id..=l.end).contains(&(base + i));
+        loops.iter().rfind(around).map_or(0, |l| l.id)
+    };
     for i in 1..t.len() {
         if t[i].text != "[" || !t[i - 1].word() {
             continue;
@@ -293,6 +371,7 @@ fn uses(t: &[Token], base: usize, close: &[usize]) -> Vec<Use> {
                     line: t[at].line,
                     array: t[i - 1].text.to_owned(),
                     dim,
+                    of: of(&var, at),
                     var,
                     offset,
                 })
@@ -321,6 +400,7 @@ fn uses(t: &[Token], base: usize, close: &[usize]) -> Vec<Use> {
         for u in out.iter().filter(halved) {
             ends.extend(value.iter().filter(|x| x.word()).map(|x| Use {
                 line: t[i].line,
+                of: of(x.text, i),
                 var: x.text.to_owned(),
                 ..u.clone()
             }))
@@ -453,6 +533,10 @@ pub(super) fn marks(indices: &Indices, line: i32, m: &VisualMemory, frame: usize
                 near.push(u32::MAX);
                 out.len() - 1
             });
+        // Its loop is over, or a loop inside took the name.
+        if running && f.loop_of(&u.var, line) != u.of {
+            continue;
+        }
         let value = |u: &Use| Some(integer(m, named(&u.var)?)? + u.offset);
         let rows = m.cells.cell(array).children.unwrap_or_default();
         let place = |v: Option<i64>, start: i64, r: CellRange| {
@@ -494,10 +578,9 @@ pub(super) fn marks(indices: &Indices, line: i32, m: &VisualMemory, frame: usize
             }
         }
         // `i` itself, where the function reads there; else what it reads.
-        let bare = f
-            .uses
-            .iter()
-            .any(|x| (&x.array, x.dim, &x.var, x.offset) == (&u.array, u.dim, &u.var, 0));
+        let bare = f.uses.iter().any(|x| {
+            (&x.array, x.dim, &x.var, x.of, x.offset) == (&u.array, u.dim, &u.var, u.of, 0)
+        });
         if u.offset != 0 && bare {
             continue;
         }

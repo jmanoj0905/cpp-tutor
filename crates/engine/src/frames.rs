@@ -144,17 +144,20 @@ impl fmt::Display for VarLabel<'_> {
 /// What the steps of one invocation tell about it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Progress {
-    /// The furthest place in the source it has come to.
+    /// The furthest place in the source it has come to since it last went
+    /// back, as a loop does: there, the start of the line it went back to.
     pub reached: Place,
     /// See [`Regs::saved`].
     pub saved: Option<u64>,
 }
 
 impl Progress {
-    /// Whether the declaration that ends at `end` has yet to run. False
-    /// when either is unknown.
-    pub(crate) fn is_before(&self, end: Place) -> bool {
-        self.reached != Place::UNKNOWN && self.reached <= end
+    /// Whether `var`, which is in scope, has yet to be declared, in this
+    /// round of the loop it may be in. False when that is not known. The
+    /// variable of a `for` lives on when its loop comes back to that line.
+    pub(crate) fn is_before(&self, var: &Var) -> bool {
+        let again = var.in_for && self.reached == var.declared.line_start();
+        self.reached != Place::UNKNOWN && self.reached <= var.declared && !again
     }
 }
 
@@ -518,6 +521,8 @@ struct Open {
     sp: u64,
     last: u32,
     reached: Place,
+    /// Where it was last.
+    at: Place,
     in_body: bool,
 }
 
@@ -601,13 +606,21 @@ impl CallSites {
                 } else {
                     Place::END
                 },
+                at: Place::UNKNOWN,
                 in_body: false,
             });
             self.n_calls += 1;
         }
         let o = self.open.last_mut().unwrap();
         o.last = now;
-        o.reached = o.reached.max(syms.place_at(step.ip));
+        let at = syms.place_at(step.ip);
+        if at != Place::UNKNOWN {
+            o.reached = match at < o.at && o.reached != Place::END {
+                true => at.line_start(),
+                false => o.reached.max(at),
+            };
+            o.at = at;
+        }
         if !o.in_body && syms.body_start(lo).is_none_or(|b| step.ip >= b) {
             o.in_body = true;
             if self.register.is_some() {
