@@ -114,7 +114,7 @@ export class Renderer {
     })
     if (!gl) throw new Error('no WebGL2')
     this.gl = gl
-    canvas.addEventListener('webglcontextlost', () => (this.lost = true))
+    canvas.addEventListener('webglcontextlost', this.drop)
     this.hdr = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? gl.RGBA16F : gl.RGBA8
     gl.getExtension('EXT_float_blend')
 
@@ -176,6 +176,8 @@ export class Renderer {
     this.blank = single(0)
     this.paper = single(255)
   }
+
+  private readonly drop = () => (this.lost = true)
 
   /** Resolves when the drawing programs are compiled, without a hitch. */
   async ready(): Promise<void> {
@@ -666,8 +668,14 @@ export class Renderer {
     return { sum: new Target(gl, w, h, { format: gl.RGBA32F, linear: false }), one: new Target(gl, w, h, { format: gl.RGBA16F, samples: 4, depth: true }) }
   }
 
+  /** Another one draws on the canvas from here on. */
+  retire(): void {
+    this.canvas.removeEventListener('webglcontextlost', this.drop)
+    if (!this.lost) this.release()
+  }
+
   destroy(): void {
-    this.release()
+    this.retire()
     this.gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
 }

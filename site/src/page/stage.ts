@@ -237,7 +237,7 @@ export class Stage {
     const next = new Renderer(this.canvas, quality, this.glyphs)
     this.governor.beaten = false
     await next.ready()
-    if (!this.renderer.lost) this.renderer.release()
+    this.renderer.retire()
     this.renderer = next
     next.resize(this.canvas.width, this.canvas.height)
     this.canvas.toggleAttribute('data-light', quality === LIGHT)
