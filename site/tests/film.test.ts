@@ -101,6 +101,14 @@ describe.each(cuts)('the %s film', (cut) => {
     }
   })
 
+  test('the three lines that write stay up until the last has run', () => {
+    const up = (t: number) => captions.filter((c) => t >= c.from && t < c.to).map((c) => c.code)
+    expect(up(2.5)).toEqual(['int* p = new int[3];'])
+    expect(up(3.4)).toEqual(['p[0] = 10;', 'p[1] = 20;'])
+    expect(up(4.5)).toEqual(['p[0] = 10;', 'p[1] = 20;', 'p[2] = 30;'])
+    expect(up(4.6)).toEqual([])
+  })
+
   test('each value appears after its line does, on screen', () => {
     const lines = source.split('\n').map((l) => l.trim())
     let at = -1
@@ -117,7 +125,7 @@ describe.each(cuts)('the %s film', (cut) => {
     expect(shows(line(2).from)).toEqual(['10', '20', ''])
     expect(shows(line(2).to)).toEqual(['10', '20', '30'])
     for (const n of [0, 1, 2]) {
-      const s = filmState(line(n).to, cut)
+      const s = filmState(n < 2 ? line(n + 1).from : line(n).to, cut)
       const [x, y] = project(s.shot, aspect, s.tiles[n]!.at)
       expect(Math.max(Math.abs(x), Math.abs(y))).toBeLessThan(0.8)
     }

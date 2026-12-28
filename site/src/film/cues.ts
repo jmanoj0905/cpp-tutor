@@ -14,13 +14,14 @@ export const FILM = {
 
 export interface Caption {
   from: number
+  /** Lines that go at the same time are up side by side. */
   to: number
   /** A line of programs/story.cpp. */
   code: string
 }
 export const captions: Caption[] = [
   { from: 2.3, to: 2.94, code: 'int* p = new int[3];' },
-  { from: 2.94, to: 3.36, code: 'p[0] = 10;' },
-  { from: 3.36, to: 3.78, code: 'p[1] = 20;' },
+  { from: 2.94, to: 4.6, code: 'p[0] = 10;' },
+  { from: 3.36, to: 4.6, code: 'p[1] = 20;' },
   { from: 3.78, to: 4.6, code: 'p[2] = 30;' },
 ]

@@ -612,6 +612,17 @@ html:not(.film) .skip,
     opacity 0.3s,
     translate 0.5s var(--settle);
 }
+.caption span {
+  white-space: nowrap;
+}
+.caption span + span {
+  margin-left: clamp(1ch, 2vw, 2.5ch);
+  opacity: 0;
+  transition: opacity 0.25s;
+}
+.caption span.on {
+  opacity: 1;
+}
 .reel button {
   margin-left: auto;
   pointer-events: auto;

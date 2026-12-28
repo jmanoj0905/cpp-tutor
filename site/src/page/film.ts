@@ -82,7 +82,7 @@ export class Film {
     this.turn++
     this.running = false
     clearInterval(this.timer)
-    this.say('')
+    this.say(-1)
     const from = performance.now()
     const fade = () => {
       const left = 1 - (performance.now() - from) / 260
@@ -106,7 +106,7 @@ export class Film {
     const look = () => {
       this.frame = requestAnimationFrame(look)
       const t = this.at
-      this.say(captions.find((c) => t >= c.from && t < c.to)?.code ?? '')
+      this.say(t)
       if (t >= FILM.words) this.words()
       if (t >= FILM.join || this.video.ended) this.tell({ type: 'ended' })
     }
@@ -114,10 +114,17 @@ export class Film {
     look()
   }
 
-  private say(code: string): void {
+  private say(t: number): void {
     const { caption } = this
-    caption.classList.toggle('on', !!code)
-    // The old line fades with its words in it.
-    if (code && caption.textContent !== code) caption.textContent = code
+    const now = captions.find((c) => t >= c.from && t < c.to)
+    caption.classList.toggle('on', !!now)
+    // Lines fade with their words in them.
+    if (!now) return
+    const lines = captions.filter((c) => c.to === now.to)
+    // The ones still to come have their places already, so nothing moves.
+    if (caption.firstChild?.textContent !== now.code) {
+      caption.replaceChildren(...lines.map((c) => Object.assign(document.createElement('span'), { textContent: c.code })))
+    }
+    lines.forEach((c, i) => caption.children[i]!.classList.toggle('on', t >= c.from))
   }
 }
