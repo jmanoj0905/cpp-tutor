@@ -3,8 +3,9 @@
 //!   cpp-tutor record <file> [--stdin <s>]   record a program, print its run dir
 //!   cpp-tutor gate [--group g]... [--only a,b] [--steps-only | --analyses [--kind calls|shapes|graph|heap|dp]] [--dump] [--jobs n]
 //!                                           run the equivalence gates
-//!   cpp-tutor show <file> [--step n] [--stdin <s>]
-//!                                           print one visible step's visual JSON
+//!   cpp-tutor show <file> [--step n | --all] [--stdin <s>]
+//!                                           print one visible step's visual JSON,
+//!                                           or every step's, a line each
 //!   cpp-tutor bench [--runs n] [file...]    time the old and new pipelines
 //!   cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]
 //!                                           per-stage run timeline
@@ -21,7 +22,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: cpp-tutor record <file> [--stdin <s>] [limits]\n       \
                      cpp-tutor gate [--group g]... [--only a,b] [--steps-only | --analyses [--kind calls|shapes|graph|heap|dp]] [--dump] [--jobs n]\n       \
-                     cpp-tutor show <file> [--step n] [--stdin <s>] [limits]\n       \
+                     cpp-tutor show <file> [--step n | --all] [--stdin <s>] [limits]\n       \
                      cpp-tutor bench [--runs n] [file...]\n       \
                      cpp-tutor bench --stages [--cold|--warm] [--runs n] [file...]\n       \
                      cpp-tutor bench --scale [limits] [file...]\n       \
@@ -188,7 +189,7 @@ fn cmd_gate(args: &[String]) -> ExitCode {
 
 fn cmd_show(args: &[String]) -> ExitCode {
     let mut file: Option<PathBuf> = None;
-    let (mut step, mut stdin) = (0usize, String::new());
+    let (mut steps, mut stdin) = (show::Steps::One(0), String::new());
     let mut limits = LimitArgs::default();
     let mut i = 0;
     while i < args.len() {
@@ -204,6 +205,10 @@ fn cmd_show(args: &[String]) -> ExitCode {
             }
         }
         match args[i].as_str() {
+            "--all" => {
+                steps = show::Steps::All;
+                i += 1;
+            }
             "--step" | "--stdin" => {
                 let Some(v) = args.get(i + 1) else {
                     eprintln!("{} needs a value\n{USAGE}", args[i]);
@@ -213,7 +218,7 @@ fn cmd_show(args: &[String]) -> ExitCode {
                     stdin = v.clone();
                 } else {
                     match v.parse() {
-                        Ok(n) => step = n,
+                        Ok(n) => steps = show::Steps::One(n),
                         Err(_) => {
                             eprintln!("--step needs a number\n{USAGE}");
                             return ExitCode::from(64);
@@ -243,7 +248,7 @@ fn cmd_show(args: &[String]) -> ExitCode {
             return ExitCode::from(64);
         }
     };
-    match show::show(&file, step, &stdin, &limits) {
+    match show::show(&file, steps, &stdin, &limits) {
         Ok(json) => {
             println!("{json}");
             ExitCode::SUCCESS
