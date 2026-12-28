@@ -78,9 +78,84 @@ fn push(list: &mut Vec<String>, text: String) {
     }
 }
 
+/// Members of the standard library's strings that C++20 brought.
+const STRING_20: [&str; 2] = ["starts_with", "ends_with"];
+/// Names of the library that C++20 brought, and that say so on their own.
+const NAMES_20: [&str; 14] = [
+    "ranges",
+    "ssize",
+    "erase_if",
+    "popcount",
+    "has_single_bit",
+    "bit_ceil",
+    "bit_floor",
+    "bit_width",
+    "bit_cast",
+    "countl_zero",
+    "countr_zero",
+    "midpoint",
+    "co_return",
+    "co_yield",
+];
+/// The same, but a program may well have its own: only after `std::`.
+const STD_20: [&str; 9] = [
+    "format",
+    "span",
+    "views",
+    "numbers",
+    "jthread",
+    "integral",
+    "same_as",
+    "identity",
+    "source_location",
+];
+const HEADERS_23: [&str; 4] = ["print", "generator", "flat_map", "flat_set"];
+
+/// What to say when `text`, an error or a note about C++, is about something
+/// that came after the C++17 that programs are compiled as.
+fn newer(text: &str) -> Option<String> {
+    let name = quoted(text);
+    let (name, std) = if let Some(at) = text.find("only available ") {
+        let std = ["c++20", "C++20", "c++23", "C++23"];
+        let std = std.iter().find(|s| text[at..].contains(**s))?;
+        let name = name?;
+        let name = name.strip_prefix("std::").unwrap_or(name);
+        (name.to_owned(), &std[3..])
+    } else if let Some((class, member)) = text.split_once(" has no member named ") {
+        let member = quoted(member)?;
+        // Its own class, not what it holds: `std::vector<std::set<int> >`.
+        let class = class.split_once("std::")?.1;
+        let class = class.split(['<', '’', '\'']).next()?;
+        let keyed = class.ends_with("set") || class.ends_with("map");
+        let string = class.contains("string");
+        let std = match member {
+            "contains" if keyed => "20",
+            "contains" if string => "23",
+            m if string && STRING_20.contains(&m) => "20",
+            _ => return None,
+        };
+        (member.to_owned(), std)
+    } else if let Some(header) = text.strip_suffix(": No such file or directory") {
+        HEADERS_23.contains(&header).then_some(())?;
+        (format!("<{header}>"), "23")
+    } else {
+        let missing = ["not declared", "not been declared", "not a member of ‘std’"];
+        missing.iter().any(|m| text.contains(m)).then_some(())?;
+        let name = name?;
+        let bare = name.strip_prefix("std::").unwrap_or(name);
+        let std = bare != name || text.contains("of ‘std’");
+        (NAMES_20.contains(&bare) || std && STD_20.contains(&bare)).then_some(())?;
+        (bare.to_owned(), "20")
+    };
+    Some(format!(
+        "cpp-tutor compiles C++17, and {name} needs C++{std}"
+    ))
+}
+
 /// Every error in `stderr`, for a program compiled as `source`.
 pub(crate) fn parse(stderr: &str, source: &str) -> Vec<Diagnostic> {
     let own = |file: &str| file.rsplit('/').next() == Some(source);
+    let newer = |text: &str| newer(text).filter(|_| source.ends_with(".cpp"));
     let mut out: Vec<Diagnostic> = Vec::new();
     // The program's line that led into the header now being reported.
     let mut from: Option<(u32, Option<u32>)> = None;
@@ -142,6 +217,10 @@ pub(crate) fn parse(stderr: &str, source: &str) -> Vec<Diagnostic> {
                 ..Default::default()
             };
             take_suggestion(&mut d.message, &mut d.hints);
+            // A name that looks alike is no help then.
+            if let Some(hint) = newer(&d.message) {
+                d.hints = vec![hint]
+            }
             if !own(at.file) {
                 let header = at.file.rsplit('/').next().unwrap_or(at.file);
                 d.notes.push(Note {
@@ -169,7 +248,9 @@ pub(crate) fn parse(stderr: &str, source: &str) -> Vec<Diagnostic> {
             continue;
         };
         let note = note.trim();
-        if note.starts_with("suggested alternative") {
+        if let Some(hint) = newer(note) {
+            d.hints = vec![hint];
+        } else if note.starts_with("suggested alternative") {
             alternatives = true;
             if let Some(name) = quoted(note) {
                 push(&mut d.hints, format!("did you mean {name}?"))
@@ -364,6 +445,71 @@ mod tests {
         assert_eq!(byte_of_column("ab", 1), 0);
         assert_eq!(byte_of_column("ab", 99), 2);
         assert_eq!(byte_of_column("", 5), 0);
+    }
+
+    /// GCC 13 on programs that need more than C++17.
+    #[test]
+    fn what_a_later_standard_brought_says_so() {
+        let hints = |text: &str, source: &str| {
+            let d = parse(&format!("{source}:3:5: error: {text}\n"), source);
+            d.into_iter().flat_map(|d| d.hints).collect::<Vec<_>>()
+        };
+        let set = "‘class std::unordered_set<int>’ has no member named ‘contains’";
+        let string =
+            "‘std::string’ {aka ‘class std::__cxx11::basic_string<char>’} has no member named";
+        for (text, name, std) in [
+            (set, "contains", 20),
+            (
+                "‘class std::map<int, int>’ has no member named ‘contains’",
+                "contains",
+                20,
+            ),
+            (&format!("{string} ‘starts_with’"), "starts_with", 20),
+            (
+                &format!("{string} ‘contains’; did you mean ‘c_str’?"),
+                "contains",
+                23,
+            ),
+            ("‘ranges’ has not been declared", "ranges", 20),
+            ("‘std::ranges’ has not been declared", "ranges", 20),
+            ("‘format’ is not a member of ‘std’", "format", 20),
+            (
+                "‘ssize’ was not declared in this scope; did you mean ‘size’?",
+                "ssize",
+                20,
+            ),
+            (
+                "‘using enum’ only available with ‘-std=c++20’ or ‘-std=gnu++20’",
+                "using enum",
+                20,
+            ),
+            ("print: No such file or directory", "<print>", 23),
+        ] {
+            let want = format!("cpp-tutor compiles C++17, and {name} needs C++{std}");
+            assert_eq!(hints(text, "usercode.cpp"), [want], "{text}");
+        }
+        for text in [
+            "‘struct S’ has no member named ‘contains’",
+            "‘class std::vector<std::set<int> >’ has no member named ‘contains’",
+            "‘format’ was not declared in this scope",
+            "nope.h: No such file or directory",
+        ] {
+            assert!(hints(text, "usercode.cpp").is_empty(), "{text}");
+        }
+        assert!(hints("‘ssize’ was not declared in this scope", "usercode.c").is_empty());
+    }
+
+    #[test]
+    fn a_note_about_a_later_standard_is_the_hint() {
+        let s = "usercode.cpp:1:19: error: ‘concept’ does not name a type; did you mean ‘const’?\n\
+                 usercode.cpp:1:19: note: ‘concept’ only available with ‘-std=c++20’ or ‘-fconcepts’\n\
+                 usercode.cpp:2:34: error: ‘span’ is not a member of ‘std’\n\
+                 usercode.cpp:2:34: note: ‘std::span’ is only available from C++20 onwards\n";
+        for (d, name) in parse(s, "usercode.cpp").iter().zip(["concept", "span"]) {
+            let want = format!("cpp-tutor compiles C++17, and {name} needs C++20");
+            assert_eq!(d.hints, [want]);
+            assert!(d.notes.is_empty());
+        }
     }
 
     /// What the program itself says is no error, and every error inside a

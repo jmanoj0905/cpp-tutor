@@ -89,6 +89,7 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - *graph* and *grid* in the Graph tab show the same picture as *auto* when that is what it chose.
 - Variables the compiler makes are hidden. *Show the compiler's own variables* in the command palette brings them back.
 - A recording that stops at a limit is no longer called an error, and its step count ends in `+`.
+- A compile error about something from C++20 or C++23, such as `contains` on a set, says that programs are compiled as C++17.
 
 Browser handoff and hosted distribution are specific to the web version. The new recorder still uses Linux GCC and Memcheck in Docker. Direct execution on macOS is disabled. The experimental recorder did not demonstrate full memory coverage or a hard memory cap.
 
