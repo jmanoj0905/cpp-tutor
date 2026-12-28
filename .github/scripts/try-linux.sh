@@ -5,7 +5,7 @@ set -euo pipefail
 cd /home/student
 # As private as a system makes a user's files. The pictures are for all.
 umask 077
-trap 'kill $(jobs -p) 2>/dev/null; chmod -R a+rX /tmp/out/* 2>/dev/null || true' EXIT
+trap 'kill $(jobs -p) 2>/dev/null || true; chmod -R a+rX /tmp/out/* 2>/dev/null || true' EXIT
 case $1 in
   deb) app=/usr/bin/cpp-tutor-app ;;
   wayland) app=/usr/bin/cpp-tutor-app ;;
