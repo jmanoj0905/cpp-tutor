@@ -11,9 +11,12 @@ its order of appearance: two pointers to one cell still have to agree.
 import concurrent.futures, json, os, pathlib, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+FRAME = re.compile(r"0x[0-9A-Fa-f]+_(\d+)")
 ADDRESS = re.compile(r"0x[0-9A-Fa-f]{5,}")
 # Undefined on both, but by each chip's own rules.
 SKIP = {"spin", "runaway"}
+# Half a million steps of the same few lines, 4 GB as text.
+SKIP |= {"bench_10k"}
 
 
 def programs():
@@ -41,8 +44,18 @@ def dump(out, names):
 
 
 def plain(line):
-    """A step without its addresses."""
+    """What a learner sees of a step, without its addresses."""
     seen = {}
+
+    def strip(v):
+        if isinstance(v, dict):
+            return {k: strip(x) for k, x in v.items() if k != "rawValue"}
+        return [strip(x) for x in v] if isinstance(v, list) else v
+
+    line = json.dumps(strip(json.loads(line))) if line.startswith("{") else line
+    # The stack under a function that has yet to make room is the caller's
+    # on x64, nobody's on arm64.
+    line = FRAME.sub(r"@_\1", line.replace("<UNALLOCATED>", "<UNINITIALIZED>"))
     return ADDRESS.sub(lambda m: seen.setdefault(m[0].lower(), f"@{len(seen)}"), line)
 
 

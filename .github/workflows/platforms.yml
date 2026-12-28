@@ -64,13 +64,10 @@ jobs:
         run: |
           cargo build --release --locked -p cpp-tutor-cli
           scripts/compare-chips.py dump steps
-          tar czf runs.tgz -C ~/.cache/cpp-tutor runs
       - uses: actions/upload-artifact@v4
         with:
           name: steps-${{ matrix.os }}
-          path: |
-            steps
-            runs.tgz
+          path: steps
           retention-days: 3
       # Needs a screen for the app's own window; no timings on a shared machine.
       - name: Everything, recordings included
@@ -81,11 +78,16 @@ jobs:
           xvfb-run -a -s "-screen 0 3000x2000x24" cargo test --release --locked --workspace --no-fail-fast -- --include-ignored \
             --skip gate --skip snapshot --skip improvements --skip compare_user_calls \
             --skip frames_stay_cheap 2>&1 | tee test.log
+      # To look at what one chip recorded on any computer.
+      - if: always()
+        run: find ~/.cache/cpp-tutor/runs -name run.tlog -size -4M -printf '%h\n' | tar czf test-runs.tgz -T -
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: test-${{ matrix.os }}
-          path: test.log
+          path: |
+            test.log
+            test-runs.tgz
           retention-days: 3
 
   packages:

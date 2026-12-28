@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Use an installed app as a person would, and keep what it showed.
 
-  try-app.py <app> <dir> [recorder image]
+  try-app.py <app> <dir> [recorder image | none]
 
 Opens the app, waits until Docker has the recorder image (the app downloads a
 published one), runs a program it has never seen and steps through it. The
-pictures land in <dir>. Fails when the app hangs, or records nothing.
+pictures land in <dir>. Fails when the app hangs, or records nothing. With
+`none` there is no Docker: it edits, and looks at the menus.
 """
 import os, pathlib, shutil, subprocess, sys, time
 
@@ -67,28 +68,34 @@ def main(app, folder, image="cpp-tutor-recorder:dev"):
         answer(name or command.replace(" ", "-"))
 
     answer("opened")
+    docker = image != "none"
     end = time.time() + 900
-    while subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
+    while docker and subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
         if time.time() > end:
             sys.exit(f"Docker never got {image}")
         time.sleep(5)
-    time.sleep(12)
+    time.sleep(12 if docker else 3)
     do("look", "ready")
     program = d / "program.cpp"
     program.write_text(f"// {time.time()}{PROGRAM}")
     do(f"open {program}", "open")
+    if os.name == "nt" or sys.platform == "linux":
+        # The menus in the window; a Mac has them in its menu bar.
+        do("click 120 18", "file-menu")
+        do("key Escape", "file-menu-closed")
     do("key cmd+Enter", "run")
-    time.sleep(5)
-    do("look", "recorded")
-    for _ in range(14):
-        do("key Right", "step")
+    if docker:
+        time.sleep(5)
+        do("look", "recorded")
+        for _ in range(14):
+            do("key Right", "step")
     do("key cmd+k", "palette")
     do("key Escape", "closed")
     do("quit")
     child.wait(30)
     new = runs() - before
     print(f"{count} pictures, recorded: {', '.join(sorted(new)) or 'nothing'}")
-    return 0 if new else 1
+    return 0 if new or not docker else 1
 
 
 if len(sys.argv) < 3:

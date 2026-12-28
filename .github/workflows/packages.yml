@@ -142,24 +142,17 @@ jobs:
           # Someone whose number is not the recorder's own, as on most computers.
           sudo useradd -m -u 1777 -G docker student
           sudo install -d -o student /tmp/out
-          sudo cp -r scripts dist /home/student/ && sudo chown -R student /home/student
+          sudo cp -r scripts dist /home/student/
+          chmod o+x "$HOME"
+          sudo chown -R student /home/student
       - name: The .deb on X11
-        run: >
-          sudo -iu student xvfb-run -a -s "-screen 0 1400x1000x24"
-          python3 scripts/try-app.py /usr/bin/cpp-tutor-app /tmp/out/deb "$IMAGE"
+        run: sudo -Hu student .github/scripts/try-linux.sh deb "$IMAGE"
       - name: The AppImage
         if: ${{ !cancelled() }}
-        run: >
-          sudo -iu student xvfb-run -a -s "-screen 0 1400x1000x24"
-          python3 scripts/try-app.py /home/student/dist/*.AppImage /tmp/out/appimage "$IMAGE"
+        run: sudo -Hu student .github/scripts/try-linux.sh appimage "$IMAGE"
       - name: The .deb on Wayland
         if: ${{ !cancelled() }}
-        run: |
-          sudo -iu student bash -c '
-            export XDG_RUNTIME_DIR=$(mktemp -d) WAYLAND_DISPLAY=try
-            weston --backend=headless --socket=try --width=1400 --height=1000 --idle-time=0 >/tmp/out/weston.log 2>&1 &
-            sleep 3
-            python3 scripts/try-app.py /usr/bin/cpp-tutor-app /tmp/out/wayland '"$IMAGE"
+        run: sudo -Hu student .github/scripts/try-linux.sh wayland "$IMAGE"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -207,6 +200,8 @@ jobs:
           $b.Save("$pwd\out\plain\desktop.png")
           if ($p.HasExited) { throw "it closed: $($p.ExitCode)" }
           Stop-Process $p
+      - name: Edit without Docker
+        run: python scripts/try-app.py "$APP" out/no-docker none
       - name: A Linux Docker
         id: docker
         # GitHub's ARM machines may not run WSL 2.
