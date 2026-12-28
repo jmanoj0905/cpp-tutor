@@ -25,6 +25,17 @@ pub struct ScalarDecoder;
 const DW_ATE_FLOAT: u8 = 0x04;
 const DW_ATE_SIGNED: u8 = 0x05;
 const DW_ATE_SIGNED_CHAR: u8 = 0x06;
+/// Our own: `char` where it is signed, as on amd64. It is a letter, or a
+/// number, as the unsigned `char` of arm64 is; only `signed char` is not.
+const PLAIN_CHAR: u8 = 0xff;
+
+/// `enc` of the base type `core`, telling `char` from `signed char`.
+fn encoding(m: &DwarfModel, core: TypeId, enc: u8) -> u8 {
+    match enc {
+        DW_ATE_SIGNED_CHAR if m.type_name(core) == "char" => PLAIN_CHAR,
+        _ => enc,
+    }
+}
 
 /// A decoded leaf value.
 #[derive(Debug, Clone, Copy)]
@@ -116,7 +127,7 @@ impl<'m> Leaf<'m> {
         let core = m.strip_typedefs(ty);
         let mut shown = m.type_name(ty);
         let (size, enc, is_enum) = match m.ty(core) {
-            Type::Base { size, enc, .. } => (*size, *enc, false),
+            Type::Base { size, enc, .. } => (*size, encoding(m, core, *enc), false),
             Type::Enum { size, .. } => {
                 if shown == "<anonymous>" {
                     shown = "anonymous enum";
@@ -233,6 +244,7 @@ fn leaf(b: &[u8; 16], size: u64, enc: u8) -> Val {
             4 => Val::Int(u(4) as u32 as i32 as i64),
             _ => Val::Int(u(8) as i64),
         },
+        PLAIN_CHAR => Val::Int(i64::from(b[0] as i8)),
         // unsigned, unsigned char, boolean, UTF, and the "void byte"
         _ => match size {
             1 | 2 | 4 => Val::UInt(u(size as usize)),
@@ -463,7 +475,7 @@ pub(crate) fn scalar_text(
 ) -> Option<String> {
     let core = m.strip_typedefs(ty);
     let (size, enc) = match m.ty(core) {
-        Type::Base { size, enc, .. } if (1..=8).contains(size) => (*size, *enc),
+        Type::Base { size, enc, .. } if (1..=8).contains(size) => (*size, encoding(m, core, *enc)),
         Type::Enum { size, .. } if (1..=8).contains(size) => (*size, 0),
         _ => return None,
     };
@@ -477,7 +489,6 @@ pub(crate) fn scalar_text(
     let name = m.type_name(core);
     let mut out = String::new();
     match leaf(&b, size, enc) {
-        Val::Char(c) if name == "char" => push_char(&mut out, f64::from(c)),
         Val::Char(c) => out = i64::from(c as i8).to_string(),
         val => push_shown(&mut out, name, val),
     }

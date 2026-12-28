@@ -401,7 +401,8 @@ pub fn array(cx: &mut DecodeCx, at: CellId, inf: &Info) -> bool {
 
 // ---------------------------------------------------------------- string --
 
-/// `rawCharCode`: the number in a `["C_DATA", addr, type, n]` raw value.
+/// `rawCharCode`: the number in a `["C_DATA", addr, type, n]` raw value. A
+/// byte past ASCII is negative where `char` is signed: the text is the same.
 fn raw_char_code(cx: &DecodeCx, i: CellId) -> Option<f64> {
     let Raw::Json(s) = cx.arena.cell(i).raw else {
         return None;
@@ -416,7 +417,9 @@ fn raw_char_code(cx: &DecodeCx, i: CellId) -> Option<f64> {
     if b.is_empty() || !(b[0] == b'-' || b[0].is_ascii_digit()) {
         return None;
     }
-    last.parse().ok()
+    last.parse()
+        .ok()
+        .map(|n: f64| if n < 0.0 { n + 256.0 } else { n })
 }
 
 /// `String.fromCharCode(n)`: ToUint16, one UTF-16 unit.
