@@ -1,0 +1,56 @@
+@font-face {
+  font-family: 'Tile Sans';
+  src: url('../assets/fonts/tile-sans.woff2') format('woff2');
+  font-weight: 400 650;
+  font-stretch: 100% 114%;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('../assets/fonts/mono-regular.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('../assets/fonts/mono-bold.woff2') format('woff2');
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  --sans: 'Tile Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+
+  /* The app's colours: crates/app/src/theme.rs */
+  --ink: #111111;
+  --soft: #555555;
+  --green: #2e8b3d;
+  --green-pale: #e6f1e7;
+  --red: #d6322a;
+  --red-pale: #f8dcda;
+  --blue: #2452cc;
+  --blue-pale: #dbe6ff;
+  --yellow: #f2b100;
+  --yellow-pale: #fbedc4;
+  --keyword: #8250df;
+  --type: #0e7490;
+  --number: #b35900;
+  --string: #0a7d3c;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
