@@ -35,6 +35,8 @@ enum Mode {
         set: Set,
     },
     Bench(usize),
+    /// `--drive <dir>`: see [`crate::drive`].
+    Drive(crate::drive::Drive),
     /// `--dump-scene <case-id> --out <dir> [--scale 1|2]`.
     Dump {
         case: String,
@@ -188,6 +190,8 @@ impl Automation {
             Mode::Grid(Grid::default())
         } else if has("--bench") {
             Mode::Bench(0)
+        } else if let Some(dir) = arg("--drive") {
+            Mode::Drive(crate::drive::Drive::new(&dir))
         } else if let Some(case) = arg("--dump-scene") {
             Mode::Dump {
                 case,
@@ -289,7 +293,7 @@ impl Automation {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return true;
         }
-        if !self.active() {
+        if !self.active() || matches!(self.mode, Mode::Drive(_)) {
             return false;
         }
         if self.start.elapsed() > Duration::from_secs(240) {
@@ -610,6 +614,9 @@ impl Automation {
         false
     }
     pub fn after(&mut self, ctx: &Context, s: &mut AppState, t: Instant) {
+        if let Mode::Drive(d) = &mut self.mode {
+            return d.after(ctx, s);
+        }
         if matches!(self.mode, Mode::Dump { .. }) {
             let nodes = s.scene.take();
             if let Err(e) = self.dump_frame(ctx, s, nodes) {
@@ -808,7 +815,7 @@ impl Dump {
         true
     }
 }
-fn chord(spec: &str) -> Result<(Key, Modifiers), String> {
+pub fn chord(spec: &str) -> Result<(Key, Modifiers), String> {
     let mut m = Modifiers::NONE;
     let parts: Vec<&str> = spec.split('+').collect();
     let (key, mods) = parts.split_last().ok_or("empty key")?;
@@ -832,6 +839,12 @@ fn chord(spec: &str) -> Result<(Key, Modifiers), String> {
 impl Automation {
     /// Feeds queued input to egui's raw input, one frame's worth per frame.
     pub fn raw_input(&mut self, raw: &mut RawInput) {
+        if let Mode::Drive(d) = &mut self.mode {
+            raw.events.retain(|e| !is_user_input(e));
+            raw.modifiers = Modifiers::NONE;
+            raw.events.extend(d.input().into_iter().flatten());
+            return;
+        }
         if matches!(self.mode, Mode::Dump { .. } | Mode::Shot { .. }) {
             // A dump sees only its own input: real pointer, key and text
             // events (a mouse moving over the window) would add hover state.

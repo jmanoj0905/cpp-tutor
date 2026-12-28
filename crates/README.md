@@ -247,6 +247,10 @@ heap's tree (`tree`) or a string's characters (`chars`), in its own box. Click
 to inspect without seeking; Esc closes an inspector. These choices, and the
 functions folded by hand, last until the program runs again.
 
+`cpp-tutor-app --drive <dir>` is the app for a user who only sees pictures:
+`scripts/student.py` opens it, clicks, presses keys and scrolls, and saves the
+window after each action, with what was expected of it in `<dir>/log.jsonl`.
+
 The screenshot command accepts a fixture name or source path. Steps start at
 one. Use `--view calls|log|graph` to capture the Call Tree (tree or log) or
 Graph tab instead of Memory, `--legend` to open the legend, `--window WxH`
