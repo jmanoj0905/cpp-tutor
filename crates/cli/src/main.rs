@@ -189,7 +189,7 @@ fn cmd_gate(args: &[String]) -> ExitCode {
 
 fn cmd_show(args: &[String]) -> ExitCode {
     let mut file: Option<PathBuf> = None;
-    let (mut steps, mut stdin) = (show::Steps::One(0), String::new());
+    let (mut step, mut stdin) = (Some(0), String::new());
     let mut limits = LimitArgs::default();
     let mut i = 0;
     while i < args.len() {
@@ -206,7 +206,7 @@ fn cmd_show(args: &[String]) -> ExitCode {
         }
         match args[i].as_str() {
             "--all" => {
-                steps = show::Steps::All;
+                step = None;
                 i += 1;
             }
             "--step" | "--stdin" => {
@@ -218,7 +218,7 @@ fn cmd_show(args: &[String]) -> ExitCode {
                     stdin = v.clone();
                 } else {
                     match v.parse() {
-                        Ok(n) => steps = show::Steps::One(n),
+                        Ok(n) => step = Some(n),
                         Err(_) => {
                             eprintln!("--step needs a number\n{USAGE}");
                             return ExitCode::from(64);
@@ -248,7 +248,7 @@ fn cmd_show(args: &[String]) -> ExitCode {
             return ExitCode::from(64);
         }
     };
-    match show::show(&file, steps, &stdin, &limits) {
+    match show::show(&file, step, &stdin, &limits) {
         Ok(json) => {
             println!("{json}");
             ExitCode::SUCCESS
