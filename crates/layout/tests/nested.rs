@@ -364,6 +364,44 @@ fn a_queue_turns_into_a_tree_in_its_own_box() {
     assert!(whole.bottom <= of(&l, cell(&m, "main/after")).rect.top + 0.1);
 }
 
+/// Wide items close up, and then lose their last level, before they pass the
+/// edge of their box.
+#[test]
+fn a_tree_of_wide_items_stays_in_its_box() {
+    for n in [3, 7] {
+        let item = |i: i32| Pair(vec![Int(i), Int(1_000_000 + i)]);
+        let q = List("priority_queue", (0..n).map(item).collect());
+        let m = memory(&[("main", vec![("pq", q)])]);
+        let opts = MemoryOptions {
+            tree: &|_| true,
+            ..Default::default()
+        };
+        let l = layout_memory(&m, 12., 270., &opts);
+        let whole = of(&l, cell(&m, "main/pq")).rect;
+        let shown = (0..n).filter_map(|i| l.targets.get(&cell(&m, &format!("main/pq/[{i}]"))));
+        let shown: Vec<_> = shown.collect();
+        assert_eq!(shown.len(), 3);
+        for r in shown {
+            assert!(within(r, &whole), "{r:?} in {whole:?}");
+        }
+    }
+}
+
+/// The blocks of a list that is being written belong to it before it is a
+/// variable.
+#[test]
+fn a_block_of_an_unfinished_variable_is_no_puzzle() {
+    let mut m = memory(&[("main", vec![("k", Int(2))])]);
+    (m.heap_use.ever, m.heap_use.live) = (true, 3);
+    let note = |m: &_| layout_memory(m, 12., 714., &MemoryOptions::default()).heap_note;
+    assert_eq!(note(&m), "3 blocks on the heap that nothing here points to");
+    let k = cell(&m, "main/k");
+    m.cells.cell_mut(k).display_value = m.cells.str("<UNINITIALIZED>");
+    assert_eq!(note(&m), "3 blocks on the heap that nothing here points to");
+    m.cells.cell_mut(k).ty = Some(m.cells.str("vector<int>"));
+    assert_eq!(note(&m), "3 blocks on the heap, not in a variable yet");
+}
+
 #[test]
 fn a_big_tree_shows_the_levels_that_fit() {
     let q = List("priority_queue", (0..200).map(Int).collect());

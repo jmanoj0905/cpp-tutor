@@ -774,13 +774,26 @@ fn function(m: &VisualMemory, f: &engine::model::VisualFrame) -> String {
     engine::names::call(m.cells.get(f.name), "")
 }
 /// Why the heap has nothing of its own to draw.
-fn heap_note(h: engine::model::HeapUse, ended: bool) -> String {
+fn heap_note(m: &VisualMemory, ended: bool) -> String {
+    let h = m.heap_use;
+    // What a `{…}` puts on the heap is there before its variable is.
+    let unfinished = || {
+        let owns = |c: &Cell| {
+            let ty = c.ty.map_or("", |t| m.cells.get(t));
+            c.kind != Kind::Scalar || ty.contains('<') || ty.contains("string")
+        };
+        let waits = |c: &Cell| plain(m.cells.get(c.display_value)) == "not set yet" && owns(c);
+        let last = m.frames.last();
+        last.is_some_and(|f| m.cells.cells(f.cells).iter().any(waits))
+    };
     match (h.ever, h.live, h.live.saturating_sub(h.inlined)) {
         (false, ..) if ended => "Nothing was put on the heap".into(),
         (false, ..) => "Nothing on the heap yet".into(),
         (_, 0, _) => "Everything on the heap was freed".into(),
         (_, _, n) if ended && n > 0 => leaked(n),
         (_, _, 0) => "Heap data is shown inside its containers".into(),
+        (_, _, 1) if unfinished() => "1 block on the heap, not in a variable yet".into(),
+        (_, _, n) if unfinished() => format!("{n} blocks on the heap, not in a variable yet"),
         (_, _, 1) => "1 block on the heap that nothing here points to".into(),
         (_, _, n) => format!("{n} blocks on the heap that nothing here points to"),
     }
@@ -861,7 +874,8 @@ fn value(out: &mut String, m: &VisualMemory, c: &Cell, step: &dyn Fn(u32) -> Opt
                     .map(|s| m.cells.get(s))
                     .unwrap_or("array")
             };
-            out.push_str(ty);
+            let ty = engine::decode::stl::pretty_type(ty);
+            engine::decode::stl::write_short_type(out, &ty);
             if dv.starts_with("array[") {
                 out.push_str(&dv[5..]);
             } else {
@@ -1362,12 +1376,19 @@ impl Engine<'_, '_> {
             })
             .collect();
         let n = sizes.len();
-        let place =
-            |n: usize| crate::heap_tree::layout_heap_tree(&sizes[..n], gap, 14. * k, 4. * k);
+        let place = |n: usize| {
+            let with = |gap| crate::heap_tree::layout_heap_tree(&sizes[..n], gap, 14. * k, 4. * k);
+            Some(with(gap))
+                .filter(|g| g.width <= w)
+                .unwrap_or_else(|| with(4. * k))
+        };
         let (mut shown, mut g) = (n, None);
         if !(self.opts.expanded)(i) {
-            // Three levels always show, however narrow the box is.
+            // Three levels, or two in a narrow box, show at least.
             shown = 7.min(n);
+            if shown > 3 && place(shown).width > w {
+                shown = 3
+            }
             while shown < n {
                 let more = (2 * shown + 1).min(n);
                 let next = place(more);
@@ -2869,7 +2890,7 @@ pub fn layout_memory(
     e.out.ended = opts.ended;
     let empty = m.heap.len == 0 && opts.shapes.is_empty() && opts.shapes_off.is_empty();
     if empty {
-        e.out.heap_note = heap_note(m.heap_use, opts.ended);
+        e.out.heap_note = heap_note(m, opts.ended);
     } else if opts.ended {
         let left = m.heap_use.live.saturating_sub(m.heap_use.inlined);
         if left > 0 {
