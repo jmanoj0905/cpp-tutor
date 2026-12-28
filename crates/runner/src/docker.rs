@@ -87,6 +87,7 @@ impl WarmContainer {
             scratch.file_name().unwrap().to_string_lossy()
         ));
         fs::create_dir(&ctl)?;
+        super::platform::share_dir(&ctl)?;
         fs::write(ctl.join("stdin"), "")?;
         let name = format!(
             "cpp-tutor-recorder-warm-{}-{}",
@@ -449,9 +450,9 @@ impl WarmContainer {
                 && !final_dir.exists()
                 && super::platform::publish_open(&dir, &final_dir).is_ok()
             {
-                if !dir.exists() {
-                    dir = final_dir;
-                }
+                // On Windows its files have both names now.
+                let _ = fs::remove_dir_all(&dir);
+                dir = final_dir;
             } else if live.pump.is_none() && final_dir.join(super::STATUS_FILE).is_file() {
                 let _ = fs::remove_dir_all(&dir);
                 dir = final_dir;

@@ -233,6 +233,17 @@ pub(crate) fn share_file(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Lets the recorder's user look into a shared folder, as [`share_file`] does.
+pub(crate) fn share_dir(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
 /// `-v` for a folder. SELinux keeps a container out of one that is not
 /// labelled for it; where there is no SELinux, `Z` does nothing.
 pub(crate) fn mount(host: &Path, guest: &str, read_only: bool) -> String {
