@@ -42,6 +42,16 @@ describe('how the page opens', () => {
     expect(screen(run(over, { type: 'ready' }))).toBe('world')
   })
 
+  test('its last picture is the landing, and goes when the visitor goes on', () => {
+    const over = run(film, tick(10), { type: 'ended' }, { type: 'away' })
+    expect(screen(over)).toBe('pictures')
+    expect(screen(run(over, { type: 'ready' }))).toBe('world')
+    // Nothing to do with a film that still plays, or a world that is there.
+    expect(run(film, { type: 'away' })).toBe(film)
+    const there = run(film, { type: 'ready' }, { type: 'ended' }, { type: 'away' })
+    expect([there.phase, screen(there)]).toEqual(['page', 'world'])
+  })
+
   test('whoever skips sees the landing at once', () => {
     expect(screen(run(film, { type: 'skip' }))).toBe('pictures')
     expect(screen(run(film, { type: 'ready' }, { type: 'skip' }))).toBe('world')
@@ -56,7 +66,7 @@ describe('how the page opens', () => {
   })
 
   test('every signal in every state is safe, and the page stays the page', () => {
-    const all: Signal[] = [tick(3), { type: 'skip' }, { type: 'refused' }, { type: 'ended' }, { type: 'ready' }, { type: 'lost' }]
+    const all: Signal[] = [tick(3), { type: 'skip' }, { type: 'refused' }, { type: 'ended' }, { type: 'away' }, { type: 'ready' }, { type: 'lost' }]
     for (const a of all)
       for (const b of all)
         for (const c of all) {

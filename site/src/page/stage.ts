@@ -94,6 +94,7 @@ export class Stage {
     await quiet()
     // A dark beat, where threads glow, with the window in it.
     await renderer.warm({ ...worldAt(5, 1), slab: worldAt(12, 1).slab })
+    if (renderer.lost) throw new Error('The graphics card went away at once.')
     return new Stage(canvas, renderer, glyphs)
   }
 

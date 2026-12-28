@@ -31,6 +31,17 @@ const over = once()
 /** The visitor goes on, by skipping it or by scrolling, and is not kept waiting. */
 const hurry = once()
 let raised = false
+/** Seconds that the live world may take once the film is over. */
+const LATE = 12
+/** Waits while the page can be seen: in a tab that nobody looks at, little gets done. */
+const seconds = (n: number) =>
+  new Promise<void>((done) => {
+    const clock = setInterval(() => {
+      if (document.hidden || --n > 0) return
+      clearInterval(clock)
+      done()
+    }, 1000)
+  })
 
 let state = opening({ still: html.classList.contains('still'), seen: !html.classList.contains('film'), elsewhere: scrollY > 2 })
 let stage: Stage | null = null
@@ -39,6 +50,7 @@ let rests: Rest[] = [[0, 0]]
 let arrived = false
 
 const words = new Words(beats)
+const place = $('[data-player]')
 const film = new Film($('.world video'), $('.caption'), tell, () => {
   if (arrived) return
   arrived = true
@@ -90,11 +102,13 @@ function tone(u: number): string {
 function update(): void {
   scrolled = scrollY
   const u = clockAt(rests, scrolled)
+  if (u > 0.3) tell({ type: 'away' })
   words.show(state.phase === 'film' && !arrived ? null : u, tall.matches)
   dress(tone(u))
   html.classList.toggle('away', u > 0.5)
   // The window and the player pass under the bar.
   html.classList.toggle('under', u > (tall.matches ? 12.35 : 12.9) && u < 13.85)
+  if (u >= 13) place.classList.remove('behind')
   stage?.to(u)
   // The film brings its own sound, up to the page's words.
   sound?.day(state.phase === 'film' && !arrived ? null : (html.dataset.tone as Tone))
@@ -171,23 +185,26 @@ async function raise(): Promise<void> {
   raised = true
   const after = state.phase === 'film'
   const quiet = () => (film.running ? over.done : undefined)
+  const wanted = () => state.world !== 'none'
+  /** Once the film is over: that needs none of it. */
+  const give = (why: unknown) => void (state.phase === 'film' ? over.done : Promise.resolve()).then(() => wanted() && pictures(why))
+  const coming = import('./page/stage').then(({ Stage }) => Stage.open($('.world canvas'), quiet))
+  const late = (after ? over.done : Promise.resolve())
+    .then(() => seconds(LATE))
+    .then(() => Promise.reject(new Error(`Nothing after ${LATE} seconds.`)))
   try {
-    const { Stage } = await import('./page/stage')
-    stage = await Stage.open($('.world canvas'), quiet)
+    stage = await Promise.race([coming, late])
   } catch (e) {
-    console.warn('The page goes on with still pictures.', e)
-    tell({ type: 'lost' })
+    give(e)
+    // Should it come after all, it goes again.
+    coming.then((s) => s.destroy(), () => {})
     return
   }
+  if (!wanted()) return pictures()
   stage.panel = panel
   stage.words = room
   stage.share = () => screenBox.clientHeight / $('.world canvas').clientHeight
-  stage.gone = () => {
-    console.warn('The page goes on with still pictures: the graphics card is gone.')
-    stage?.destroy()
-    stage = null
-    tell({ type: 'lost' })
-  }
+  stage.gone = () => give('The graphics card is gone.')
   stage.drawn = (u, world) => {
     place.classList.toggle('behind', !tall.matches && u < HANDED_OVER && u > 12)
     if (loud) sound?.drawn(world)
@@ -199,7 +216,18 @@ async function raise(): Promise<void> {
   tell({ type: 'ready' })
 }
 
-const place = $('[data-player]')
+/** Goes on with still pictures instead of the live world. */
+function pictures(why?: unknown): void {
+  if (why) console.warn('The page goes on with still pictures:', why)
+  stage?.destroy()
+  stage = null
+  tell({ type: 'skip' })
+  tell({ type: 'lost' })
+}
+// Asked for while the page is open.
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+calm.addEventListener('change', () => calm.matches && state.world !== 'none' && pictures())
+
 /** Where on the screen the player is: the app's window lands on it. */
 function panel(): Panel {
   const b = place.getBoundingClientRect()

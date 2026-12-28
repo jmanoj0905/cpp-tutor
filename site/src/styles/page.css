@@ -556,7 +556,7 @@ html:not(.live) :is(.world, .reel, .sound, .replay, .moving),
   margin-top: 28px;
   transition: opacity 0.22s;
 }
-.behind {
+.live .behind {
   opacity: 0;
   pointer-events: none;
 }

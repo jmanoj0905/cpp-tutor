@@ -250,6 +250,31 @@ check('film: it does not wait for the live world for ever', { film: true, before
   yes(at < 3500, `It started after ${Math.round(at)} ms`)
 })
 
+check('film: when the live world never comes, the page goes on with still pictures', { film: true, before: late(40000), until: 'commit', quiet: /still pictures/ }, async (page) => {
+  await started(page)
+  await filmOver(page)
+  const screen = () => page.evaluate(() => document.querySelector('.world').dataset.screen)
+  equal(await screen(), 'film', 'Its last picture is the landing')
+  await to(page, 'int')
+  await upOn(page, 'int')
+  equal(await screen(), 'pictures', 'Its last picture, further on')
+  await page.waitForSelector('html.still', { timeout: 14000, state: 'attached' })
+  equal(await page.evaluate(() => Math.abs(document.querySelector('[data-beat=int]').getBoundingClientRect().top) < 3), true, 'The place')
+  yes(await page.locator('[data-beat=int] picture img').isVisible(), 'There is no picture')
+  // Should it come after all, nobody wants it any more.
+  await page.waitForResponse(/page\/stage\.ts|assets\/stage/, { timeout: 40000 })
+  await page.waitForTimeout(3000)
+  equal(await page.evaluate(() => [document.documentElement.className.includes('still'), document.querySelector('.world').dataset.world]), [true, 'none'], 'It stays so')
+})
+
+const NO_3D = (page) => page.addInitScript(() => { const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, ...a) { return kind === 'webgl2' ? null : get.call(this, kind, ...a) } })
+check('film: it plays, and leaves still pictures, where WebGL 2 does not work', { film: true, before: NO_3D, quiet: /still pictures|WebGL/i }, async (page) => {
+  await filmAt(page, 9)
+  equal((await now(page)).film, true, 'The film')
+  await page.waitForSelector('html.still:not(.film)', { timeout: 4000, state: 'attached' })
+  yes(await page.locator('#top picture img').isVisible(), 'There is no picture')
+})
+
 for (const [shape, options] of [['wide', {}], ['a wide window', { size: [1700, 700] }], ['tall', { size: [390, 844], isMobile: true, hasTouch: true, deviceScaleFactor: 3 }]])
   check(`film, ${shape}: the caret blinks while the first picture is held`, { film: true, before: late(60000), until: 'commit', ...options }, async (page) => {
     const caret = page.locator('.caret')
@@ -539,11 +564,28 @@ check('still pictures for whoever wants less motion', { film: true, reducedMotio
   equal(await page.evaluate(() => Math.abs(document.querySelector('#download').getBoundingClientRect().top) < 3), true, 'The link to the download')
 })
 
+check('still pictures as soon as less motion is asked for, in the film', { film: true }, async (page) => {
+  await filmAt(page, 0.5)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.waitForSelector('html.still:not(.film)', { timeout: 1000, state: 'attached' })
+  await page.waitForFunction(() => document.querySelector('.world video').paused, null, { timeout: 2000 })
+  await pictures(page)
+})
+
+check('still pictures as soon as less motion is asked for, on the page', { path: '#shapes' }, async (page) => {
+  await live(page)
+  await upOn(page, 'nodes')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.waitForSelector('html.still', { timeout: 1000, state: 'attached' })
+  equal(await page.evaluate(() => Math.abs(document.querySelector('[data-beat=nodes]').getBoundingClientRect().top) < 3), true, 'The place')
+  await pictures(page)
+})
+
 check('still pictures without WebGL 2', { film: true, before: (page) => page.addInitScript(() => { delete window.WebGL2RenderingContext }) }, pictures)
 
 check('still pictures when WebGL 2 is there but does not work', {
   quiet: /still pictures|WebGL/i,
-  before: (page) => page.addInitScript(() => { const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, ...a) { return kind === 'webgl2' ? null : get.call(this, kind, ...a) } }),
+  before: NO_3D,
 }, async (page) => {
   await page.waitForSelector('html.still', { state: 'attached' })
   await pictures(page)
@@ -644,6 +686,28 @@ check('graphics that stay away leave still pictures, at the same place', { path:
   await page.waitForSelector('html.still', { timeout: 9000, state: 'attached' })
   equal(await page.evaluate(() => Math.abs(document.querySelector('[data-beat=nodes]').getBoundingClientRect().top) < 3), true, 'The place')
   await pictures(page)
+})
+
+check('graphics that go away while the window lands leave the player', { quiet: /CONTEXT_LOST|context lost|still pictures/i }, async (page) => {
+  await live(page)
+  await to(page, 'window')
+  await upOn(page, 'window')
+  await player(page)
+  const hidden = () => page.evaluate(() => getComputedStyle(document.querySelector('[data-player]')).opacity === '0')
+  // Half way to the player, which waits behind the window.
+  for (let i = 0; i < 40 && !(await hidden()); i++) {
+    await page.mouse.wheel(0, 40)
+    await page.waitForTimeout(80)
+  }
+  equal(await hidden(), true, 'The player waits')
+  await lose(page, false)
+  await to(page, 'try')
+  await page.waitForTimeout(600)
+  equal(await hidden(), false, 'The player is hidden while nobody knows')
+  await page.waitForSelector('html.still', { timeout: 9000, state: 'attached' })
+  equal(await hidden(), false, 'The player is hidden for good')
+  await page.getByRole('button', { name: 'Step →' }).click()
+  equal(await step(page), 'Step 11 of 11', 'After a click on Step')
 })
 
 // The words
