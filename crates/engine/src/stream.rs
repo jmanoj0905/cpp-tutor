@@ -250,7 +250,8 @@ impl<'s> ModelStream<'s> {
         self.usable(k)
             && own_step(b)
             && s.same_scope_between(self.slots[k].row, i)
-            && stack_floor(s.trace(), a.raw as usize) == stack_floor(s.trace(), b.raw as usize)
+            && stack_floor(s.trace(), a.raw as usize, false)
+                == stack_floor(s.trace(), b.raw as usize, false)
     }
 
     /// Brings the current slot's model up to row `i`; false when that takes
@@ -315,7 +316,7 @@ impl<'s> ModelStream<'s> {
         let (a, b) = (s.row(slot.row), s.row(i));
         let keep = a.frames.same_callers(&b.frames);
         let mut ends = [a, b]
-            .map(|r| stack_floor(s.trace(), r.raw as usize))
+            .map(|r| stack_floor(s.trace(), r.raw as usize, false))
             .into_iter();
         let clear = ends.all(|end| log.clear_of(keep, end));
         drop(log);

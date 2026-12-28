@@ -881,15 +881,25 @@ fn red_zone(arch: Arch) -> u64 {
 /// Memcheck makes bytes below SP (minus the amd64 red zone)
 /// unaddressable. At a `ret` the epilogue has already popped the returning
 /// frame, but today's return point showed that frame as it was just before
-/// its epilogue, so a `ret` step keeps the previous step's lower SP. The
+/// its epilogue, so a `ret` step keeps the previous step's lower SP. For the
+/// memory view, and always on amd64, where each pop is a step, it keeps the
+/// SP the epilogue began with. The
 /// popped bytes' data and validity are still those from before the pop:
 /// the recorder saves the validity of stack that dies and logs it for
 /// lines re-emitted after the pop (recorder patch, "Dying stack").
-pub(crate) fn stack_floor(trace: &Trace, i: usize) -> u64 {
+pub(crate) fn stack_floor(trace: &Trace, i: usize, shown: bool) -> u64 {
     let s = trace.step(i);
     let mut sp = s.sp;
     if s.flags & FLAG_RET != 0 && i > 0 {
         sp = sp.min(trace.step(i - 1).sp);
+        let pops = shown || trace.arch() == Arch::Amd64;
+        for j in (0..i - 1).rev().take_while(|_| pops) {
+            let s = trace.step(j);
+            if s.sp >= sp || s.flags & FLAG_RET != 0 {
+                break;
+            }
+            sp = s.sp;
+        }
     }
     sp.wrapping_sub(red_zone(trace.arch()))
 }
@@ -964,7 +974,7 @@ impl StepDecoder {
             sites,
         } = inp;
         let raw = row.raw as usize;
-        let floor = stack_floor(trace, raw);
+        let floor = stack_floor(trace, raw, shown);
         let load_frames = |step: usize, view: &MemoryView| {
             if !indexed {
                 return frames_at(trace, model, syms, sites, step, view);
@@ -1130,7 +1140,7 @@ impl StepDecoder {
                     registry: &self.registry,
                     st,
                     source: Source::Stack,
-                    stack_floor: callee.map_or(floor, |o| stack_floor(trace, o.0 as usize)),
+                    stack_floor: callee.map_or(floor, |o| stack_floor(trace, o.0 as usize, shown)),
                     collect_heap: false,
                 };
                 cx.temporary(i, t, ty);
@@ -1223,7 +1233,7 @@ fn decode_frames<'t, 'm>(
     load: impl Fn(usize, &MemoryView) -> SmallVec<[Frame<'m>; 16]>,
 ) -> (Vec<VisualFrame>, Option<Other<'m, 'm>>, bool) {
     let Inputs { trace, model, .. } = inp;
-    let floor = stack_floor(trace, row.raw as usize);
+    let floor = stack_floor(trace, row.raw as usize, st.shown);
     let n = row.frames.len();
     let mut vframes = Vec::with_capacity(n);
     let mut other: Option<Other> = None;
@@ -1241,9 +1251,11 @@ fn decode_frames<'t, 'm>(
             other = Some((src, view, frames));
         }
         let (mem, frame, floor) = match &other {
-            Some((_, view, frames)) if !own => {
-                (view, frames.get(k), stack_floor(trace, src as usize))
-            }
+            Some((_, view, frames)) if !own => (
+                view,
+                frames.get(k),
+                stack_floor(trace, src as usize, st.shown),
+            ),
             _ => (mem, frames.get(k), floor),
         };
         as_named &= frame.is_some_and(|f| f.is(key));
