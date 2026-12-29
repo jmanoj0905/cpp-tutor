@@ -5,13 +5,13 @@ const repoUrl = 'https://github.com/jmanoj0905/cpp-tutor'
 // Release sizes in bytes. Zero blocks publishing. Remove a row to omit a build.
 // The first format for each system and chip is the one on the button.
 const builds = [
-  { system: 'Windows', chip: 'x64', suffix: 'windows-x64-setup.exe', bytes: 7_042_627 },
-  { system: 'Windows', chip: 'ARM', suffix: 'windows-arm64-setup.exe', bytes: 6_778_317 },
-  { system: 'Linux', chip: 'x64', suffix: 'linux-x64.deb', bytes: 6_202_272 },
-  { system: 'Linux', chip: 'x64', suffix: 'linux-x64.AppImage', bytes: 8_305_144 },
-  { system: 'Linux', chip: 'ARM', suffix: 'linux-arm64.deb', bytes: 5_881_870 },
-  { system: 'Linux', chip: 'ARM', suffix: 'linux-arm64.AppImage', bytes: 7_846_408 },
-  { system: 'Mac', chip: 'Apple silicon', suffix: 'arm64.dmg', bytes: 9_113_458 },
+  { system: 'Windows', chip: 'x64', suffix: 'windows-x64-setup.exe', bytes: 7_048_591 },
+  { system: 'Windows', chip: 'ARM', suffix: 'windows-arm64-setup.exe', bytes: 6_784_441 },
+  { system: 'Linux', chip: 'x64', suffix: 'linux-x64.deb', bytes: 6_210_068 },
+  { system: 'Linux', chip: 'x64', suffix: 'linux-x64.AppImage', bytes: 8_313_336 },
+  { system: 'Linux', chip: 'ARM', suffix: 'linux-arm64.deb', bytes: 5_882_626 },
+  { system: 'Linux', chip: 'ARM', suffix: 'linux-arm64.AppImage', bytes: 7_854_600 },
+  { system: 'Mac', chip: 'Apple silicon', suffix: 'arm64.dmg', bytes: 9_127_116 },
 ]
 
 export function downloads(version: string) {
