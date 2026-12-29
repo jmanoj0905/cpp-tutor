@@ -4,7 +4,7 @@ A Rust desktop visualizer for C17 and C++17, for Windows, Linux and Apple Silico
 
 ## Install
 
-Pick the file for your computer from [Releases](https://github.com/jmanoj0905/cpp-tutor/releases). Windows and Linux are in the newest pre-release.
+Pick the file for your computer from [Releases](https://github.com/jmanoj0905/cpp-tutor/releases).
 
 | Computer | File | Also needs |
 |---|---|---|
