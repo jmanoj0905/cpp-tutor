@@ -55,7 +55,7 @@ pub fn strip(
     rec.node(
         || id.into(),
         r,
-        NodeStyle::new().sides(none, none, Line::dotted(T::INK), none),
+        NodeStyle::new().sides(none, none, Line::dotted(T::ink()), none),
     );
     let pairs: Vec<_> = items.iter().map(|t| (t.1, t.3)).collect();
     let rects = geo::tabs(at.x, at.y, &pairs);
@@ -69,19 +69,23 @@ pub fn strip(
             .on_hover_text(*tip);
         // `:hover` and `[aria-selected]` read ink; the rest ink-soft.
         let color = if *selected || response.hovered() {
-            T::INK
+            T::ink()
         } else {
-            T::INK_SOFT
+            T::ink_soft()
         };
         let g = css_galley(ui.ctx(), label, font, 0., 16., color, None);
         let lead = half_leading(ui.ctx(), font, 16.);
         p.galley(tab.min + vec2(geo::TAB_PAD_X, 4. + lead), g, color);
-        let edge = if *selected { T::BLUE } else { T::TRANSPARENT };
+        let edge = if *selected {
+            T::blue()
+        } else {
+            T::transparent()
+        };
         if *selected {
             p.rect_filled(
                 Rect::from_min_max(pos2(tab.left(), tab.bottom() - 2.), tab.max),
                 0.,
-                T::BLUE,
+                T::blue(),
             );
         }
         rec.node(
@@ -93,8 +97,12 @@ pub fn strip(
         );
         if *dot {
             let d = er(geo::tab_dot(tr, label));
-            p.circle_filled(d.center(), geo::DOT / 2., T::YELLOW);
-            rec.node(|| format!("{tid}.dot"), d, NodeStyle::new().fill(T::YELLOW));
+            p.circle_filled(d.center(), geo::DOT / 2., T::yellow());
+            rec.node(
+                || format!("{tid}.dot"),
+                d,
+                NodeStyle::new().fill(T::yellow()),
+            );
         }
         if response.clicked() {
             clicked = Some(i)
@@ -110,12 +118,12 @@ fn notice(ui: &mut Ui, rec: &mut SceneRecorder, strip: Rect, tabs_end: f32, what
     let (text, color, tip) = match what {
         Notice::Analysing => (
             "Analysing…",
-            T::INK_SOFT,
+            T::ink_soft(),
             "Looking for linked shapes, graphs and tables. You can step through the program meanwhile.",
         ),
         Notice::Failed => (
             "Analysis failed",
-            T::RED,
+            T::red(),
             "Shapes, graphs and tables are not available for this run.",
         ),
     };
@@ -144,7 +152,7 @@ fn notice(ui: &mut Ui, rec: &mut SceneRecorder, strip: Rect, tabs_end: f32, what
 /// Why the recording ends before the program, in a column `width` wide.
 fn limit_text(ctx: &Context, label: &str, width: f32) -> Arc<Galley> {
     let font = FontSpec::mono(12.);
-    css_galley(ctx, label, font, 0., 18., T::INK, Some(width - 24.))
+    css_galley(ctx, label, font, 0., 18., T::ink(), Some(width - 24.))
 }
 
 /// Stdout, the UB panel, the tabs and the panel below them.
@@ -216,15 +224,15 @@ pub fn right_column(
     if let Some(label) = label {
         // Not an error: the program may be right, and only long.
         let rect = Rect::from_min_size(pos2(right.left(), top), vec2(right.width(), limit_h));
-        ui.painter().rect_filled(rect, 0., T::NOTICE);
+        ui.painter().rect_filled(rect, 0., T::notice());
         let g = limit_text(ctx, label, right.width());
-        ui.painter().galley(rect.min + vec2(12., 6.), g, T::INK);
+        ui.painter().galley(rect.min + vec2(12., 6.), g, T::ink());
         s.scene.node(
             || "limit".into(),
             rect,
             NodeStyle::new()
-                .fill(T::NOTICE)
-                .text(label, FontSpec::mono(12.), T::INK),
+                .fill(T::notice())
+                .text(label, FontSpec::mono(12.), T::ink()),
         );
         top = rect.bottom();
     }

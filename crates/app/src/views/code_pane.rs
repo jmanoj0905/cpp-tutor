@@ -51,11 +51,11 @@ impl Marks {
     /// `.cm-just-executed`, as the cascade orders them.
     fn fill(&self, i: i32) -> Option<Color32> {
         if !self.trace && self.cursor == Some(i) {
-            Some(T::ACTIVE_LINE)
+            Some(T::active_line())
         } else if self.errors.contains(&i) {
-            Some(T::ERROR_LINE)
+            Some(T::error_line())
         } else if self.trace && self.just == Some(i) {
-            Some(T::JUST_EXECUTED)
+            Some(T::just_executed())
         } else {
             None
         }
@@ -156,7 +156,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
     let pane = ui.max_rect();
     state
         .scene
-        .node(|| "code".into(), pane, NodeStyle::new().fill(T::PANEL));
+        .node(|| "code".into(), pane, NodeStyle::new().fill(T::panel()));
     let lines = state.source.split('\n').count();
     let g = geo::gutter(px, lines);
     let folds = geo::fold_lines(&state.source);
@@ -240,8 +240,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             let (changed, out) = ui
                 .scope(|ui| {
                     let v = ui.visuals_mut();
-                    v.selection.bg_fill = T::SELECTION;
-                    v.text_cursor.stroke = Stroke::new(1., T::CARET);
+                    v.selection.bg_fill = T::selection();
+                    v.text_cursor.stroke = Stroke::new(1., T::caret());
                     editor.edit(
                         ui,
                         &mut state.source,
@@ -280,7 +280,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             (out.galley, out.galley_pos)
         } else {
             ui.allocate_rect(Rect::from_min_size(o, vec2(width, height)), Sense::hover());
-            ui.painter().galley(text_at, galley.clone(), T::INK);
+            ui.painter().galley(text_at, galley.clone(), T::ink());
             (galley, text_at)
         };
         let src = &state.source;
@@ -309,9 +309,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 let r = Rect::from_min_max(r0.min, pos2(r1.right(), r0.bottom()));
                 let active = k == editor.find.active.min(matches - 1);
                 let c = if active {
-                    T::FIND_ACTIVE
+                    T::find_active()
                 } else {
-                    T::FIND_MATCH
+                    T::find_match()
                 };
                 tints.push(Shape::rect_filled(r, 0., c));
                 if active && editor.find.reveal {
@@ -324,9 +324,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         if focused && editor.model.sel.is_empty() {
             if let Some(m) = edit::bracket_marks(src, editor.model.sel.head) {
                 let c = if m.matched {
-                    T::MATCHING_BRACKET
+                    T::matching_bracket()
                 } else {
-                    T::NONMATCHING_BRACKET
+                    T::nonmatching_bracket()
                 };
                 for at in std::iter::once(m.start).chain(m.end) {
                     // A bracket inside a fold has no glyph of its own.
@@ -366,9 +366,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 || format!("code.placeholder[{i}]"),
                 r,
                 NodeStyle::new()
-                    .fill(T::PANEL)
-                    .border(Line::dotted(T::INK))
-                    .text("\u{2026}", FontSpec::mono(px), T::INK_SOFT),
+                    .fill(T::panel())
+                    .border(Line::dotted(T::ink()))
+                    .text("\u{2026}", FontSpec::mono(px), T::ink_soft()),
             );
         }
         if let Some((f, _)) = unfold {
@@ -388,19 +388,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         for &i in &shown {
             let p = ui.painter();
             if marks.errors.contains(&i) {
-                p.rect_filled(bar(i), 0., T::RED);
+                p.rect_filled(bar(i), 0., T::red());
             } else if state.player.breakpoints.contains(&i) {
                 if dead.contains(&i) {
                     // `opacity: 0.75` over the white pane.
-                    p.rect_filled(row(i), 0., T::PANEL.gamma_multiply(0.25));
-                    p.rect_filled(bar(i), 0., T::INK_SOFT.gamma_multiply(0.75));
+                    p.rect_filled(row(i), 0., T::panel().gamma_multiply(0.25));
+                    p.rect_filled(bar(i), 0., T::ink_soft().gamma_multiply(0.75));
                 } else {
-                    p.rect_filled(bar(i), 0., T::BLUE);
+                    p.rect_filled(bar(i), 0., T::blue());
                 }
             }
             // A breakpoint there still has its dot.
             if matches!(marks.tag(i), Some(Tag::Next | Tag::RanNext | Tag::End)) {
-                ui.painter().rect_filled(bar(i), 0., T::INK);
+                ui.painter().rect_filled(bar(i), 0., T::ink());
             }
         }
         if state.scene.recording() {
@@ -412,7 +412,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 let mut style = NodeStyle::new();
                 style.fill = marks.fill(i);
                 if !text.trim().is_empty() {
-                    style = style.text(text, FontSpec::mono(px), T::INK);
+                    style = style.text(text, FontSpec::mono(px), T::ink());
                 }
                 let is_dead = dead.contains(&i);
                 if is_dead {
@@ -425,10 +425,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     state.scene.node(
                         || format!("code.line[{i}].inset"),
                         bar(i),
-                        NodeStyle::new().fill(T::RED),
+                        NodeStyle::new().fill(T::red()),
                     );
                 } else if is_dead {
-                    let mut style = NodeStyle::new().fill(T::INK_SOFT);
+                    let mut style = NodeStyle::new().fill(T::ink_soft());
                     style.opacity = 0.75;
                     state
                         .scene
@@ -437,14 +437,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                     state.scene.node(
                         || format!("code.breakpoint[{i}]"),
                         bar(i),
-                        NodeStyle::new().fill(T::BLUE),
+                        NodeStyle::new().fill(T::blue()),
                     );
                 }
                 if matches!(marks.tag(i), Some(Tag::Next | Tag::RanNext | Tag::End)) {
                     state.scene.node(
                         || format!("code.next[{i}]"),
                         bar(i),
-                        NodeStyle::new().fill(T::INK),
+                        NodeStyle::new().fill(T::ink()),
                     );
                 }
             }
@@ -454,7 +454,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
         let left = clip.left();
         let strip = Rect::from_min_max(pos2(left, clip.top()), pos2(left + g.width, clip.bottom()));
         ui.painter()
-            .rect_filled(strip.with_max_x(strip.right() - 1.), 0., T::CODE_BG);
+            .rect_filled(strip.with_max_x(strip.right() - 1.), 0., T::code_bg());
         dots(
             ui.painter(),
             pos2(strip.right() - 1., strip.top()),
@@ -464,9 +464,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
             || "code.gutters".into(),
             // As tall as the document (CodeMirror's gutters scroll with it).
             Rect::from_min_size(pos2(pane.left(), o.y), vec2(g.width, height)),
-            NodeStyle::new().fill(T::CODE_BG).sides(
+            NodeStyle::new().fill(T::code_bg()).sides(
                 Line::NONE,
-                Line::dotted(T::INK),
+                Line::dotted(T::ink()),
                 Line::NONE,
                 Line::NONE,
             ),
@@ -488,10 +488,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState, editor: &mut Editor) {
                 let (x, y, r) = geo::dot(left, top(i), px);
                 let at = pos2(x, y);
                 if dead.contains(&i) {
-                    let line = Stroke::new(1., T::INK_SOFT);
+                    let line = Stroke::new(1., T::ink_soft());
                     ui.painter().circle_stroke(at, r, line);
                 } else {
-                    ui.painter().circle_filled(at, r, T::BLUE);
+                    ui.painter().circle_filled(at, r, T::blue());
                 }
             }
             // Where the code ends, on the screen.
@@ -647,14 +647,14 @@ fn dark_tip(ctx: &Context, rec: &mut SceneRecorder, at: Rect, lines: &[String], 
         .constrain_to(screen)
         .show(ctx, |ui| {
             let frame = Frame::new()
-                .fill(T::INK)
+                .fill(T::ink())
                 .inner_margin(Margin::symmetric(8, 5));
             frame.show(ui, |ui| {
                 ui.set_max_width(520.);
                 ui.spacing_mut().item_spacing.y = 2.;
                 for (k, text) in lines.iter().enumerate() {
                     let font = FontSpec::mono(12.);
-                    let line = RichText::new(text).font(font.id()).color(T::WHITE);
+                    let line = RichText::new(text).font(font.id()).color(T::on_ink());
                     let shown = ui.add(Label::new(line).selectable(false));
                     // Its first frame only takes its measure, out of sight.
                     if ui.is_sizing_pass() {
@@ -663,7 +663,9 @@ fn dark_tip(ctx: &Context, rec: &mut SceneRecorder, at: Rect, lines: &[String], 
                     rec.node(
                         || format!("{id}[{k}]"),
                         shown.rect,
-                        NodeStyle::new().fill(T::INK).text(text, font, T::WHITE),
+                        NodeStyle::new()
+                            .fill(T::ink())
+                            .text(text, font, T::on_ink()),
                     );
                 }
             })
@@ -676,17 +678,17 @@ fn tag_box(ui: &Ui, state: &mut AppState, tag: Tag, right: f32, top: f32, px: f3
     let (x, y, w, h) = tag.rect(right, top, px);
     let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
     let (fill, color) = match tag {
-        Tag::Ran => (T::PANEL, T::GREEN),
-        Tag::Next | Tag::RanNext | Tag::End => (T::INK, T::WHITE),
-        Tag::Error => (T::RED, T::WHITE),
+        Tag::Ran => (T::panel(), T::green()),
+        Tag::Next | Tag::RanNext | Tag::End => (T::ink(), T::on_ink()),
+        Tag::Error => (T::red(), T::on_ink()),
     };
     let font = FontSpec::new(geo::TAG_PX, 700);
     let p = ui.painter();
     p.rect_filled(r, 0., fill);
     let mut style = NodeStyle::new().fill(fill).text(tag.text(), font, color);
     if tag == Tag::Ran {
-        dotted_in(p, r, T::GREEN);
-        style = style.border(Line::dotted(T::GREEN));
+        dotted_in(p, r, T::green());
+        style = style.border(Line::dotted(T::green()));
     }
     css_text(p, pos2(x + 5., y), tag.text(), font, 0., h, color, None);
     state
@@ -716,7 +718,7 @@ fn gutter_row(
         p.rect_filled(
             Rect::from_min_size(pos2(left, top), vec2(g.width - 1., lh)),
             0.,
-            T::ACTIVE_LINE,
+            T::active_line(),
         );
     }
     // The exec gutter: the error cross wins, then the ink next-line arrow,
@@ -729,18 +731,18 @@ fn gutter_row(
             Align2::CENTER_CENTER,
             geo::CROSS,
             font.id(),
-            T::RED,
+            T::red(),
         );
         state.scene.node(
             || "code.marker.error".into(),
             r,
-            NodeStyle::new().text(geo::CROSS, font, T::RED),
+            NodeStyle::new().text(geo::CROSS, font, T::red()),
         );
     } else if marks.trace && (marks.next == Some(i) || marks.just == Some(i)) {
         let (id, color) = if marks.next == Some(i) {
-            ("code.marker.next", T::INK)
+            ("code.marker.next", T::ink())
         } else {
-            ("code.marker.prev", T::GREEN)
+            ("code.marker.prev", T::green())
         };
         let font = FontSpec::new(geo::ARROW_PX, 700);
         let (x, y, w, h) = geo::arrow_box(left, top, px);
@@ -760,9 +762,9 @@ fn gutter_row(
     }
     let (label, current) = geo::line_label(i, marks.current(), marks.relative);
     let (font, color) = if current {
-        (FontSpec::new(px, 700), T::INK)
+        (FontSpec::new(px, 700), T::ink())
     } else {
-        (FontSpec::mono(px), T::GUTTER)
+        (FontSpec::mono(px), T::gutter())
     };
     let cell = Rect::from_min_size(pos2(left + g.exec, top), vec2(g.numbers, lh));
     // Right-aligned inside the padding 0 4px 0 6px.
@@ -780,7 +782,7 @@ fn gutter_row(
     if state.scene.recording() {
         let mut style = NodeStyle::new().text(&label, font, color);
         if !marks.trace && marks.cursor == Some(i) {
-            style.fill = Some(T::ACTIVE_LINE)
+            style.fill = Some(T::active_line())
         }
         state
             .scene
@@ -804,13 +806,13 @@ fn gutter_row(
         font,
         0.,
         lh,
-        T::INK_SOFT,
+        T::ink_soft(),
         None,
     );
     state.scene.node(
         || format!("code.fold[{i}]"),
         r,
-        NodeStyle::new().text(mark, font, T::INK_SOFT),
+        NodeStyle::new().text(mark, font, T::ink_soft()),
     );
     ui.interact(r, ui.id().with(("fold", i)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)

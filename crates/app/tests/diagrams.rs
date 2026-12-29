@@ -651,10 +651,10 @@ fn the_memory_legend_speaks_as_the_view_does() {
             _ => None,
         })
     };
-    assert_eq!(sample("0x0 null"), Some(Theme::INK));
-    assert_eq!(sample("freed"), Some(Theme::RED));
-    assert_eq!(sample("unknown"), Some(Theme::RED));
-    assert_eq!(sample("not set yet"), Some(Theme::GUTTER), "faint");
+    assert_eq!(sample("0x0 null"), Some(Theme::ink()));
+    assert_eq!(sample("freed"), Some(Theme::red()));
+    assert_eq!(sample("unknown"), Some(Theme::red()));
+    assert_eq!(sample("not set yet"), Some(Theme::gutter()), "faint");
 }
 
 /// Stepping to a line out of sight brings it, and the line that just ran,

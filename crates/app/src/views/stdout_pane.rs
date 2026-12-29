@@ -29,7 +29,7 @@ fn lines(ctx: &Context, output: &str, size: f32, width: f32) -> usize {
         font,
         0.,
         size * LINE,
-        Theme::INK,
+        Theme::ink(),
         Some(width - 24.),
     )
     .rows
@@ -142,7 +142,7 @@ pub fn show(
 ) {
     let r = ui.max_rect();
     let p = ui.painter();
-    p.rect_filled(r, 0., Theme::CODE_BG);
+    p.rect_filled(r, 0., Theme::code_bg());
     dots(
         p,
         pos2(r.left(), r.bottom() - 1.),
@@ -151,10 +151,10 @@ pub fn show(
     rec.node(
         || "stdout".into(),
         r,
-        NodeStyle::new().fill(Theme::CODE_BG).sides(
+        NodeStyle::new().fill(Theme::code_bg()).sides(
             Line::NONE,
             Line::NONE,
-            Line::dotted(Theme::INK),
+            Line::dotted(Theme::ink()),
             Line::NONE,
         ),
     );
@@ -168,13 +168,13 @@ pub fn show(
             font,
             0.,
             r.height() - 1.,
-            Theme::INK_SOFT,
+            Theme::ink_soft(),
             None,
         );
         rec.node(
             || "stdout.title".into(),
             r,
-            NodeStyle::new().text(text, font, Theme::INK_SOFT),
+            NodeStyle::new().text(text, font, Theme::ink_soft()),
         );
         return;
     }
@@ -188,13 +188,13 @@ pub fn show(
         font,
         1.,
         11. * LINE,
-        Theme::STDOUT_TITLE,
+        Theme::stdout_title(),
         None,
     );
     rec.node(
         || "stdout.title".into(),
         title_box,
-        NodeStyle::new().text(title, font, Theme::STDOUT_TITLE),
+        NodeStyle::new().text(title, font, Theme::stdout_title()),
     );
     let pre = Rect::from_min_max(
         pos2(r.left(), title_box.bottom()),
@@ -213,7 +213,7 @@ pub fn show(
         rec.node(
             || "stdout.text".into(),
             pre,
-            NodeStyle::new().text(&shown, FontSpec::mono(size), Theme::INK),
+            NodeStyle::new().text(&shown, FontSpec::mono(size), Theme::ink()),
         );
         return;
     }
@@ -225,7 +225,7 @@ pub fn show(
         FontSpec::mono(size),
         0.,
         size * LINE,
-        Theme::INK,
+        Theme::ink(),
         Some(pre.width() - 24.),
     );
     let tall = galley.size().y + 16.;
@@ -247,7 +247,7 @@ pub fn show(
     followed(ui, output.len(), tall, pre.height(), shown.state.offset.y);
     let mut style = NodeStyle::new();
     if !output.trim().is_empty() {
-        style = style.text(output, FontSpec::mono(size), Theme::INK);
+        style = style.text(output, FontSpec::mono(size), Theme::ink());
     }
     rec.node(|| "stdout.text".into(), pre, style);
 }
@@ -279,7 +279,7 @@ fn show_big(ui: &mut Ui, output: &dyn OutputText, size: f32, rows: &OutputRows) 
             FontSpec::mono(size),
             0.,
             size * LINE,
-            Theme::INK,
+            Theme::ink(),
             None,
         );
         // From the pane's own corner: a row's place in millions of rows

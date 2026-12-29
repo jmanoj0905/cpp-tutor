@@ -2,7 +2,7 @@
 //! white text for the one to press; the other way round under the pointer.
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
-    theme::{css_text, dotted_in, Theme as T},
+    theme::{css_text, dotted_in, is_dark, Theme as T},
 };
 use eframe::egui::*;
 
@@ -49,14 +49,16 @@ pub fn show(
         .on_hover_text(tip);
     let hot = look.enabled && response.hovered();
     let alpha = if look.enabled { 1. } else { 0.35 };
-    let (fill, ink) = if hot != look.solid {
-        (T::INK, T::WHITE)
+    // A faded solid button hides its own label in dark: it goes hollow there.
+    let hollow = !look.enabled && is_dark();
+    let (fill, ink) = if hot != look.solid && !hollow {
+        (T::ink(), T::on_ink())
     } else {
-        (T::PANEL, T::INK)
+        (T::panel(), T::ink())
     };
     let p = ui.painter();
     p.rect_filled(r, 0., fill.gamma_multiply(alpha));
-    dotted_in(p, r, T::INK.gamma_multiply(alpha));
+    dotted_in(p, r, T::ink().gamma_multiply(alpha));
     let font = FontSpec::mono(13.);
     let w = label.chars().count() as f32 * 13. * 0.6;
     let at = r.center() - vec2(w, LINE) / 2.;
@@ -72,7 +74,7 @@ pub fn show(
     );
     let mut style = NodeStyle::new()
         .fill(fill)
-        .border(Line::dotted(T::INK))
+        .border(Line::dotted(T::ink()))
         .text(label, font, ink);
     style.opacity = alpha;
     rec.node(|| id.into(), r, style);

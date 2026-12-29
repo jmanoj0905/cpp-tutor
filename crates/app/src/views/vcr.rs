@@ -43,7 +43,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     s.scene.node(
         || "vcr".into(),
         r,
-        NodeStyle::new().sides(Line::dotted(T::INK), Line::NONE, Line::NONE, Line::NONE),
+        NodeStyle::new().sides(Line::dotted(T::ink()), Line::NONE, Line::NONE, Line::NONE),
     );
     let counter = vcr::counter_text(index, n, more_after(s));
     let message = notice(s);
@@ -94,11 +94,11 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         .enumerate()
     {
         let m = rect(vcr::mark(i, n, v.slider));
-        p.rect_filled(m, 0., T::INK_SOFT);
+        p.rect_filled(m, 0., T::ink_soft());
         s.scene.node(
             || format!("vcr.mark[{i}]"),
             m,
-            NodeStyle::new().fill(T::INK_SOFT),
+            NodeStyle::new().fill(T::ink_soft()),
         );
     }
     // One tick a pixel at most: a breakpoint in a loop can be hit at every
@@ -115,20 +115,20 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             next + 1
         };
         let t = rect(vcr::tick_on(i, n, v.slider));
-        p.rect_filled(t, 0., T::BLUE);
+        p.rect_filled(t, 0., T::blue());
         s.scene.node(
             || format!("vcr.tick[{i}]"),
             t,
-            NodeStyle::new().fill(T::BLUE),
+            NodeStyle::new().fill(T::blue()),
         );
     }
     // The thumb is the input's own pseudo-element on the site, so the web
     // scene has no node for it; `vcr.slider` stands for the whole input.
-    p.rect_filled(rect(vcr::thumb(index, n, v.slider)), 0., T::INK);
+    p.rect_filled(rect(vcr::thumb(index, n, v.slider)), 0., T::ink());
 
     let font = FontSpec::mono(12.);
     let at = rect(v.counter);
-    css_text(&p, at.min, &counter, font, 0., 18., T::INK_SOFT, None);
+    css_text(&p, at.min, &counter, font, 0., 18., T::ink_soft(), None);
     // The site shows the recording time only on the Visualize button while
     // it runs; here it stays one hover away.
     let took = s.elapsed.at(std::time::Instant::now()).as_secs_f32();
@@ -137,13 +137,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     s.scene.node(
         || "vcr.counter".into(),
         at,
-        NodeStyle::new().text(&counter, font, T::INK_SOFT),
+        NodeStyle::new().text(&counter, font, T::ink_soft()),
     );
 
     // `.bp-dead-notice`: ink on the notice yellow, padding 4px 8px.
     if let (Some(message), Some(box_)) = (&message, v.notice) {
         let b = rect(box_);
-        p.rect_filled(b, 0., T::NOTICE);
+        p.rect_filled(b, 0., T::notice());
         css_text(
             &p,
             b.min + vec2(8., 4.),
@@ -151,13 +151,15 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             font,
             0.,
             18.,
-            T::INK,
+            T::ink(),
             Some(b.width() - 16.),
         );
         s.scene.node(
             || "vcr.notice".into(),
             b,
-            NodeStyle::new().fill(T::NOTICE).text(message, font, T::INK),
+            NodeStyle::new()
+                .fill(T::notice())
+                .text(message, font, T::ink()),
         );
     }
 

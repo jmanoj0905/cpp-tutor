@@ -275,7 +275,7 @@ fn cursor_line_is_tinted_while_editing() {
     let mut h = Harness::new("int a;\nint b;\n");
     h.cursor(8);
     let nodes = h.frame(vec![]);
-    let tint = Some(css(Theme::ACTIVE_LINE));
+    let tint = Some(css(Theme::active_line()));
     assert_eq!(node(&nodes, "code.line[2]").unwrap().fill, tint);
     assert_eq!(node(&nodes, "code.gutter[2]").unwrap().fill, tint);
     assert_eq!(node(&nodes, "code.line[1]").unwrap().fill, None);
@@ -304,7 +304,7 @@ fn trace_mode_locks_the_editor_and_drops_the_cursor_line() {
     assert!(nodes
         .iter()
         .filter(|n| n.id.starts_with("code.line["))
-        .all(|n| n.fill != Some(css(Theme::ACTIVE_LINE))));
+        .all(|n| n.fill != Some(css(Theme::active_line()))));
     // Back: editable again, the same code, the cursor where it was.
     h.frame(vec![key(Key::E, CMD)]);
     assert!(h.s.editable());
@@ -382,4 +382,48 @@ fn another_program_starts_without_input() {
     h.s.stdin = "1 2".into();
     h.s.intend(cpp_tutor_app::files::Intent::Example(0));
     assert_eq!(h.s.stdin, "");
+}
+
+/// A change of theme recolours the code already on screen, at once.
+#[test]
+fn the_code_takes_the_colours_of_a_new_theme() {
+    use cpp_tutor_app::theme::{Palette, DARK, LIGHT};
+    let mut h = Harness::new("int main() { return 0; }\n");
+    let mut colours = |id: &str| {
+        h.s.menu(id);
+        h.frame(vec![]);
+        let g = h.editor.galley_shown().expect("the code is drawn");
+        let sections = &g.job.sections;
+        sections.iter().map(|s| s.format.color).collect::<Vec<_>>()
+    };
+    let has = |c: &[Color32], p: &Palette| c.contains(&p.keyword) && c.contains(&p.ink);
+    let dark = colours("theme-dark");
+    assert!(has(&dark, &DARK) && !has(&dark, &LIGHT));
+    let light = colours("theme-light");
+    assert!(has(&light, &LIGHT) && !has(&light, &DARK));
+}
+
+/// egui makes its picture of the glyphs anew for another theme. The code is
+/// laid out again with it, or it would draw pieces of other letters.
+#[test]
+fn the_code_keeps_its_letters_in_a_new_theme() {
+    let mut h = Harness::new("int main() { return 0; }\n");
+    cpp_tutor_app::theme::install(&h.ctx);
+    for id in ["theme-light", "theme-dark", "theme-system", "theme-light"] {
+        h.s.menu(id);
+        for _ in 0..4 {
+            h.frame(vec![]);
+        }
+        let shown = h.editor.galley_shown().unwrap().clone();
+        // Laid out now; the width keeps egui from handing out one it has.
+        let mut job = (*shown.job).clone();
+        job.wrap.max_width = 9999.;
+        let fresh = h.ctx.fonts_mut(|f| f.layout_job(job));
+        let glyphs = |g: &Galley| -> Vec<_> {
+            let rows = g.rows.iter().flat_map(|r| r.glyphs.clone());
+            rows.map(|g| (g.chr, g.uv_rect.min, g.uv_rect.max))
+                .collect()
+        };
+        assert_eq!(glyphs(&shown), glyphs(&fresh), "{id}");
+    }
 }

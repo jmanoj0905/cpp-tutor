@@ -1,4 +1,4 @@
-use cpp_tutor_app::scene::{FontSpec, Line, NodeStyle, SceneRecorder};
+use cpp_tutor_app::scene::{css, FontSpec, Line, NodeStyle, SceneRecorder};
 use cpp_tutor_app::theme::Theme;
 use eframe::egui::{pos2, Rect};
 use layout::scene::{BorderStyle, Scene};
@@ -16,7 +16,7 @@ fn recorder_off_records_nothing() {
     s.node(
         || panic!("the id closure must not run when off"),
         r(0., 0., 10., 10.),
-        NodeStyle::new().fill(Theme::INK),
+        NodeStyle::new().fill(Theme::ink()),
     );
     assert!(s.take().is_empty());
 }
@@ -28,10 +28,10 @@ fn recorder_on_keeps_order() {
     s.node(
         || "topbar.run".into(),
         r(1.004, 2.006, 30.333, 20.),
-        NodeStyle::new().border(Line::dotted(Theme::INK)).text(
+        NodeStyle::new().border(Line::dotted(Theme::ink())).text(
             "  STOP \n now ",
             FontSpec::mono(12.),
-            Theme::BLUE,
+            Theme::blue(),
         ),
     );
     // Scrolled out of its viewport: left out.
@@ -46,11 +46,11 @@ fn recorder_on_keeps_order() {
     let run = &nodes[1];
     assert_eq!(run.rect, [1., 2.01, 30.33, 20.]);
     assert_eq!(run.text.as_deref(), Some("STOP now"));
-    assert_eq!(run.color.as_deref(), Some("#2452cc"));
+    assert_eq!(run.color, Some(css(Theme::blue())));
     let b = run.border.as_ref().unwrap();
     assert_eq!(
         (b.style, b.width, b.color.as_str()),
-        (BorderStyle::Dotted, 1., "#111111")
+        (BorderStyle::Dotted, 1., css(Theme::ink()).as_str())
     );
     assert_eq!(nodes[2].rect, [0., 90., 10., 20.]);
     assert!(s.take().is_empty(), "take drains");

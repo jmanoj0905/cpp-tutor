@@ -54,13 +54,13 @@ fn er(at: Pos2, r: layout::Rect) -> Rect {
 pub fn show(ui: &mut Ui, rect: Rect, d: &UbDiagnosis, step: usize, rec: &mut SceneRecorder) {
     let l = layout(d, rect.width(), step);
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    p.rect_filled(rect, 0., T::PANEL);
-    let red = Line::solid(3., T::RED);
-    let dot = Line::dotted(T::INK);
+    p.rect_filled(rect, 0., T::panel());
+    let red = Line::solid(3., T::red());
+    let dot = Line::dotted(T::ink());
     rec.node(
         || "ub".into(),
         rect,
-        NodeStyle::new().fill(T::PANEL).sides(dot, dot, dot, red),
+        NodeStyle::new().fill(T::panel()).sides(dot, dot, dot, red),
     );
     // `.ub-panel { overflow: auto }` once `max-height: 40%` cuts it short.
     let scroll = super::panels::scroll_offset(
@@ -106,7 +106,7 @@ pub fn show(ui: &mut Ui, rect: Rect, d: &UbDiagnosis, step: usize, rec: &mut Sce
         bold,
         0.48,
         18.,
-        T::RED,
+        T::red(),
         false,
     );
     if let (Some(a), Some(r)) = (address.as_deref(), l.address) {
@@ -118,7 +118,7 @@ pub fn show(ui: &mut Ui, rect: Rect, d: &UbDiagnosis, step: usize, rec: &mut Sce
             FontSpec::mono(11.),
             0.,
             16.5,
-            T::INK_SOFT,
+            T::ink_soft(),
             false,
         );
     }
@@ -130,7 +130,7 @@ pub fn show(ui: &mut Ui, rect: Rect, d: &UbDiagnosis, step: usize, rec: &mut Sce
         FontSpec::mono(11.),
         0.,
         16.5,
-        T::INK_SOFT,
+        T::ink_soft(),
         false,
     );
     text(
@@ -141,7 +141,7 @@ pub fn show(ui: &mut Ui, rect: Rect, d: &UbDiagnosis, step: usize, rec: &mut Sce
         FontSpec::mono(12.),
         0.,
         12. * 1.45,
-        T::INK,
+        T::ink(),
         true,
     );
     text(
@@ -152,30 +152,30 @@ pub fn show(ui: &mut Ui, rect: Rect, d: &UbDiagnosis, step: usize, rec: &mut Sce
         FontSpec::mono(12.),
         0.,
         12. * 1.45,
-        T::INK_SOFT,
+        T::ink_soft(),
         true,
     );
     let detail = er(at, l.detail);
-    inner.rect_filled(detail, 0., T::CODE_BG);
-    dotted_in(&inner, detail, T::INK);
+    inner.rect_filled(detail, 0., T::code_bg());
+    dotted_in(&inner, detail, T::ink());
     let g = css_galley(
         &ctx,
         &d.detail,
         FontSpec::mono(11.),
         0.,
         16.5,
-        T::INK,
+        T::ink(),
         Some(detail.width() - 18.),
     );
     let lead = crate::theme::half_leading(&ctx, FontSpec::mono(11.), 16.5);
-    inner.galley(detail.min + vec2(9., 6. + lead), g, T::INK);
+    inner.galley(detail.min + vec2(9., 6. + lead), g, T::ink());
     rec.node(
         || "ub.detail".into(),
         detail,
         NodeStyle::new()
-            .fill(T::CODE_BG)
-            .border(Line::dotted(T::INK))
-            .text(&d.detail, FontSpec::mono(11.), T::INK),
+            .fill(T::code_bg())
+            .border(Line::dotted(T::ink()))
+            .text(&d.detail, FontSpec::mono(11.), T::ink()),
     );
     text(
         rec,
@@ -185,14 +185,14 @@ pub fn show(ui: &mut Ui, rect: Rect, d: &UbDiagnosis, step: usize, rec: &mut Sce
         FontSpec::mono(11.),
         0.,
         11. * 1.45,
-        T::INK_SOFT,
+        T::ink_soft(),
         true,
     );
     // The border over the content.
-    dotted_in(&p, rect.shrink(0.), T::INK);
+    dotted_in(&p, rect.shrink(0.), T::ink());
     p.rect_filled(
         Rect::from_min_size(rect.min, vec2(3., rect.height())),
         0.,
-        T::RED,
+        T::red(),
     );
 }

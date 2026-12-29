@@ -40,6 +40,15 @@ pub enum LineNumbers {
     #[default]
     Absolute,
 }
+/// The colours: dark unless chosen otherwise, `System` as the system has it.
+#[derive(Default, Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
 #[derive(Default, Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
 pub enum RecorderKind {
     #[default]
@@ -85,6 +94,7 @@ const RECENT_FILES: usize = 6;
 pub struct Settings {
     pub font_size: FontSize,
     pub line_numbers: LineNumbers,
+    pub theme: ThemeChoice,
     /// The code's share of the window's width.
     pub split: f32,
     /// The output's share of the right column, once dragged.
@@ -123,6 +133,7 @@ impl Default for Settings {
         Self {
             font_size: FontSize::M,
             line_numbers: LineNumbers::default(),
+            theme: ThemeChoice::default(),
             split: 0.5,
             output_split: None,
             heap_split: None,

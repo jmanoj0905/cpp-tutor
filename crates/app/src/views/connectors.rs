@@ -28,9 +28,9 @@ pub fn paint(painter: &egui::Painter, edges: &[Edge], k: f32, selected: &dyn Fn(
     for edge in edges {
         let (w, o) = look(edge, k, selected(edge));
         let color = if edge.resolved {
-            Theme::BLUE
+            Theme::blue()
         } else {
-            Theme::RED
+            Theme::red()
         }
         .gamma_multiply(o);
         let stroke = Stroke::new(w, color);
@@ -72,9 +72,9 @@ pub fn record(
         let source = path(edge.from_cell);
         let target = edge.to_cell.map(&path);
         let mut style = NodeStyle::new().border(if edge.resolved {
-            Line::solid(w, Theme::BLUE)
+            Line::solid(w, Theme::blue())
         } else {
-            Line::dashed(w, Theme::RED)
+            Line::dashed(w, Theme::red())
         });
         style.text = target.as_deref();
         style.opacity = o;

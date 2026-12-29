@@ -148,6 +148,7 @@ fn shortcuts(ctx: &Context, s: &mut AppState, editor: &Editor) {
     }
 }
 pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
+    crate::theme::apply(ctx, s.settings.theme);
     if s.ask.is_some() {
         ask::keys(ctx, s)
     } else {
@@ -162,7 +163,7 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
     window_title(ctx, s);
     s.rendered = false;
     CentralPanel::default()
-        .frame(Frame::NONE.fill(T::PANEL))
+        .frame(Frame::NONE.fill(T::panel()))
         .show(ctx, |ui| {
             let r = ui.max_rect();
             if s.overlay() {
@@ -178,9 +179,9 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                 // A download is progress, not an error: there is nothing to retry.
                 let waiting = matches!(status, EnvStatus::Downloading { .. });
                 let (fill, ink) = if waiting {
-                    (T::NOTICE, T::INK)
+                    (T::notice(), T::ink())
                 } else {
-                    (T::ERROR_BG, T::RED)
+                    (T::error_bg(), T::red())
                 };
                 let bar = Rect::from_min_size(area.min, vec2(area.width(), 45.));
                 ui.painter().rect_filled(bar, 0., fill);
@@ -260,18 +261,18 @@ pub fn show(ctx: &Context, s: &mut AppState, editor: &mut Editor) {
                     );
                     rec.node(id("status"), body.max_rect(), NodeStyle::new());
                     let (stage, kept) = rec.keep(stage);
-                    let shown = body.label(RichText::new(stage).monospace().color(T::BLUE));
+                    let shown = body.label(RichText::new(stage).monospace().color(T::blue()));
                     rec.node(
                         id("status.title"),
                         shown.rect,
-                        NodeStyle::new().text(kept.as_deref().unwrap_or(""), mono, T::BLUE),
+                        NodeStyle::new().text(kept.as_deref().unwrap_or(""), mono, T::blue()),
                     );
                     let hint = "Press Esc to cancel.";
                     let shown = body.label(hint);
                     rec.node(
                         id("status.hint"),
                         shown.rect,
-                        NodeStyle::new().text(hint, FontSpec::ui_body(&body), T::INK),
+                        NodeStyle::new().text(hint, FontSpec::ui_body(&body), T::ink()),
                     );
                 } else {
                     start::show(&mut pane(ui, right, "start"), s, right)
@@ -308,24 +309,24 @@ fn error_banner(ui: &mut Ui, rec: &mut SceneRecorder, at: Pos2, width: f32, msg:
         font,
         0.,
         13. * shell::LINE,
-        T::INK,
+        T::ink(),
         Some(width - 2. * pad),
     );
     // Line boxes of 19.5 (egui rounds a row to whole pixels).
     let lines = g.rows.len().max(1) as f32;
     let r = Rect::from_min_size(at, vec2(width, lines * 13. * shell::LINE + 2. * pad));
     let p = ui.painter();
-    p.rect_filled(r, 0., T::ERROR_BG);
-    crate::theme::dotted_in(p, r, T::RED);
+    p.rect_filled(r, 0., T::error_bg());
+    crate::theme::dotted_in(p, r, T::red());
     let lead = half_leading(ui.ctx(), font, 13. * shell::LINE);
-    p.galley(at + vec2(pad, pad + lead), g, T::INK);
+    p.galley(at + vec2(pad, pad + lead), g, T::ink());
     rec.node(
         || "error".into(),
         r,
         NodeStyle::new()
-            .fill(T::ERROR_BG)
-            .border(Line::dotted(T::RED))
-            .text(msg, font, T::INK),
+            .fill(T::error_bg())
+            .border(Line::dotted(T::red()))
+            .text(msg, font, T::ink()),
     );
     r.height()
 }

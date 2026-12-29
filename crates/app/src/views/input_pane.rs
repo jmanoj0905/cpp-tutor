@@ -31,16 +31,28 @@ pub fn height(s: &AppState, column: f32) -> f32 {
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let r = ui.max_rect();
     if s.trace() {
-        ui.painter().rect_filled(r, 0., T::NOTICE);
+        ui.painter().rect_filled(r, 0., T::notice());
         let at = r.min + vec2(12., 0.);
-        css_text(ui.painter(), at, EMPTY, FONT, 0., r.height(), T::INK, None);
-        let style = NodeStyle::new().fill(T::NOTICE);
-        s.scene
-            .node(|| "stdin.empty".into(), r, style.text(EMPTY, FONT, T::INK));
+        css_text(
+            ui.painter(),
+            at,
+            EMPTY,
+            FONT,
+            0.,
+            r.height(),
+            T::ink(),
+            None,
+        );
+        let style = NodeStyle::new().fill(T::notice());
+        s.scene.node(
+            || "stdin.empty".into(),
+            r,
+            style.text(EMPTY, FONT, T::ink()),
+        );
         return;
     }
     dots(ui.painter(), r.left_top(), r.right_top());
-    let style = NodeStyle::new().sides(Line::dotted(T::INK), Line::NONE, Line::NONE, Line::NONE);
+    let style = NodeStyle::new().sides(Line::dotted(T::ink()), Line::NONE, Line::NONE, Line::NONE);
     s.scene.node(|| "stdin".into(), r, style);
     let title = "INPUT";
     let font = FontSpec::new(11., 700);
@@ -53,10 +65,10 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         font,
         1.,
         11. * LINE,
-        T::STDOUT_TITLE,
+        T::stdout_title(),
         None,
     );
-    let style = NodeStyle::new().text(title, font, T::STDOUT_TITLE);
+    let style = NodeStyle::new().text(title, font, T::stdout_title());
     s.scene.node(|| "stdin.title".into(), title_box, style);
 
     let field = Rect::from_min_max(
@@ -80,19 +92,19 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                 .font(FONT.id())
                 .frame(false)
                 .margin(Margin::ZERO)
-                .text_color(T::INK)
+                .text_color(T::ink())
                 .interactive(editable)
                 .desired_width(f32::INFINITY)
                 .desired_rows((field.height() / ROW) as usize)
                 .hint_text(
                     RichText::new("Write here what the program reads, before you run it. Like this: 5 1 2 3 4 5")
                         .font(FONT.id())
-                        .color(T::INK_SOFT),
+                        .color(T::ink_soft()),
                 );
             ui.add_sized(vec2(field.width(), field.height()), edit)
         });
     out.inner.on_hover_cursor(CursorIcon::Text);
-    let style = NodeStyle::new().text(&s.stdin, FONT, T::INK);
+    let style = NodeStyle::new().text(&s.stdin, FONT, T::ink());
     s.scene.node(|| "stdin.text".into(), field, style);
     if s.stdin != before {
         s.edited()

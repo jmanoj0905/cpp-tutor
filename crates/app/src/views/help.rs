@@ -39,7 +39,7 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder) -> bool {
     let lines: Vec<usize> = table
         .iter()
         .map(|(_, desc)| {
-            css_galley(ctx, desc, TEXT, 0., LINE_H, T::INK, Some(desc_wrap))
+            css_galley(ctx, desc, TEXT, 0., LINE_H, T::ink(), Some(desc_wrap))
                 .rows
                 .len()
                 .max(1)
@@ -58,40 +58,40 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder) -> bool {
             let backdrop = ui.interact(screen, Id::new("help-backdrop"), Sense::click());
             let on_panel = ui.interact(panel, Id::new("help-panel"), Sense::click());
             let p = ui.painter();
-            p.rect_filled(screen, 0., T::BACKDROP);
+            p.rect_filled(screen, 0., T::backdrop());
             rec.node(
                 || "help.backdrop".into(),
                 screen,
-                NodeStyle::new().fill(T::BACKDROP).z(Z),
+                NodeStyle::new().fill(T::backdrop()).z(Z),
             );
-            p.rect_filled(panel, 0., T::PANEL);
+            p.rect_filled(panel, 0., T::panel());
             p.rect_stroke(
                 panel.shrink(1.),
                 0.,
-                Stroke::new(2., T::INK),
+                Stroke::new(2., T::ink()),
                 StrokeKind::Middle,
             );
             rec.node(
                 || "help".into(),
                 panel,
                 NodeStyle::new()
-                    .fill(T::PANEL)
-                    .border(Line::solid(2., T::INK))
+                    .fill(T::panel())
+                    .border(Line::solid(2., T::ink()))
                     .z(Z),
             );
             let title = "KEYBOARD SHORTCUTS";
             let font = FontSpec::new(12., 500);
             let at = pos2(panel.left() + PAD_X, head_top + (HELP_HEAD_H - LINE_H) / 2.);
-            let drawn = css_text(p, at, title, font, 1., LINE_H, T::INK, None);
+            let drawn = css_text(p, at, title, font, 1., LINE_H, T::ink(), None);
             rec.node(
                 || "help.title".into(),
                 drawn,
-                NodeStyle::new().text(title, font, T::INK).z(Z),
+                NodeStyle::new().text(title, font, T::ink()).z(Z),
             );
             // `.help-close` has no rule of its own: Chrome's default button,
             // 13.33px, 1px 6px padding, 2px border.
             let x_font = FontSpec::mono(13.33);
-            let glyph = css_galley(ui.ctx(), "×", x_font, 0., 15., T::BUTTON_INK, None);
+            let glyph = css_galley(ui.ctx(), "×", x_font, 0., 15., T::button_ink(), None);
             let w = glyph.size().x + 2. * (6. + 2.);
             let button = Rect::from_min_size(
                 pos2(panel.right() - PAD_X - w, head_top),
@@ -102,21 +102,21 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder) -> bool {
                 .on_hover_text("Close  (Esc)")
                 .on_hover_cursor(CursorIcon::PointingHand);
             let p = ui.painter();
-            p.rect_filled(button, 0., T::BUTTON_FACE);
+            p.rect_filled(button, 0., T::button_face());
             p.rect_stroke(
                 button.shrink(1.),
                 0.,
-                Stroke::new(2., T::BUTTON_INK),
+                Stroke::new(2., T::button_ink()),
                 StrokeKind::Middle,
             );
-            p.galley(button.center() - glyph.size() / 2., glyph, T::BUTTON_INK);
+            p.galley(button.center() - glyph.size() / 2., glyph, T::button_ink());
             rec.node(
                 || "help.close".into(),
                 button,
                 NodeStyle::new()
-                    .fill(T::BUTTON_FACE)
-                    .border(Line::solid(2., T::BUTTON_INK))
-                    .text("×", x_font, T::BUTTON_INK)
+                    .fill(T::button_face())
+                    .border(Line::solid(2., T::button_ink()))
+                    .text("×", x_font, T::button_ink())
                     .z(Z),
             );
             let left = panel.left() + PAD_X;
@@ -134,7 +134,7 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder) -> bool {
                         pos2(row.left(), row.bottom() - 0.5),
                         pos2(row.right(), row.bottom() - 0.5),
                     );
-                    Line::dotted(T::INK)
+                    Line::dotted(T::ink())
                 } else {
                     Line::NONE
                 };
@@ -145,8 +145,8 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder) -> bool {
                     let cell = Rect::from_min_size(pos2(x, top), vec2(w, h));
                     let y = inner_top + (inner_h - n as f32 * LINE_H) / 2.;
                     let wrap = (part == "desc").then_some(desc_wrap);
-                    css_text(p, pos2(x, y), text, TEXT, 0., LINE_H, T::INK, wrap);
-                    let mut style = NodeStyle::new().text(text, TEXT, T::INK).z(Z);
+                    css_text(p, pos2(x, y), text, TEXT, 0., LINE_H, T::ink(), wrap);
+                    let mut style = NodeStyle::new().text(text, TEXT, T::ink()).z(Z);
                     if i < last {
                         style = style.sides(Line::NONE, Line::NONE, rule, Line::NONE);
                     }

@@ -309,13 +309,13 @@ pub fn button(
 ) -> bool {
     use crate::theme::Theme;
     let response = crate::theme::button_response(ui, r, label);
-    let mut style = NodeStyle::new().border(Line::dotted(Theme::INK)).text(
+    let mut style = NodeStyle::new().border(Line::dotted(Theme::ink())).text(
         label,
         FontSpec::mono(12.),
-        Theme::INK,
+        Theme::ink(),
     );
     style.fill = if response.hovered() {
-        Some(Theme::BLUE_PALE)
+        Some(Theme::blue_pale())
     } else {
         fill
     };

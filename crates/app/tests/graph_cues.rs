@@ -15,7 +15,7 @@ fn graph_node_state_cues_follow_the_site() {
     let plain = node_look(NodeCues::default());
     assert_eq!(
         (plain.fill, plain.opacity, plain.ring),
-        (Theme::PANEL, 0.4, None)
+        (Theme::panel(), 0.4, None)
     );
     let visited = node_look(NodeCues {
         visited: true,
@@ -27,20 +27,20 @@ fn graph_node_state_cues_follow_the_site() {
         current: true,
         ..Default::default()
     });
-    assert_eq!((current.fill, current.opacity), (Theme::YELLOW, 1.));
+    assert_eq!((current.fill, current.opacity), (Theme::yellow(), 1.));
     let flashed = node_look(NodeCues {
         flashed: true,
         visited: true,
         ..Default::default()
     });
-    assert_eq!(flashed.fill, Theme::YELLOW);
+    assert_eq!(flashed.fill, Theme::yellow());
     let frontier = node_look(NodeCues {
         frontier: true,
         ..Default::default()
     });
     assert_eq!(
         (frontier.opacity, frontier.ring),
-        (1., Some(Stroke::new(2., Theme::BLUE)))
+        (1., Some(Stroke::new(2., Theme::blue())))
     );
     let selected = node_look(NodeCues {
         selected: true,
@@ -48,14 +48,14 @@ fn graph_node_state_cues_follow_the_site() {
         visited: true,
         ..Default::default()
     });
-    assert_eq!(selected.ring, Some(Stroke::new(2., Theme::BLUE_DEEP)));
+    assert_eq!(selected.ring, Some(Stroke::new(2., Theme::blue_deep())));
     let detached = node_look(NodeCues {
         detached: true,
         visited: true,
         ..Default::default()
     });
     assert_eq!(detached.opacity, 0.25);
-    assert_eq!(detached.text, Theme::INK.gamma_multiply(0.4));
+    assert_eq!(detached.text, Theme::ink().gamma_multiply(0.4));
 }
 
 /// The node a word ends at has a double border in ink; blue is for what is
@@ -65,8 +65,8 @@ fn the_end_of_a_word_has_a_double_border() {
     assert_eq!(
         node_border(true),
         Some(TerminalBorder {
-            border: Stroke::new(1., Theme::INK),
-            ring: Stroke::new(1., Theme::INK),
+            border: Stroke::new(1., Theme::ink()),
+            ring: Stroke::new(1., Theme::ink()),
         })
     );
     assert_eq!(node_border(false), None);

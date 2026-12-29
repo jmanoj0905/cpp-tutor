@@ -33,10 +33,14 @@ pub fn close_button(ui: &mut Ui, rec: &mut SceneRecorder, id: String, r: Rect, z
     let hit = ui
         .interact(r, Id::new(&id), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    let color = if hit.hovered() { T::INK } else { T::INK_SOFT };
+    let color = if hit.hovered() {
+        T::ink()
+    } else {
+        T::ink_soft()
+    };
     let p = ui.painter();
-    p.rect_filled(r, 0., T::PANEL);
-    dotted_in(p, r, T::INK);
+    p.rect_filled(r, 0., T::panel());
+    dotted_in(p, r, T::ink());
     let font = FontSpec::mono(12.);
     let g = css_galley(ui.ctx(), "×", font, 0., r.height(), color, None);
     p.galley(r.center() - g.size() / 2., g, color);
@@ -44,8 +48,8 @@ pub fn close_button(ui: &mut Ui, rec: &mut SceneRecorder, id: String, r: Rect, z
         || id,
         r,
         NodeStyle::new()
-            .fill(T::PANEL)
-            .border(Line::dotted(T::INK))
+            .fill(T::panel())
+            .border(Line::dotted(T::ink()))
             .text("×", font, color)
             .z(z),
     );
@@ -205,7 +209,7 @@ pub fn show(
     let ctx = ui.ctx().clone();
     let bold = FontSpec::new(12., 700);
     let title_w = inner - 8. - CLOSE.x;
-    let heading = css_galley(&ctx, &title, bold, 0., LINE, T::INK, Some(title_w + 0.5));
+    let heading = css_galley(&ctx, &title, bold, 0., LINE, T::ink(), Some(title_w + 0.5));
     let head = CLOSE.y.max(heading.size().y);
     let body: f32 = rows.iter().zip(&expansions).map(|(r, e)| row_h(r, e)).sum();
     let height = 1. + 8. + head + 4. + 1. + 6. + body + 6. + lines(&steps) * LINE + 8. + 1.;
@@ -216,12 +220,14 @@ pub fn show(
     // Swallow clicks on the panel so the canvas beneath keeps its selection.
     ui.interact(r, Id::new("ct-detail"), Sense::click());
     let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    p.rect_filled(r, 0., T::PANEL);
-    dotted_in(&p, r, T::INK);
+    p.rect_filled(r, 0., T::panel());
+    dotted_in(&p, r, T::ink());
     rec.node(
         || "detail".into(),
         r,
-        NodeStyle::new().fill(T::PANEL).border(Line::dotted(T::INK)),
+        NodeStyle::new()
+            .fill(T::panel())
+            .border(Line::dotted(T::ink())),
     );
     let x = r.left() + 11.;
     let top = r.top() + 9.;
@@ -239,12 +245,12 @@ pub fn show(
     p.galley(
         tr.min + vec2(0., half_leading(&ctx, bold, LINE)),
         heading,
-        T::INK,
+        T::ink(),
     );
     rec.node(
         || "detail.title".into(),
         tr,
-        NodeStyle::new().text(&title, bold, T::INK),
+        NodeStyle::new().text(&title, bold, T::ink()),
     );
     let close = Rect::from_min_size(pos2(r.right() - 11. - CLOSE.x, top), CLOSE);
     let closed = close_button(ui, rec, "detail.close".into(), close, 0);
@@ -279,11 +285,11 @@ pub fn show(
             state.expanded.insert(key.clone());
         }
         let kr = Rect::from_min_size(rr.min, vec2(w(&name), LINE));
-        text(&p, kr.min, &name, plain, T::INK_SOFT, None);
+        text(&p, kr.min, &name, plain, T::ink_soft(), None);
         rec.node(
             || format!("detail.row[{key}].key"),
             kr,
-            NodeStyle::new().text(&name, plain, T::INK_SOFT),
+            NodeStyle::new().text(&name, plain, T::ink_soft()),
         );
         let vw = w(&row.value).min(inner - w(&name) - 8.);
         let vr = if w(&name) + 8. + w(&row.value) > inner {
@@ -297,32 +303,36 @@ pub fn show(
             bold,
             0.,
             LINE,
-            T::INK,
+            T::ink(),
             Some(vr.width() + 0.5),
         );
-        p.galley(vr.min + vec2(0., half_leading(&ctx, bold, LINE)), g, T::INK);
+        p.galley(
+            vr.min + vec2(0., half_leading(&ctx, bold, LINE)),
+            g,
+            T::ink(),
+        );
         rec.node(
             || format!("detail.row[{key}].value"),
             vr,
-            NodeStyle::new().text(&row.value, bold, T::INK),
+            NodeStyle::new().text(&row.value, bold, T::ink()),
         );
         if let Some(lines) = e {
             let ir = Rect::from_min_max(
                 pos2(x, vr.bottom() + 4.),
                 pos2(rr.right(), rr.bottom() - 6.),
             );
-            p.rect_filled(ir, 0., T::PANEL);
-            dotted_in(&p, ir, T::INK);
+            p.rect_filled(ir, 0., T::panel());
+            dotted_in(&p, ir, T::ink());
             rec.node(
                 || format!("detail.row[{key}].expanded"),
                 ir,
                 NodeStyle::new()
-                    .fill(T::PANEL)
-                    .border(Line::dotted(T::INK))
-                    .text(&lines.join(" "), plain, T::INK),
+                    .fill(T::panel())
+                    .border(Line::dotted(T::ink()))
+                    .text(&lines.join(" "), plain, T::ink()),
             );
             for (i, l) in lines.iter().enumerate() {
-                let color = if i == 0 { T::INK_SOFT } else { T::INK };
+                let color = if i == 0 { T::ink_soft() } else { T::ink() };
                 text(
                     &p,
                     ir.min + vec2(7., 7. + i as f32 * LINE),
@@ -336,11 +346,11 @@ pub fn show(
         y += h;
     }
     let sr = Rect::from_min_size(pos2(x, y + 6.), vec2(inner, lines(&steps) * LINE));
-    text(&p, sr.min, &steps, plain, T::INK_SOFT, Some(inner + 0.5));
+    text(&p, sr.min, &steps, plain, T::ink_soft(), Some(inner + 0.5));
     rec.node(
         || "detail.steps".into(),
         sr,
-        NodeStyle::new().text(&steps, plain, T::INK_SOFT),
+        NodeStyle::new().text(&steps, plain, T::ink_soft()),
     );
     // Esc (`useEscape`) is handled with the other shortcuts in `root`.
     closed

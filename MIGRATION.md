@@ -88,6 +88,7 @@ Since 0.2.0 the desktop has its own design, and the site is no longer its refere
 - The `i` of `for (auto i : a)` is an element, and is not drawn as an index because an earlier loop had an index `i`.
 - *graph* and *grid* in the Graph tab show the same picture as *auto* when that is what it chose.
 - Variables the compiler makes are hidden. *Show the compiler's own variables* in the command palette brings them back.
+- The app is dark by default. The View menu and the command palette have the light theme, and one that goes with the system.
 - A recording that stops at a limit is no longer called an error, and its step count ends in `+`.
 - A compile error about something from C++20 or C++23, such as `contains` on a set, says that programs are compiled as C++17.
 

@@ -3,7 +3,7 @@
 use super::node_detail::close_button;
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
-    theme::{css_text, dotted, Theme as T},
+    theme::{css_text, dotted, is_dark, on_yellow, Theme as T},
 };
 use eframe::egui::{
     self, epaint::QuadraticBezierShape, pos2, vec2, Color32, CursorIcon, Id, Painter,
@@ -26,6 +26,30 @@ pub struct DpUi {
     pub detail: HashMap<String, Coord>,
 }
 
+/// Why a cell has a ring. Tables are prepared on another thread, which does
+/// not know the theme: they say what a cell is, and painting picks colours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ring {
+    /// Written at this step.
+    Write,
+    /// Looked up at this step, and not there yet.
+    Miss,
+    /// Read, or what the chosen cell was computed from.
+    Read,
+    /// Computed from the chosen cell.
+    Dependent,
+}
+impl Ring {
+    pub fn color(self) -> Color32 {
+        match self {
+            Ring::Write => T::yellow(),
+            Ring::Miss => T::red(),
+            Ring::Read => T::blue(),
+            Ring::Dependent => T::dependent(),
+        }
+    }
+}
+
 /// One grid cell as `DpTablePanel` styles it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellPaint {
@@ -33,15 +57,16 @@ pub struct CellPaint {
     pub suffix: String,
     pub coord: Coord,
     pub text: String,
-    pub fill: Color32,
+    /// How strong its shade is, from 0 to 1.
+    pub heat: f32,
     /// `.dp-ghost`.
     pub opacity: f32,
     /// `.dp-write`.
     pub bold: bool,
     /// `.dp-read` / `.dp-cone-*`: an inset 2px ring.
-    pub inset: Option<Color32>,
+    pub inset: Option<Ring>,
     /// `.dp-write` (solid yellow) or `.dp-read-miss` (dashed red).
-    pub outline: Option<(Color32, bool)>,
+    pub outline: Option<Ring>,
     /// `.cell-changed`: the value changed on this step. Replaces the heat
     /// fill and any inset ring with the tint and its left bar.
     pub changed: bool,
@@ -71,14 +96,15 @@ fn rc(c: &[i64]) -> (usize, usize) {
 fn coord_key(c: &[i64]) -> String {
     c.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
 }
-/// `color-mix(in srgb, var(--yellow) p, var(--panel))`.
+/// Yellow mixed into the panel, less of it in dark, where the number on it is
+/// light.
 pub fn heat_fill(heat: f32) -> Color32 {
-    let t = (heat * 0.55).clamp(0., 1.);
+    let t = (heat * if is_dark() { 0.35 } else { 0.55 }).clamp(0., 1.);
     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
     Color32::from_rgb(
-        mix(T::PANEL.r(), T::YELLOW.r()),
-        mix(T::PANEL.g(), T::YELLOW.g()),
-        mix(T::PANEL.b(), T::YELLOW.b()),
+        mix(T::panel().r(), T::yellow().r()),
+        mix(T::panel().g(), T::yellow().g()),
+        mix(T::panel().b(), T::yellow().b()),
     )
 }
 fn values_line(p: &DpProvenance) -> Option<String> {
@@ -175,24 +201,24 @@ pub fn prepare(
                     _ => 0.,
                 }
             };
-            let mut inset = hits.contains(&k).then_some(T::BLUE);
+            let mut inset = hits.contains(&k).then_some(Ring::Read);
             if edges
                 .as_ref()
                 .is_some_and(|e| e.operands.contains(&v.coord))
             {
-                inset = Some(T::BLUE);
+                inset = Some(Ring::Read);
             }
             if edges
                 .as_ref()
                 .is_some_and(|e| e.dependents.contains(&v.coord))
             {
-                inset = Some(T::BLUE_PALE);
+                inset = Some(Ring::Dependent);
             }
             let is_write = write.as_deref() == Some(k.as_str());
             let outline = if misses.contains(&k) {
-                Some((T::RED, true))
+                Some(Ring::Miss)
             } else if is_write {
-                Some((T::YELLOW, false))
+                Some(Ring::Write)
             } else {
                 None
             };
@@ -210,11 +236,7 @@ pub fn prepare(
                 } else {
                     v.value.clone()
                 },
-                fill: if changed {
-                    T::CHANGED
-                } else {
-                    heat_fill(if ghost { 0. } else { shade })
-                },
+                heat: if ghost { 0. } else { shade },
                 opacity: if ghost { 0.3 } else { 1. },
                 bold: is_write,
                 inset: if changed { None } else { inset },
@@ -341,12 +363,14 @@ pub fn paint(
 ) -> Option<DpAction> {
     let mut action = None;
     let r = at(l.rect);
-    painter.rect_filled(r, 0., T::PANEL);
+    painter.rect_filled(r, 0., T::panel());
     dotted(painter, r);
     rec.node(
         || path.to_owned(),
         r,
-        NodeStyle::new().fill(T::PANEL).border(Line::dotted(T::INK)),
+        NodeStyle::new()
+            .fill(T::panel())
+            .border(Line::dotted(T::ink())),
     );
     let font = FontSpec::mono(12.);
     let bold = FontSpec::new(12., 700);
@@ -381,7 +405,7 @@ pub fn paint(
         at(l.name),
         &[spec_name.to_owned()],
         bold,
-        T::INK,
+        T::ink(),
         18.,
     );
     text(
@@ -390,7 +414,7 @@ pub fn paint(
         at(l.mode),
         &l.mode_lines,
         font,
-        T::INK_SOFT,
+        T::ink_soft(),
         18.,
     );
     let chip_font = FontSpec::mono(11.);
@@ -401,15 +425,15 @@ pub fn paint(
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text(hint);
             let color = if on {
-                T::BLUE
+                T::blue()
             } else if hit.hovered() {
-                T::INK
+                T::ink()
             } else {
-                T::INK_SOFT
+                T::ink_soft()
             };
-            painter.rect_filled(rr, 0., T::PANEL);
+            painter.rect_filled(rr, 0., T::panel());
             if on {
-                crate::theme::dotted_in(painter, rr, T::BLUE);
+                crate::theme::dotted_in(painter, rr, T::blue());
             } else {
                 dotted(painter, rr);
             }
@@ -429,8 +453,8 @@ pub fn paint(
                 || format!("{path}/{id}"),
                 rr,
                 NodeStyle::new()
-                    .fill(T::PANEL)
-                    .border(Line::dotted(if on { T::BLUE } else { T::INK }))
+                    .fill(T::panel())
+                    .border(Line::dotted(if on { T::blue() } else { T::ink() }))
                     .text(&joined(lines), chip_font, color),
             );
             hit.clicked()
@@ -438,9 +462,9 @@ pub fn paint(
     let heat_on = l.heat_lines.join(" ").ends_with("reads");
     let show_on = l.show_lines.join(" ").ends_with("order");
     let heat = if heat_on {
-        "Darker cells were read more often. Click to shade by when they were written"
+        "The yellower a cell, the more often it was read. Click to shade by when they were written"
     } else {
-        "Darker cells were written later. Click to shade by how often they were read"
+        "The yellower a cell, the later it was written. Click to shade by how often they were read"
     };
     let show = if show_on {
         "The numbers say in which order the cells were filled. Click to see their values"
@@ -507,16 +531,21 @@ pub fn paint(
             continue;
         }
         let p = if c.opacity < 1. { &ghost } else { &grid };
-        p.rect_filled(cr, 0., c.fill);
+        let fill = if c.changed {
+            T::changed()
+        } else {
+            heat_fill(c.heat)
+        };
+        p.rect_filled(cr, 0., fill);
         let bar = ERect::from_min_size(cr.min, vec2(2., cr.height()));
         if c.changed {
-            p.rect_filled(bar, 0., T::YELLOW);
+            p.rect_filled(bar, 0., T::yellow());
         }
         let border = if d.dense {
             Line::NONE
         } else {
             dotted(p, cr);
-            Line::dotted(T::INK)
+            Line::dotted(T::ink())
         };
         let f = if c.bold { bold } else { font };
         if !c.text.is_empty() {
@@ -528,27 +557,28 @@ pub fn paint(
                 f,
                 0.,
                 18.,
-                T::INK,
+                T::ink(),
                 None,
             );
         }
         let id = || format!("{path}/{}", c.suffix);
         let mut style = NodeStyle::new()
-            .fill(c.fill)
+            .fill(fill)
             .border(border)
             .opacity(c.opacity);
         if !c.text.is_empty() {
-            style = style.text(&c.text, f, T::INK);
+            style = style.text(&c.text, f, T::ink());
         }
         rec.node(id, cr, style);
         if c.changed {
             rec.node(
                 || format!("{}.inset", id()),
                 bar,
-                NodeStyle::new().fill(T::YELLOW).opacity(c.opacity),
+                NodeStyle::new().fill(T::yellow()).opacity(c.opacity),
             );
         }
-        if let Some((color, dashed)) = c.outline {
+        if let Some(ring) = c.outline {
+            let (color, dashed) = (ring.color(), ring == Ring::Miss);
             if dashed {
                 let q = cr.shrink(1.);
                 p.extend(egui::Shape::dashed_line(
@@ -578,7 +608,7 @@ pub fn paint(
                     .opacity(c.opacity),
             );
         }
-        if let Some(color) = c.inset {
+        if let Some(color) = c.inset.map(Ring::color) {
             p.rect_stroke(cr, 0., Stroke::new(2., color), egui::StrokeKind::Inside);
             rec.node(
                 || format!("{}.inset", id()),
@@ -609,12 +639,12 @@ pub fn paint(
             pts,
             false,
             Color32::TRANSPARENT,
-            Stroke::new(1.5, T::BLUE),
+            Stroke::new(1.5, T::blue()),
         ));
         rec.node(
             || format!("{path}/arrow[{k}]"),
             b,
-            NodeStyle::new().border(Line::solid(1.5, T::BLUE)),
+            NodeStyle::new().border(Line::solid(1.5, T::blue())),
         );
     }
     // `position: sticky; background: var(--panel)`: the column heads keep
@@ -623,20 +653,20 @@ pub fn paint(
     // `i` beside the number of the row it points at, `j` above its column's.
     let point = |rec: &mut SceneRecorder, r: ERect, text: &str, k: usize, side: usize| {
         let font = FontSpec::new(layout::MARK_PX, 700);
-        css_text(&heads, r.min, text, font, 0., r.height(), T::BLUE, None);
+        css_text(&heads, r.min, text, font, 0., r.height(), T::blue(), None);
         let id = format!("{path}/mark[{side}][{k}]");
-        rec.node(|| id, r, NodeStyle::new().text(text, font, T::BLUE));
+        rec.node(|| id, r, NodeStyle::new().text(text, font, T::blue()));
     };
     if let Some(v) = view {
         let above = l.col_heads.first().map_or(0., |h| at(*h).top() - v.top());
         let beside = l.row_heads.first().map_or(0., |h| at(*h).left() - v.left());
-        heads.rect_filled(v.with_max_y(v.top() + above), 0., T::PANEL);
-        heads.rect_filled(v.with_max_x(v.left() + beside), 0., T::PANEL);
+        heads.rect_filled(v.with_max_y(v.top() + above), 0., T::panel());
+        heads.rect_filled(v.with_max_x(v.left() + beside), 0., T::panel());
     }
     for (k, h) in l.col_heads.iter().enumerate() {
         let r = at(*h).translate(vec2(-offset.x, 0.));
         if r.intersects(clip) {
-            heads.rect_filled(r, 0., T::PANEL);
+            heads.rect_filled(r, 0., T::panel());
             let active = d.active.1 == Some(k);
             head(
                 &heads,
@@ -651,7 +681,7 @@ pub fn paint(
     for (k, h) in l.row_heads.iter().enumerate() {
         let r = at(*h).translate(vec2(0., -offset.y));
         if r.intersects(clip) {
-            heads.rect_filled(r, 0., T::PANEL);
+            heads.rect_filled(r, 0., T::panel());
             let active = d.active.0 == Some(k);
             head(
                 &heads,
@@ -685,13 +715,13 @@ pub fn paint(
             font,
             0.,
             18.,
-            T::INK_SOFT,
+            T::ink_soft(),
             None,
         );
         rec.node(
             || format!("{path}/index[{k}]"),
             ir,
-            NodeStyle::new().text(label, font, T::INK_SOFT),
+            NodeStyle::new().text(label, font, T::ink_soft()),
         );
     }
     if let Some(det) = &l.detail {
@@ -701,7 +731,7 @@ pub fn paint(
         for span in &det.spans {
             for (rr, line) in span {
                 all.push(line.clone());
-                css_text(painter, at(*rr).min, line, font, 0., 18., T::INK, None);
+                css_text(painter, at(*rr).min, line, font, 0., 18., T::ink(), None);
             }
         }
         all.push("×".to_owned());
@@ -709,8 +739,8 @@ pub fn paint(
             || format!("{path}/detail"),
             dr,
             NodeStyle::new()
-                .border(Line::dotted(T::INK))
-                .text(&all.join(" "), font, T::INK),
+                .border(Line::dotted(T::ink()))
+                .text(&all.join(" "), font, T::ink()),
         );
         if close_button(ui, rec, format!("{path}/detail.close"), at(det.close), 0) {
             action = Some(DpAction::Close(d.id.clone()));
@@ -736,10 +766,10 @@ fn joined(lines: &[String]) -> String {
 /// read `.dp-head-active` (yellow, bold, ink).
 fn head(p: &Painter, rec: &mut SceneRecorder, r: ERect, label: &str, active: bool, id: &str) {
     let (f, color) = if active {
-        p.rect_filled(r, 0., T::YELLOW);
-        (FontSpec::new(12., 700), T::INK)
+        p.rect_filled(r, 0., T::yellow());
+        (FontSpec::new(12., 700), on_yellow(T::ink()))
     } else {
-        (FontSpec::mono(12.), T::INK_SOFT)
+        (FontSpec::mono(12.), T::ink_soft())
     };
     let w = layout::advance(label) * 12.;
     css_text(
@@ -754,7 +784,7 @@ fn head(p: &Painter, rec: &mut SceneRecorder, r: ERect, label: &str, active: boo
     );
     let mut style = NodeStyle::new().text(label, f, color);
     if active {
-        style = style.fill(T::YELLOW);
+        style = style.fill(T::yellow());
     }
     rec.node(|| id.to_owned(), r, style);
 }

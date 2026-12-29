@@ -275,6 +275,17 @@ impl Automation {
             [1280., 800.]
         }
     }
+    /// `--theme dark|light`: the colours of a scripted run, light if unsaid.
+    pub fn theme(&self) -> cpp_tutor_app::settings::ThemeChoice {
+        use cpp_tutor_app::settings::ThemeChoice::*;
+        let args: Vec<_> = std::env::args().collect();
+        let named = args.windows(2).find(|w| w[0] == "--theme");
+        match named.map(|w| w[1].as_str()) {
+            None | Some("light") => Light,
+            Some("dark") => Dark,
+            Some(other) => panic!("--theme must be dark or light, not {other}"),
+        }
+    }
     /// Whether this is a `--dump-scene` run.
     pub fn dumping(&self) -> bool {
         matches!(self.mode, Mode::Dump { .. })

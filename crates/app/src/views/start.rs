@@ -46,19 +46,19 @@ fn row(
         .interact(r, Id::new(&id), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(tip);
-    let fill = hit.hovered().then_some(T::BLUE_PALE);
+    let fill = hit.hovered().then_some(T::blue_pale());
     if let Some(c) = fill {
         ui.painter().rect_filled(r, 0., c);
     }
     let y = r.top() + (ROW - LINE) / 2.;
     let left = r.left() + 6.;
     let room = r.right() - 6. - left;
-    let drawn = line(ui, pos2(left, y), name, FONT, T::INK, room);
+    let drawn = line(ui, pos2(left, y), name, FONT, T::ink(), room);
     // An underline says it can be clicked, without colour.
     ui.painter().hline(
         drawn.x_range(),
         drawn.bottom() - 2.5,
-        Stroke::new(1., T::INK_SOFT.gamma_multiply(0.5)),
+        Stroke::new(1., T::ink_soft().gamma_multiply(0.5)),
     );
     let after = (left + column).max(drawn.right() + 14.);
     if r.right() - after > 80. {
@@ -67,11 +67,11 @@ fn row(
             pos2(after, y),
             about,
             FONT,
-            T::INK_SOFT,
+            T::ink_soft(),
             r.right() - 6. - after,
         );
     }
-    let mut style = NodeStyle::new().text(name, FONT, T::INK);
+    let mut style = NodeStyle::new().text(name, FONT, T::ink());
     style.fill = fill;
     s.scene.node(|| id, r, style);
     hit.clicked()
@@ -79,7 +79,7 @@ fn row(
 
 pub fn show(ui: &mut Ui, s: &mut AppState, pane: Rect) {
     s.scene
-        .node(|| "start".into(), pane, NodeStyle::new().fill(T::PANEL));
+        .node(|| "start".into(), pane, NodeStyle::new().fill(T::panel()));
     let outer = s.scene.clip(pane);
     let mut intent = None;
     ScrollArea::vertical()
@@ -95,14 +95,14 @@ pub fn show(ui: &mut Ui, s: &mut AppState, pane: Rect) {
                 keys_for("visualize")
             );
             let font = FONT;
-            let g = css_galley(ui.ctx(), &first, font, 0., LINE, T::INK, Some(width));
+            let g = css_galley(ui.ctx(), &first, font, 0., LINE, T::ink(), Some(width));
             let h = g.size().y;
             let at = pos2(left, y);
-            ui.painter().galley(at, g, T::INK);
+            ui.painter().galley(at, g, T::ink());
             s.scene.node(
                 || "start.hint".into(),
                 Rect::from_min_size(at, vec2(width, h)),
-                NodeStyle::new().text(&first, font, T::INK),
+                NodeStyle::new().text(&first, font, T::ink()),
             );
             y += h + 14.;
             let mut x = left;
@@ -133,10 +133,10 @@ pub fn show(ui: &mut Ui, s: &mut AppState, pane: Rect) {
             }
             y += 29. + 20.;
             let heading = |ui: &Ui, s: &mut AppState, text: &'static str, y: &mut f32| {
-                let r = line(ui, pos2(left, *y), text, HEAD, T::INK, width);
+                let r = line(ui, pos2(left, *y), text, HEAD, T::ink(), width);
                 let id = format!("start.{}", text.to_lowercase());
                 s.scene
-                    .node(|| id, r, NodeStyle::new().text(text, HEAD, T::INK));
+                    .node(|| id, r, NodeStyle::new().text(text, HEAD, T::ink()));
                 *y += LINE + 4.
             };
             let place = |y: &mut f32| {
@@ -157,11 +157,11 @@ pub fn show(ui: &mut Ui, s: &mut AppState, pane: Rect) {
             heading(ui, s, "Recent", &mut y);
             if s.settings.recent_files.is_empty() {
                 let text = "Files you open or save are listed here.";
-                let r = line(ui, pos2(left, y), text, FONT, T::INK_SOFT, width);
+                let r = line(ui, pos2(left, y), text, FONT, T::ink_soft(), width);
                 s.scene.node(
                     || "start.none".into(),
                     r,
-                    NodeStyle::new().text(text, FONT, T::INK_SOFT),
+                    NodeStyle::new().text(text, FONT, T::ink_soft()),
                 );
                 y += ROW
             }

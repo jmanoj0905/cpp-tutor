@@ -61,21 +61,21 @@ pub fn table(view: View, mode: TreeMode) -> Vec<Entry> {
 fn memory() -> Vec<Entry> {
     let arrow = |width, opacity| Swatch::Line {
         width,
-        color: T::BLUE,
+        color: T::blue(),
         opacity,
         dashed: false,
-        arrow: Some(T::BLUE),
+        arrow: Some(T::blue()),
     };
     let thin = layout::CONNECTOR_W;
     vec![
         entry(Swatch::Changed, "changed at this step"),
         entry(
-            outline(Line::solid(1., T::BLUE)),
+            outline(Line::solid(1., T::blue())),
             "the function running now",
         ),
-        entry(outline(Line::solid(2., T::BLUE)), "selected"),
+        entry(outline(Line::solid(2., T::blue())), "selected"),
         entry(
-            Swatch::Text("i", T::BLUE),
+            Swatch::Text("i", T::blue()),
             "over an array: where the variable points",
         ),
         entry(arrow(thin, 1.), "from a pointer to what it points to"),
@@ -87,7 +87,7 @@ fn memory() -> Vec<Entry> {
         entry(
             Swatch::Line {
                 width: thin,
-                color: T::RED,
+                color: T::red(),
                 opacity: 1.,
                 dashed: true,
                 arrow: None,
@@ -95,27 +95,27 @@ fn memory() -> Vec<Entry> {
             "leads to no memory the recording knows",
         ),
         entry(
-            Swatch::Text("0x…", T::BLUE),
+            Swatch::Text("0x…", T::blue()),
             "a valid pointer: the address it holds",
         ),
         entry(
-            Swatch::Text("0x0 null", T::INK),
+            Swatch::Text("0x0 null", T::ink()),
             "a null pointer: points to nothing",
         ),
         entry(
-            Swatch::Text("freed", T::RED),
+            Swatch::Text("freed", T::red()),
             "its memory was freed, at the step shown",
         ),
         entry(
-            Swatch::Text("not set yet", T::GUTTER),
+            Swatch::Text("not set yet", T::gutter()),
             "not set yet: nothing was stored in it",
         ),
         entry(
-            Swatch::Text("one past the end", T::BLUE),
+            Swatch::Text("one past the end", T::blue()),
             "one past the end of an array: not to be read",
         ),
         entry(
-            Swatch::Text("unknown", T::RED),
+            Swatch::Text("unknown", T::red()),
             "unknown: nothing recorded is at that address",
         ),
     ]
@@ -123,7 +123,7 @@ fn memory() -> Vec<Entry> {
 
 fn outline(stroke: Line) -> Swatch {
     Swatch::Box {
-        fill: T::PANEL,
+        fill: T::panel(),
         stroke,
         opacity: 1.,
     }
@@ -159,9 +159,9 @@ fn tree() -> Vec<Entry> {
         entry(call(NodeState::Returned, true), "selected"),
         entry(line(NodeState::Current), "the call running now"),
         entry(line(NodeState::Returned), "from a caller down to its call"),
-        entry(Swatch::Text("→ 3", T::INK), "what the call returned"),
+        entry(Swatch::Text("→ 3", T::ink()), "what the call returned"),
         entry(
-            Swatch::Text("→ ?", T::INK),
+            Swatch::Text("→ ?", T::ink()),
             "no result known: it threw, or it was not recorded",
         ),
     ]
@@ -171,8 +171,8 @@ fn log() -> Vec<Entry> {
     let row = |state| {
         let (fill, opacity) = call_log::row_look(state);
         Swatch::Box {
-            fill: fill.unwrap_or(T::PANEL),
-            stroke: Line::dotted(T::INK),
+            fill: fill.unwrap_or(T::panel()),
+            stroke: Line::dotted(T::ink()),
             opacity,
         }
     };
@@ -180,14 +180,14 @@ fn log() -> Vec<Entry> {
         entry(row(NodeState::Current), "running now"),
         entry(row(NodeState::Returned), "called: waiting or returned"),
         entry(row(NodeState::Future), "not called yet"),
-        entry(outline(Line::solid(2., T::BLUE)), "selected"),
-        entry(Swatch::Text("→ 3", T::INK), "what the call returned"),
+        entry(outline(Line::solid(2., T::blue())), "selected"),
+        entry(Swatch::Text("→ 3", T::ink()), "what the call returned"),
         entry(
-            Swatch::Text("→ ?", T::INK),
+            Swatch::Text("→ ?", T::ink()),
             "no result known: it threw, or it was not recorded",
         ),
         entry(
-            Swatch::Text("(2 …)", T::INK),
+            Swatch::Text("(2 …)", T::ink()),
             "calls folded away under this one",
         ),
     ]
@@ -198,7 +198,7 @@ fn graph() -> Vec<Entry> {
         let l = graph_panel::node_look(cues);
         Swatch::Circle {
             fill: l.fill,
-            stroke: l.ring.unwrap_or(Stroke::new(1., T::INK)),
+            stroke: l.ring.unwrap_or(Stroke::new(1., T::ink())),
             opacity: l.opacity,
             ring,
         }
@@ -210,7 +210,7 @@ fn graph() -> Vec<Entry> {
             color: l.color,
             opacity: 1.,
             dashed: l.dashed,
-            arrow: Some(T::INK),
+            arrow: Some(T::ink()),
         }
     };
     let none = NodeCues::default();
@@ -278,11 +278,11 @@ fn graph() -> Vec<Entry> {
             "to a node that does not exist",
         ),
         entry(
-            Swatch::Text("#2", T::INK),
+            Swatch::Text("#2", T::ink()),
             "the order nodes were reached in",
         ),
         entry(
-            Swatch::Text("dist 4", T::INK),
+            Swatch::Text("dist 4", T::ink()),
             "the program's own value for a node",
         ),
     ]
@@ -333,22 +333,22 @@ pub fn button(ui: &mut Ui, rec: &mut SceneRecorder, strip: Rect, tabs_end: f32) 
         .interact(r, Id::new("tabs.legend"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(tip);
-    let fill = if open { T::BLUE_PALE } else { T::PANEL };
+    let fill = if open { T::blue_pale() } else { T::panel() };
     let color = if open || hit.hovered() {
-        T::INK
+        T::ink()
     } else {
-        T::INK_SOFT
+        T::ink_soft()
     };
     let p = ui.painter();
     p.rect_filled(r, 0., fill);
-    dotted_in(p, r, T::INK);
+    dotted_in(p, r, T::ink());
     css_text(p, r.min + vec2(8., 0.), label, FONT, 0., 20., color, None);
     rec.node(
         || "tabs.legend".into(),
         r,
         NodeStyle::new()
             .fill(fill)
-            .border(Line::dotted(T::INK))
+            .border(Line::dotted(T::ink()))
             .text(label, FONT, color),
     );
     if hit.clicked() {
@@ -387,12 +387,14 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder, area: Rect, view: View, mode
             // It takes the clicks and the wheel meant for it.
             ui.allocate_rect(r, Sense::click_and_drag());
             let p = ui.painter().clone();
-            p.rect_filled(r, 0., T::PANEL);
-            dotted_in(&p, r, T::INK);
+            p.rect_filled(r, 0., T::panel());
+            dotted_in(&p, r, T::ink());
             rec.node(
                 || "legend".into(),
                 r,
-                NodeStyle::new().fill(T::PANEL).border(Line::dotted(T::INK)),
+                NodeStyle::new()
+                    .fill(T::panel())
+                    .border(Line::dotted(T::ink())),
             );
             for (i, e) in rows.iter().enumerate() {
                 let top = r.min + vec2(PAD, PAD + i as f32 * ROW_H);
@@ -403,11 +405,11 @@ pub fn show(ctx: &Context, rec: &mut SceneRecorder, area: Rect, view: View, mode
                     pos2(r.left() + text_x, top.y),
                     vec2(e.text.chars().count() as f32 * CHAR_W, ROW_H),
                 );
-                css_text(&p, t.min, e.text, FONT, 0., ROW_H, T::INK, None);
+                css_text(&p, t.min, e.text, FONT, 0., ROW_H, T::ink(), None);
                 rec.node(
                     || format!("legend.row[{i}].text"),
                     t,
-                    NodeStyle::new().text(e.text, FONT, T::INK),
+                    NodeStyle::new().text(e.text, FONT, T::ink()),
                 );
             }
             let close = Rect::from_min_size(
@@ -446,10 +448,10 @@ fn sample(
             rec.node(id, r, style.opacity(opacity));
         }
         Swatch::Changed => {
-            p.rect_filled(r, 0., T::CHANGED);
+            p.rect_filled(r, 0., T::changed());
             let bar = Rect::from_min_size(r.min, vec2(2., r.height()));
-            p.rect_filled(bar, 0., T::YELLOW);
-            rec.node(id, r, NodeStyle::new().fill(T::CHANGED));
+            p.rect_filled(bar, 0., T::yellow());
+            rec.node(id, r, NodeStyle::new().fill(T::changed()));
         }
         Swatch::Circle {
             fill,
@@ -462,7 +464,7 @@ fn sample(
             p.circle_filled(c.center(), c.width() / 2., fill);
             graph_panel::dotted_shape(&p, c, true, stroke.width, stroke.color);
             if ring {
-                p.circle_stroke(c.center(), c.width() / 2. - 3., Stroke::new(1., T::INK));
+                p.circle_stroke(c.center(), c.width() / 2. - 3., Stroke::new(1., T::ink()));
             }
             let border = Line {
                 style: BorderStyle::Dotted,

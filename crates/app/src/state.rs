@@ -4,7 +4,7 @@ use crate::{
     keymap::Action,
     player::{Elapsed, Player, Until},
     run::*,
-    settings::{FontSize, LineNumbers, Settings},
+    settings::{FontSize, LineNumbers, Settings, ThemeChoice},
 };
 use eframe::egui::Context;
 use engine::analysis::Stop;
@@ -874,6 +874,9 @@ impl AppState {
             "font-M" => self.settings.font_size = FontSize::M,
             "font-L" => self.settings.font_size = FontSize::L,
             "ln-rel" => self.settings.line_numbers = LineNumbers::Relative,
+            "theme-dark" => self.settings.theme = ThemeChoice::Dark,
+            "theme-light" => self.settings.theme = ThemeChoice::Light,
+            "theme-system" => self.settings.theme = ThemeChoice::System,
             "ln-abs" => self.settings.line_numbers = LineNumbers::Absolute,
             "clear-bp" => self.player.clear(),
             "show-memory" => self.panels.open(View::Memory),

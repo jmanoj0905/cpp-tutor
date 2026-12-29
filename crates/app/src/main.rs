@@ -117,25 +117,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
-            let mut style = Style {
-                visuals: Visuals::light(),
-                ..Default::default()
-            };
-            style.visuals.window_corner_radius = CornerRadius::ZERO;
-            style.visuals.menu_corner_radius = CornerRadius::ZERO;
-            style.visuals.override_text_color = Some(cpp_tutor_app::theme::Theme::INK);
-            for v in [
-                &mut style.visuals.widgets.inactive,
-                &mut style.visuals.widgets.hovered,
-                &mut style.visuals.widgets.active,
-                &mut style.visuals.widgets.open,
-                &mut style.visuals.widgets.noninteractive,
-            ] {
-                v.corner_radius = CornerRadius::ZERO
-            }
-            style.animation_time = 0.;
-            style.scroll_animation = eframe::egui::style::ScrollAnimation::none();
-            ctx.set_style(style);
+            cpp_tutor_app::theme::install(ctx);
             if test {
                 eprintln!(
                     "wgpu {:?}",
@@ -148,6 +130,10 @@ fn main() -> eframe::Result<()> {
                 )
             }
             let mut state = AppState::new(ctx, test);
+            // The references and the site's pictures are of the light theme.
+            if test {
+                state.settings.theme = automation.theme()
+            }
             // To see on a Mac what Windows and Linux have.
             state.window_menus |= std::env::args().any(|a| a == "--window-menus");
             Ok(Box::new(Tutor {

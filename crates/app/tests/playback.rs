@@ -169,7 +169,7 @@ fn ub_line_uses_error_highlight_during_playback() {
             .show(ctx, |ui| code_pane::show(ui, &mut s, &mut editor));
     });
     assert!(frame.shapes.iter().any(
-        |item| matches!(&item.shape,eframe::egui::Shape::Rect(r) if r.fill == Theme::ERROR_LINE)
+        |item| matches!(&item.shape,eframe::egui::Shape::Rect(r) if r.fill == Theme::error_line())
     ));
 }
 
@@ -279,7 +279,7 @@ fn counter_reads_step_k_of_n_beside_slider() {
     assert!((counter.rect[0] + counter.rect[2] - (bar.rect[0] + bar.rect[2] - 12.)).abs() < 0.01);
     assert_eq!(
         counter.color.as_deref(),
-        Some(css(Theme::INK_SOFT).as_str())
+        Some(css(Theme::ink_soft()).as_str())
     );
     // One mark per step on the thumb's travel range.
     for i in 0..n {
@@ -340,8 +340,8 @@ fn relative_line_numbers_match_site() {
             n.color.clone().unwrap(),
         )
     };
-    let ink = css(Theme::INK);
-    let dim = css(Theme::GUTTER);
+    let ink = css(Theme::ink());
+    let dim = css(Theme::gutter());
     // Step 0: nothing ran yet, so the next line is current.
     let next = session.row(0).line;
     let nodes = scene(&ctx, &mut s, &mut ed);
@@ -372,10 +372,10 @@ fn relative_line_numbers_match_site() {
     };
     let prev = get(&nodes, "code.marker.prev");
     assert!(inside(prev, just));
-    assert_eq!(prev.color.as_deref(), Some(css(Theme::GREEN).as_str()));
+    assert_eq!(prev.color.as_deref(), Some(css(Theme::green()).as_str()));
     let arrow = get(&nodes, "code.marker.next");
     assert!(inside(arrow, next));
-    assert_eq!(arrow.color.as_deref(), Some(css(Theme::INK).as_str()));
+    assert_eq!(arrow.color.as_deref(), Some(css(Theme::ink()).as_str()));
     let tags = |nodes: &[Node]| -> Vec<Node> {
         let tags = nodes.iter().filter(|n| n.id.starts_with("code.tag["));
         tags.cloned().collect()
@@ -391,7 +391,7 @@ fn relative_line_numbers_match_site() {
     assert_eq!(tags(&nodes).len(), 2);
     assert_eq!(
         get(&nodes, &format!("code.next[{next}]")).fill,
-        Some(css(Theme::INK))
+        Some(css(Theme::ink()))
     );
     // The closing brace both ran and is current at the end: one word for it.
     let same = (1..session.rows())
@@ -403,7 +403,7 @@ fn relative_line_numbers_match_site() {
     assert_eq!(again[0].text.as_deref(), Some("end"));
     s.player.goto(k);
     let tint = |nodes: &[Node], line: i32| get(nodes, &format!("code.line[{line}]")).fill.clone();
-    assert_eq!(tint(&nodes, just), Some(css(Theme::JUST_EXECUTED)));
+    assert_eq!(tint(&nodes, just), Some(css(Theme::just_executed())));
     assert_eq!(tint(&nodes, next), None, "the next line is not tinted");
     // Absolute numbering is the stock gutter.
     s.settings.line_numbers = LineNumbers::Absolute;
@@ -420,7 +420,7 @@ fn relative_line_numbers_match_site() {
     let nodes = scene(&ctx, &mut s, &mut ed);
     assert_eq!(label(&nodes, 5), ("5".into(), 700, ink.clone()));
     assert_eq!(label(&nodes, 3), ("2".into(), 400, dim.clone()));
-    assert_eq!(tint(&nodes, 5), Some(css(Theme::ACTIVE_LINE)));
+    assert_eq!(tint(&nodes, 5), Some(css(Theme::active_line())));
     assert!(find(&nodes, "code.marker.next").is_none());
 }
 
@@ -442,7 +442,7 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
     let bar = get(&nodes, "code.breakpoint[7]");
     assert_eq!(
         (bar.rect[2], bar.fill.clone()),
-        (3., Some(css(Theme::BLUE)))
+        (3., Some(css(Theme::blue())))
     );
     assert_eq!(bar.rect[0], get(&nodes, "code.line[7]").rect[0]);
     // One tick per step on the line.
@@ -451,7 +451,7 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
         .filter(|n| n.id.starts_with("vcr.tick["))
         .collect();
     assert_eq!(ticks.len(), s.player.hits().len());
-    assert!(!ticks.is_empty() && ticks.iter().all(|t| t.fill == Some(css(Theme::BLUE))));
+    assert!(!ticks.is_empty() && ticks.iter().all(|t| t.fill == Some(css(Theme::blue()))));
     assert!(find(&nodes, "vcr.clear").is_some());
     assert!(find(&nodes, "vcr.notice").is_none());
     // Line 2 never runs: a dead breakpoint, grey bar, dimmed line, and the
@@ -461,7 +461,7 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
     let dead = get(&nodes, "code.dead[2]");
     assert_eq!(
         (dead.fill.clone(), dead.opacity),
-        (Some(css(Theme::INK_SOFT)), 0.75)
+        (Some(css(Theme::ink_soft())), 0.75)
     );
     assert_eq!(get(&nodes, "code.line[2]").opacity, 0.75);
     assert!(find(&nodes, "code.breakpoint[2]").is_none());
@@ -470,8 +470,8 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
         notice.text.as_deref(),
         Some("Breakpoint on line 2 is never reached in this trace.")
     );
-    assert_eq!(notice.fill, Some(css(Theme::NOTICE)));
-    assert_eq!(notice.color, Some(css(Theme::INK)));
+    assert_eq!(notice.fill, Some(css(Theme::notice())));
+    assert_eq!(notice.color, Some(css(Theme::ink())));
     assert!(notice.rect[1] > get(&nodes, "vcr.slider").rect[1]);
     assert!(notice.rect[1] < get(&nodes, "vcr.first").rect[1]);
     // Clear removes them all, and itself.
@@ -495,7 +495,7 @@ fn breakpoints_mark_lines_ticks_and_the_dead_notice() {
     let nodes = scene(&ctx, &mut s, &mut ed);
     for line in [2, 7] {
         let bar = get(&nodes, &format!("code.breakpoint[{line}]"));
-        assert_eq!(bar.fill, Some(css(Theme::BLUE)));
+        assert_eq!(bar.fill, Some(css(Theme::blue())));
         assert_eq!(get(&nodes, &format!("code.line[{line}]")).opacity, 1.);
     }
     assert!(find(&nodes, "code.dead[2]").is_none());
@@ -535,13 +535,13 @@ fn compile_error_marks_its_line_until_the_next_visualize() {
     let nodes = scene(&ctx, &mut s, &mut ed);
     let cross = get(&nodes, "code.marker.error");
     assert_eq!(cross.text.as_deref(), Some("\u{2716}"));
-    assert_eq!(cross.color, Some(css(Theme::RED)));
+    assert_eq!(cross.color, Some(css(Theme::red())));
     let row = get(&nodes, "code.line[10]");
     assert!(centre(cross).y > row.rect[1] && centre(cross).y < row.rect[1] + row.rect[3]);
-    assert_eq!(row.fill, Some(css(Theme::ERROR_LINE)));
+    assert_eq!(row.fill, Some(css(Theme::error_line())));
     assert_eq!(
         get(&nodes, "code.line[10].inset").fill,
-        Some(css(Theme::RED))
+        Some(css(Theme::red()))
     );
     s.source = format!("#include <climits>\n{broken}");
     visualize(&mut s, &mut ed);

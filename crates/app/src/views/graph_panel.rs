@@ -5,7 +5,7 @@
 use super::{node_detail::close_button, panels::strip};
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
-    theme::{css_galley, dotted_in, half_leading, Theme as T},
+    theme::{css_galley, dotted_in, half_leading, on_yellow, Theme as T},
 };
 use eframe::egui::*;
 use engine::{
@@ -54,24 +54,24 @@ pub fn node_look(c: NodeCues) -> NodeLook {
         0.4
     };
     let ring = if c.selected {
-        Some(Stroke::new(2., T::BLUE_DEEP))
+        Some(Stroke::new(2., T::blue_deep()))
     } else if c.frontier {
-        Some(Stroke::new(2., T::BLUE))
+        Some(Stroke::new(2., T::blue()))
     } else {
         None
     };
     NodeLook {
         fill: if c.current || c.flashed {
-            T::YELLOW
+            T::yellow()
         } else {
-            T::PANEL
+            T::panel()
         },
         opacity,
         ring,
         text: if c.detached {
-            T::INK.gamma_multiply(0.4)
+            T::ink().gamma_multiply(0.4)
         } else {
-            T::INK
+            T::ink()
         },
     }
 }
@@ -118,7 +118,7 @@ pub struct EdgeLook {
 pub fn edge_look(on_path: bool, dangling: bool) -> EdgeLook {
     EdgeLook {
         width: if on_path && !dangling { 2.5 } else { 1. },
-        color: if dangling { T::RED } else { T::BLUE },
+        color: if dangling { T::red() } else { T::blue() },
         dashed: dangling,
     }
 }
@@ -126,7 +126,7 @@ fn look_of(e: &GraphEdge) -> EdgeLook {
     let mut look = edge_look(e.on_path, e.dangling == Some(true));
     // The way back is fainter than the way on.
     if e.role == Role::Prev {
-        look.color = T::INK_SOFT
+        look.color = T::ink_soft()
     }
     look
 }
@@ -574,8 +574,8 @@ fn faded(p: &Painter, c: NodeCues) -> Painter {
 
 pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut SceneRecorder) {
     let area = ui.max_rect();
-    ui.painter().rect_filled(area, 0., T::PANEL);
-    rec.node(|| "graph".into(), area, NodeStyle::new().fill(T::PANEL));
+    ui.painter().rect_filled(area, 0., T::panel());
+    rec.node(|| "graph".into(), area, NodeStyle::new().fill(T::panel()));
     // The strip sits flush with the panel's edges (`margin: -8px -8px 8px`).
     let items: Vec<_> = MODES
         .iter()
@@ -607,13 +607,13 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
     let ctx = ui.ctx().clone();
     let empty = |ui: &mut Ui, rec: &mut SceneRecorder, text: &str| {
         let font = FontSpec::mono(12.);
-        let g = css_galley(&ctx, text, font, 0., 18., T::INK_SOFT, None);
+        let g = css_galley(&ctx, text, font, 0., 18., T::ink_soft(), None);
         ui.painter()
-            .galley(content.center() - g.size() / 2., g, T::INK_SOFT);
+            .galley(content.center() - g.size() / 2., g, T::ink_soft());
         rec.node(
             || "graph.empty".into(),
             content,
-            NodeStyle::new().text(text, font, T::INK_SOFT),
+            NodeStyle::new().text(text, font, T::ink_soft()),
         );
     };
     if let Some((_, _, None)) = &state.cache {
@@ -666,19 +666,16 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
                  id: &dyn Fn() -> String,
                  c: Pos2,
                  t: &str,
-                 back: Option<Rect>| {
+                 back: Option<Rect>,
+                 ink: Color32| {
         if let Some(back) = back {
-            p.rect_filled(back, 0., T::PANEL);
+            p.rect_filled(back, 0., T::panel());
         }
         let w = t.chars().count() as f32 * 0.6 * sfont.size;
         let r = Rect::from_center_size(c, vec2(w, text_h));
-        let g = css_galley(&ctx, t, sfont, 0., text_h, T::INK, None);
-        p.galley(
-            r.min + vec2(0., half_leading(&ctx, sfont, text_h)),
-            g,
-            T::INK,
-        );
-        rec.node(id, r, NodeStyle::new().text(t, font, T::INK));
+        let g = css_galley(&ctx, t, sfont, 0., text_h, ink, None);
+        p.galley(r.min + vec2(0., half_leading(&ctx, sfont, text_h)), g, ink);
+        rec.node(id, r, NodeStyle::new().text(t, font, ink));
     };
     for (i, route) in &d.routes {
         let e = &g.edges[*i];
@@ -699,7 +696,7 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
             let base = tip - dir * s;
             p.add(Shape::convex_polygon(
                 vec![tip, base + n * s * 0.5, base - n * s * 0.5],
-                T::INK,
+                T::ink(),
                 Stroke::NONE,
             ));
             line.truncate(back + 1);
@@ -736,7 +733,7 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
             };
             let r = area_of(r);
             let id = || format!("graph.edge[{i}].{what}");
-            label(&p, rec, &id, r.center(), &t, Some(r));
+            label(&p, rec, &id, r.center(), &t, Some(r), T::ink());
         }
     }
     let mut clicked = None;
@@ -749,9 +746,9 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
         });
         // No line shows through a faint node.
         if boxed {
-            p.rect_filled(r, 0., T::PANEL);
+            p.rect_filled(r, 0., T::panel());
         } else {
-            p.circle_filled(c, r.width() / 2., T::PANEL);
+            p.circle_filled(c, r.width() / 2., T::panel());
         }
         let mut np = p.clone();
         np.multiply_opacity(look.opacity);
@@ -760,7 +757,7 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
         } else {
             np.circle_filled(c, r.width() / 2., look.fill);
         }
-        let ring = look.ring.unwrap_or(Stroke::new(1., T::INK));
+        let ring = look.ring.unwrap_or(Stroke::new(1., T::ink()));
         dotted_shape(&np, r, !boxed, ring.width * k.min(1.5), ring.color);
         rec.node(
             || format!("graph.node[{i}]"),
@@ -774,18 +771,23 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
                 })
                 .opacity(look.opacity),
         );
+        let ink = if look.fill == T::yellow() {
+            on_yellow(T::ink())
+        } else {
+            T::ink()
+        };
         if n.terminal {
             // `.graph-terminal-ring`: an inner ring, 4 units in.
             let tr = Rect::from_center_size(c, r.size() * (NODE_R - 4.) / NODE_R);
-            np.circle_stroke(c, tr.width() / 2., Stroke::new(k, T::INK));
+            np.circle_stroke(c, tr.width() / 2., Stroke::new(k, ink));
             rec.node(
                 || format!("graph.node[{i}].ring"),
                 tr,
-                NodeStyle::new().border(Line::solid(1., T::INK)),
+                NodeStyle::new().border(Line::solid(1., ink)),
             );
         }
         let id = || format!("graph.node[{i}].label");
-        label(&faded(&p, d.cues[i]), rec, &id, c, &n.label, None);
+        label(&faded(&p, d.cues[i]), rec, &id, c, &n.label, None, ink);
         let response = ui
             .interact(r, Id::new(("graph-node", i)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
@@ -800,13 +802,21 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
         let r = area_of(&n.at);
         let id = || format!("graph.node[{}].{}", n.node, n.what);
         let p = faded(&p, d.cues[n.node]);
-        label(&p, rec, &id, r.center(), &n.text, Some(r));
+        label(&p, rec, &id, r.center(), &n.text, Some(r), T::ink());
     }
     if let Some(t) = &d.caption {
         let w = t.chars().count() as f32 * 0.6 * sfont.size;
         let c = view.min + vec2(w / 2., text_h / 2.);
         let back = Rect::from_center_size(c, vec2(w, text_h));
-        label(&p, rec, &|| "graph.caption".into(), c, t, Some(back));
+        label(
+            &p,
+            rec,
+            &|| "graph.caption".into(),
+            c,
+            t,
+            Some(back),
+            T::ink(),
+        );
     }
     if let Some(id) = clicked {
         state.selected = Some(id)
@@ -829,12 +839,12 @@ pub fn show(ui: &mut Ui, s: &Session, step: usize, state: &mut State, rec: &mut 
             row.min + vec2(0., 1.),
             vec2(t.chars().count() as f32 * 9., 20.),
         );
-        let gl = css_galley(&ctx, &t, f, 0., 20., T::INK, None);
-        p.galley(tr.min + vec2(0., half_leading(&ctx, f, 20.)), gl, T::INK);
+        let gl = css_galley(&ctx, &t, f, 0., 20., T::ink(), None);
+        p.galley(tr.min + vec2(0., half_leading(&ctx, f, 20.)), gl, T::ink());
         rec.node(
             || "graph.detail.text".into(),
             tr,
-            NodeStyle::new().text(&t, f, T::INK),
+            NodeStyle::new().text(&t, f, T::ink()),
         );
         let close =
             Rect::from_min_size(pos2(tr.right(), row.top() + 3.), super::node_detail::CLOSE);

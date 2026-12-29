@@ -51,12 +51,18 @@ fn texts(e: &runner::CompileError) -> Vec<Text> {
             to,
             place: None,
         };
-        let mut first = part(format!("errors[{i}]"), d.message.clone(), BOLD, T::INK, to);
+        let mut first = part(
+            format!("errors[{i}]"),
+            d.message.clone(),
+            BOLD,
+            T::ink(),
+            to,
+        );
         first.place = Some(place(d.line, d.column));
         out.push(first);
         for (k, hint) in d.hints.iter().enumerate() {
             let id = format!("errors[{i}].hint[{k}]");
-            out.push(part(id, format!("Hint: {hint}"), FONT, T::BLUE, to));
+            out.push(part(id, format!("Hint: {hint}"), FONT, T::blue(), to));
         }
         for (k, note) in d.notes.iter().enumerate() {
             let text = match note.line {
@@ -65,7 +71,7 @@ fn texts(e: &runner::CompileError) -> Vec<Text> {
             };
             let to = note.line.map(|l| (l, None)).or(to);
             let id = format!("errors[{i}].note[{k}]");
-            out.push(part(id, text, FONT, T::INK_SOFT, to));
+            out.push(part(id, text, FONT, T::ink_soft(), to));
         }
     }
     out
@@ -117,7 +123,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState, area: Rect) -> f32 {
             &error.raw
         };
         let text = own_name(text.trim_end(), s.path.as_deref());
-        galley(ui, &text, FONT, T::INK, width)
+        galley(ui, &text, FONT, T::ink(), width)
     });
     let content: f32 = match &whole {
         Some(g) => g.size().y,
@@ -126,14 +132,14 @@ pub fn show(ui: &mut Ui, s: &mut AppState, area: Rect) -> f32 {
     let height = (HEAD_H + content + 10.).min((area.height() * 0.4).max(HEAD_H + 2. * LINE));
     let panel = Rect::from_min_size(area.min, vec2(area.width(), height.ceil()));
     let p = ui.painter();
-    p.rect_filled(panel, 0., T::ERROR_BG);
-    dotted_in(p, panel.shrink(0.5), T::RED);
+    p.rect_filled(panel, 0., T::error_bg());
+    dotted_in(p, panel.shrink(0.5), T::red());
     s.scene.node(
         || "errors".into(),
         panel,
         NodeStyle::new()
-            .fill(T::ERROR_BG)
-            .border(Line::dotted(T::RED)),
+            .fill(T::error_bg())
+            .border(Line::dotted(T::red())),
     );
     let title = match error.diagnostics.len() {
         0 | 1 => "1 error".to_owned(),
@@ -144,14 +150,14 @@ pub fn show(ui: &mut Ui, s: &mut AppState, area: Rect) -> f32 {
     } else {
         format!("✖ It does not compile: {title}")
     };
-    let g = css_galley(ui.ctx(), &title, BOLD, 0., LINE, T::RED, None);
+    let g = css_galley(ui.ctx(), &title, BOLD, 0., LINE, T::red(), None);
     let at = Rect::from_min_size(panel.min + vec2(PAD, (HEAD_H - LINE) / 2.), g.size());
     let lead = half_leading(ui.ctx(), BOLD, LINE);
-    ui.painter().galley(at.min + vec2(0., lead), g, T::RED);
+    ui.painter().galley(at.min + vec2(0., lead), g, T::red());
     s.scene.node(
         || "errors.title".into(),
         at,
-        NodeStyle::new().text(&title, BOLD, T::RED),
+        NodeStyle::new().text(&title, BOLD, T::red()),
     );
     if !error.diagnostics.is_empty() {
         let (label, tip) = if raw {
@@ -192,7 +198,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState, area: Rect) -> f32 {
                 s.scene.node(
                     || "errors.output".into(),
                     r,
-                    NodeStyle::new().text(g.text(), FONT, T::INK),
+                    NodeStyle::new().text(g.text(), FONT, T::ink()),
                 );
                 ui.put(r, Label::new(g).selectable(true));
                 ui.advance_cursor_after_rect(r);
@@ -213,8 +219,8 @@ pub fn show(ui: &mut Ui, s: &mut AppState, area: Rect) -> f32 {
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text(format!("Go to line {}", to.0));
                     if hit.hovered() {
-                        fill = Some(T::BLUE_PALE);
-                        ui.painter().rect_filled(r, 0., T::BLUE_PALE);
+                        fill = Some(T::blue_pale());
+                        ui.painter().rect_filled(r, 0., T::blue_pale());
                     }
                     if hit.clicked() {
                         go = Some(to)
@@ -222,14 +228,14 @@ pub fn show(ui: &mut Ui, s: &mut AppState, area: Rect) -> f32 {
                 }
                 let at = pos2(left + place_w, r.top() + ROW_PAD + lead);
                 if let Some(place) = &t.place {
-                    let g = css_galley(ui.ctx(), place, BOLD, 0., LINE, T::RED, None);
+                    let g = css_galley(ui.ctx(), place, BOLD, 0., LINE, T::red(), None);
                     let from = pos2(left, at.y);
                     let cell = Rect::from_min_size(from, g.size());
-                    ui.painter().galley(from, g, T::RED);
+                    ui.painter().galley(from, g, T::red());
                     s.scene.node(
                         || format!("{}.place", t.id),
                         cell,
-                        NodeStyle::new().text(place, BOLD, T::RED),
+                        NodeStyle::new().text(place, BOLD, T::red()),
                     );
                 }
                 ui.painter().galley(at, g, t.color);

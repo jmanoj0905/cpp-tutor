@@ -46,12 +46,12 @@ impl Token {
     /// Colour, CSS weight and italic.
     pub fn style(self) -> (Color32, u16, bool) {
         match self {
-            Token::Keyword => (Theme::KEYWORD, 700, false),
-            Token::Type => (Theme::TYPE, 400, false),
-            Token::Number => (Theme::NUMBER, 400, false),
-            Token::String => (Theme::STRING, 400, false),
-            Token::Comment => (Theme::INK_SOFT, 400, true),
-            Token::Meta => (Theme::INK_SOFT, 400, false),
+            Token::Keyword => (Theme::keyword(), 700, false),
+            Token::Type => (Theme::type_name(), 400, false),
+            Token::Number => (Theme::number(), 400, false),
+            Token::String => (Theme::string(), 400, false),
+            Token::Comment => (Theme::ink_soft(), 400, true),
+            Token::Meta => (Theme::ink_soft(), 400, false),
         }
     }
     /// The class the site probe recorded (`kB` is bold keyword).
@@ -303,7 +303,7 @@ fn spans_with(parser: &mut Parser, src: &str) -> Vec<(Range<usize>, Token)> {
 const PLACEHOLDER_SIDE: f32 = 2. + 4. + 1.;
 
 fn format(size: f32, token: Option<Token>) -> TextFormat {
-    let (color, weight, italics) = token.map_or((Theme::INK, 400, false), Token::style);
+    let (color, weight, italics) = token.map_or((Theme::ink(), 400, false), Token::style);
     TextFormat {
         font_id: crate::theme::font(size, weight),
         color,
@@ -353,7 +353,7 @@ fn job(spans: &[(Range<usize>, Token)], src: &str, folds: &Folds, size: f32) -> 
         }
         if k + 1 < segments.len() {
             let mut f = format(size, None);
-            f.color = Theme::INK_SOFT;
+            f.color = Theme::ink_soft();
             job.append(&edit::PLACEHOLDER.to_string(), PLACEHOLDER_SIDE, f);
             lead = PLACEHOLDER_SIDE;
         }
@@ -397,7 +397,7 @@ fn cpp_preserves_text_and_colors() {
         assert!(
             job.sections
                 .iter()
-                .any(|sect| sect.byte_range.contains(&i) && sect.format.color != Theme::INK),
+                .any(|sect| sect.byte_range.contains(&i) && sect.format.color != Theme::ink()),
             "{t}"
         );
     }
@@ -424,10 +424,20 @@ pub struct Find {
 pub const FIND_ID: &str = "find";
 
 struct Cache {
-    key: (Lang, u32, u32, Folds),
+    /// Language, text size, pixels per point, folds, and whether dark.
+    key: (Lang, u32, u32, Folds, bool),
     src: String,
     display: String,
     galley: Arc<Galley>,
+    /// egui's own galley of a letter, a new one when it made its picture of
+    /// the glyphs anew: `galley` then points at the wrong places in it.
+    glyphs: Arc<Galley>,
+}
+/// See [`Cache::glyphs`]. Asked for every frame, or egui forgets it.
+fn glyphs(ui: &Ui) -> Arc<Galley> {
+    let font = FontSpec::mono(12.).id();
+    ui.painter()
+        .layout_no_wrap("m".into(), font, Color32::PLACEHOLDER)
 }
 
 /// The editor's state across frames: the highlighted galley, the
@@ -456,6 +466,10 @@ enum Act {
 }
 
 impl Editor {
+    /// The code as last drawn.
+    pub fn galley_shown(&self) -> Option<&Arc<Galley>> {
+        self.cached.as_ref().map(|c| &c.galley)
+    }
     /// The source as drawn (with fold placeholders), highlighted.
     pub fn galley(&mut self, ui: &Ui, lang: Lang, src: &str, size: f32) -> Arc<Galley> {
         let ppp = ui.ctx().pixels_per_point();
@@ -464,9 +478,11 @@ impl Editor {
             size.to_bits(),
             ppp.to_bits(),
             self.model.folds.clone(),
+            crate::theme::is_dark(),
         );
+        let glyphs = glyphs(ui);
         if let Some(c) = &self.cached {
-            if c.key == key && c.src == src {
+            if c.key == key && c.src == src && Arc::ptr_eq(&c.glyphs, &glyphs) {
                 return c.galley.clone();
             }
         }
@@ -483,6 +499,7 @@ impl Editor {
             src: src.to_string(),
             display,
             galley: galley.clone(),
+            glyphs,
         });
         galley
     }
@@ -491,7 +508,9 @@ impl Editor {
     /// the text highlighted as it is.
     fn layout_for(&self, ui: &Ui, lang: Lang, text: &str, size: f32) -> Arc<Galley> {
         if let Some(c) = &self.cached {
-            if c.display == text && c.key.0 == lang && c.key.1 == size.to_bits() {
+            if c.display == text
+                && (c.key.0, c.key.1, c.key.4) == (lang, size.to_bits(), crate::theme::is_dark())
+            {
                 return c.galley.clone();
             }
         }
@@ -815,14 +834,14 @@ impl Editor {
                 }
                 self.list_scroll = self.list_scroll.clamp(0., max_scroll);
                 let p = ui.painter().with_clip_rect(tip);
-                p.rect_filled(tip, 0., Theme::PANEL);
+                p.rect_filled(tip, 0., Theme::panel());
                 dotted(&p, tip);
                 rec.node(
                     || "code.complete".into(),
                     tip,
                     NodeStyle::new()
-                        .fill(Theme::PANEL)
-                        .border(crate::scene::Line::dotted(Theme::INK))
+                        .fill(Theme::panel())
+                        .border(crate::scene::Line::dotted(Theme::ink()))
                         .z(1),
                 );
                 let lp = p.with_clip_rect(list);
@@ -836,9 +855,13 @@ impl Editor {
                         continue;
                     }
                     let selected = i == c.selected;
-                    let color = if selected { Theme::WHITE } else { Theme::INK };
+                    let color = if selected {
+                        Theme::on_ink()
+                    } else {
+                        Theme::ink()
+                    };
                     if selected {
-                        lp.rect_filled(row, 0., Theme::INK);
+                        lp.rect_filled(row, 0., Theme::ink());
                     }
                     let o = &c.options[i];
                     let text_at = pos2(row.left() + 3., row.top() + 1.);
@@ -859,7 +882,7 @@ impl Editor {
                     }
                     let mut style = NodeStyle::new().text(&o.label, font, color).z(1);
                     if selected {
-                        style.fill = Some(Theme::INK);
+                        style.fill = Some(Theme::ink());
                     }
                     let k = i - w0;
                     rec.node(|| format!("code.complete.row[{k}]"), row, style);
@@ -922,14 +945,14 @@ pub fn find_bar(
         .order(Order::Foreground)
         .fixed_pos(bar.min)
         .show(ui.ctx(), |ui| {
-            ui.painter().rect_filled(bar, 0., Theme::PANEL);
+            ui.painter().rect_filled(bar, 0., Theme::panel());
             dotted(ui.painter(), bar);
             rec.node(
                 || "find".into(),
                 bar,
                 NodeStyle::new()
-                    .fill(Theme::PANEL)
-                    .border(crate::scene::Line::dotted(Theme::INK))
+                    .fill(Theme::panel())
+                    .border(crate::scene::Line::dotted(Theme::ink()))
                     .z(1),
             );
             let input = Rect::from_min_size(bar.min + vec2(6., 4.), vec2(160., h - 8.));
@@ -940,7 +963,7 @@ pub fn find_bar(
                     .id(id)
                     .font(font.id())
                     .frame(false)
-                    .text_color(Theme::INK)
+                    .text_color(Theme::ink())
                     .margin(Margin::ZERO),
             );
             if find.focus {
@@ -984,12 +1007,12 @@ pub fn find_bar(
                 Align2::LEFT_CENTER,
                 &count,
                 font.id(),
-                Theme::INK_SOFT,
+                Theme::ink_soft(),
             );
             rec.node(
                 || "find.count".into(),
                 Rect::from_min_size(count_at - vec2(0., 7.), vec2(count.len() as f32 * 7.2, 14.)),
-                NodeStyle::new().text(&count, font, Theme::INK_SOFT).z(1),
+                NodeStyle::new().text(&count, font, Theme::ink_soft()).z(1),
             );
             let button = |ui: &mut Ui, x: f32, label: &str| {
                 let r = Rect::from_min_size(pos2(x, bar.top() + 4.), vec2(18., h - 8.));

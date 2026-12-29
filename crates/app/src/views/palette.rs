@@ -79,20 +79,20 @@ pub fn show(ctx: &Context, s: &mut AppState) {
         .show(ctx, |ui| {
             let backdrop = ui.interact(screen, Id::new("palette-backdrop"), Sense::click());
             let on_panel = ui.interact(panel, Id::new("palette-panel"), Sense::click());
-            ui.painter().rect_filled(screen, 0., T::BACKDROP);
-            ui.painter().rect_filled(panel, 0., T::PANEL);
+            ui.painter().rect_filled(screen, 0., T::backdrop());
+            ui.painter().rect_filled(panel, 0., T::panel());
             ui.painter().rect_stroke(
                 panel.shrink(1.),
                 0.,
-                Stroke::new(2., T::INK),
+                Stroke::new(2., T::ink()),
                 StrokeKind::Middle,
             );
             rec.node(
                 || "palette".into(),
                 panel,
                 NodeStyle::new()
-                    .fill(T::PANEL)
-                    .border(Line::solid(2., T::INK))
+                    .fill(T::panel())
+                    .border(Line::solid(2., T::ink()))
                     .z(Z),
             );
             let left = panel.left() + PAD_X;
@@ -108,18 +108,18 @@ pub fn show(ctx: &Context, s: &mut AppState) {
                 TextEdit::singleline(&mut palette.query)
                     .frame(false)
                     .font(TEXT.id())
-                    .text_color(T::INK)
+                    .text_color(T::ink())
                     .desired_width(f32::INFINITY)
                     .hint_text(
-                        RichText::new("Type a command, or a step number…").color(T::INK_SOFT),
+                        RichText::new("Type a command, or a step number…").color(T::ink_soft()),
                     ),
             );
             rec.node(
                 || "palette.input".into(),
                 field,
                 NodeStyle::new()
-                    .border(Line::dotted(T::INK))
-                    .text(&palette.query, TEXT, T::INK)
+                    .border(Line::dotted(T::ink()))
+                    .text(&palette.query, TEXT, T::ink())
                     .z(Z),
             );
             if palette.focus {
@@ -134,15 +134,15 @@ pub fn show(ctx: &Context, s: &mut AppState) {
                 // `.empty-state`: centred 12px ink-soft.
                 let text = "No matching commands";
                 let g =
-                    crate::theme::css_galley(ui.ctx(), text, TEXT, 0., LINE_H, T::INK_SOFT, None);
+                    crate::theme::css_galley(ui.ctx(), text, TEXT, 0., LINE_H, T::ink_soft(), None);
                 let at = list.center() - g.size() / 2.;
                 let r = Rect::from_min_size(at, g.size());
                 let lead = crate::theme::half_leading(ui.ctx(), TEXT, LINE_H);
-                ui.painter().galley(at + vec2(0., lead), g, T::INK_SOFT);
+                ui.painter().galley(at + vec2(0., lead), g, T::ink_soft());
                 rec.node(
                     || "palette.empty".into(),
                     r,
-                    NodeStyle::new().text(text, TEXT, T::INK_SOFT).z(Z),
+                    NodeStyle::new().text(text, TEXT, T::ink_soft()).z(Z),
                 );
             } else {
                 let mut body = ui.new_child(
@@ -203,22 +203,23 @@ pub fn show(ctx: &Context, s: &mut AppState) {
                                 let font = FontSpec::new(11., 700);
                                 let title = group.to_uppercase();
                                 let at = pos2(r.left() + 8., r.center().y - 16.5 / 2.);
-                                let d = css_text(p, at, &title, font, 1., 16.5, T::INK_SOFT, None);
+                                let d =
+                                    css_text(p, at, &title, font, 1., 16.5, T::ink_soft(), None);
                                 rec.node(
                                     || format!("palette.group[{group}]"),
                                     d,
-                                    NodeStyle::new().text(&title, font, T::INK_SOFT).z(Z),
+                                    NodeStyle::new().text(&title, font, T::ink_soft()).z(Z),
                                 );
                                 continue;
                             };
                             let c = &choices[i];
                             let selected = palette.selection == i;
                             if selected {
-                                p.rect_filled(r, 0., T::BLUE_PALE);
+                                p.rect_filled(r, 0., T::blue_pale());
                                 p.rect_filled(
                                     Rect::from_min_size(r.min, vec2(2., r.height())),
                                     0.,
-                                    T::BLUE,
+                                    T::blue(),
                                 );
                                 if up || down || input.changed() {
                                     hit.scroll_to_me(None)
@@ -237,7 +238,7 @@ pub fn show(ctx: &Context, s: &mut AppState) {
                                 TEXT,
                                 0.,
                                 LINE_H,
-                                T::INK,
+                                T::ink(),
                                 None,
                             );
                             if !c.hint.is_empty() {
@@ -247,23 +248,28 @@ pub fn show(ctx: &Context, s: &mut AppState) {
                                     TEXT,
                                     0.,
                                     LINE_H,
-                                    T::INK_SOFT,
+                                    T::ink_soft(),
                                     None,
                                 );
                                 let lead = crate::theme::half_leading(ui.ctx(), TEXT, LINE_H);
                                 p.galley(
                                     pos2(r.right() - 8. - g.size().x, y + lead),
                                     g,
-                                    T::INK_SOFT,
+                                    T::ink_soft(),
                                 );
                             }
                             rec.node(
                                 || format!("palette.row[{shown}]"),
                                 r,
                                 NodeStyle::new()
-                                    .fill_if(selected, T::BLUE_PALE)
-                                    .sides(Line::NONE, Line::NONE, Line::dotted(T::INK), Line::NONE)
-                                    .text(&c.title, TEXT, T::INK)
+                                    .fill_if(selected, T::blue_pale())
+                                    .sides(
+                                        Line::NONE,
+                                        Line::NONE,
+                                        Line::dotted(T::ink()),
+                                        Line::NONE,
+                                    )
+                                    .text(&c.title, TEXT, T::ink())
                                     .z(Z),
                             );
                             shown += 1;

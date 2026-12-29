@@ -79,7 +79,7 @@ fn every_error_is_listed_and_leads_to_its_line() {
     assert_eq!(text("errors[0].hint[0]"), "Hint: add #include <climits>");
     assert_eq!(text("errors[2].place"), "7:9");
     // Every one of the lines is marked, in red and with a cross.
-    let wash = Some(css(Theme::ERROR_LINE));
+    let wash = Some(css(Theme::error_line()));
     for line in [3, 5, 7] {
         assert_eq!(get(&nodes, &format!("code.line[{line}]")).fill, wash);
     }

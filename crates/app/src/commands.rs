@@ -1,5 +1,5 @@
 use crate::keymap::keys_for;
-use crate::settings::{FontSize, LineNumbers, Settings};
+use crate::settings::{FontSize, LineNumbers, Settings, ThemeChoice};
 use runner::Lang;
 #[derive(Debug)]
 pub struct Command {
@@ -145,6 +145,18 @@ pub fn commands(trace: bool, s: &Settings, lang: Lang, query: &str) -> Vec<Comma
         check(s.line_numbers == LineNumbers::Absolute),
         "Settings",
     );
+    for (id, title, theme) in [
+        ("theme-dark", "Theme: Dark", ThemeChoice::Dark),
+        ("theme-light", "Theme: Light", ThemeChoice::Light),
+        (
+            "theme-system",
+            "Theme: Same as the system",
+            ThemeChoice::System,
+        ),
+    ] {
+        let words = "appearance colours colors mode";
+        add(id, title, words, check(s.theme == theme), "Settings");
+    }
     if edit {
         add(
             "lang-c",

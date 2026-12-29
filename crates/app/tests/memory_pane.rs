@@ -68,6 +68,8 @@ impl Pane {
     fn new() -> Self {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
+        // The colours spelled out below are those of the light theme.
+        theme::apply(&ctx, cpp_tutor_app::settings::ThemeChoice::Light);
         Pane { ctx }
     }
     /// One frame with `events`; the recorded nodes and the click's action.
@@ -206,7 +208,7 @@ fn frames_are_named_and_the_current_one_marked() {
     // `.frame-name`: no fill, blue function name, dotted rule below.
     assert_eq!(head.fill, None);
     assert_eq!(head.text.as_deref(), Some("place()"));
-    assert_eq!(head.color.as_deref(), Some(css(Theme::BLUE).as_str()));
+    assert_eq!(head.color.as_deref(), Some(css(Theme::blue()).as_str()));
     assert_eq!(head.font.as_ref().unwrap().size, 11.);
     let current = node(&nodes, "frame[1:place(int)]").border.clone().unwrap();
     assert_eq!(
@@ -373,7 +375,7 @@ fn changed_leaves_are_tinted_never_a_container_body() {
     );
     let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
     let tile = node(&nodes, "frame[0:main]/a/[0]");
-    assert_eq!(tile.fill.as_deref(), Some(css(Theme::CHANGED).as_str()));
+    assert_eq!(tile.fill.as_deref(), Some(css(Theme::changed()).as_str()));
     let bar = node(&nodes, "frame[0:main]/a/[0].inset");
     assert_eq!((bar.rect[2], bar.fill.as_deref()), (2., Some("#f2b100")));
     assert_eq!(node(&nodes, "frame[0:main]/a").fill, None);
@@ -1139,13 +1141,13 @@ fn a_folded_caller_separates_its_name_from_its_values() {
     let (nodes, _) = Pane::new().frame(&b.0, &l, 0, vec![]);
     let head = node(&nodes, "frame[0:main]/header");
     assert_eq!(head.text.as_deref(), Some("▸ main()"));
-    assert_eq!(head.color.as_deref(), Some(css(Theme::BLUE).as_str()));
+    assert_eq!(head.color.as_deref(), Some(css(Theme::blue()).as_str()));
     let known = node(&nodes, "frame[0:main]/summary[n]");
     assert_eq!(known.text.as_deref(), Some("n = 3"));
-    assert_eq!(known.color.as_deref(), Some(css(Theme::INK).as_str()));
+    assert_eq!(known.color.as_deref(), Some(css(Theme::ink()).as_str()));
     let unset = node(&nodes, "frame[0:main]/summary[k]");
     assert_eq!(unset.text.as_deref(), Some("k = not set yet"));
-    assert_eq!(unset.color.as_deref(), Some(css(Theme::GUTTER).as_str()));
+    assert_eq!(unset.color.as_deref(), Some(css(Theme::gutter()).as_str()));
     // Its own box already closes the line.
     assert!(head.border.is_none());
 }

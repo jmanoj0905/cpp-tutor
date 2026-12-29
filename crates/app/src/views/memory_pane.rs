@@ -221,7 +221,7 @@ pub fn paint_with(
                     stack.right_top() - Vec2::new(1., 0.),
                     stack.right_bottom() - Vec2::new(1., 0.),
                 );
-                style = style.sides(none, Line::dotted(Theme::INK), none, none);
+                style = style.sides(none, Line::dotted(Theme::ink()), none, none);
             }
             rec.node(|| "stack".into(), stack, style);
             if !empty {
@@ -255,13 +255,13 @@ pub fn paint_with(
                     title,
                     TITLE_SPACING * k,
                     r.height(),
-                    Theme::INK_SOFT,
+                    Theme::ink_soft(),
                     None,
                 );
                 rec.node(
                     || id.into(),
                     r,
-                    NodeStyle::new().text(text, title, Theme::INK_SOFT),
+                    NodeStyle::new().text(text, title, Theme::ink_soft()),
                 );
                 let word = ERect::from_min_size(r.min, Vec2::new(50. * k, r.height()));
                 ui.interact(word, Id::new(id), Sense::hover())
@@ -283,13 +283,13 @@ pub fn paint_with(
                     font,
                     0.,
                     r.height(),
-                    Theme::INK_SOFT,
+                    Theme::ink_soft(),
                     None,
                 );
                 rec.node(
                     || "heap.empty".into(),
                     r,
-                    NodeStyle::new().text(text, font, Theme::INK_SOFT),
+                    NodeStyle::new().text(text, font, Theme::ink_soft()),
                 );
             }
             if !empty {
@@ -325,13 +325,13 @@ pub fn paint_with(
                     header_font,
                     0.,
                     r.height(),
-                    Theme::BLUE,
+                    Theme::blue(),
                     None,
                 );
                 rec.node(
                     || format!("stack.page[{page}]"),
                     r,
-                    NodeStyle::new().text(text, header_font, Theme::BLUE),
+                    NodeStyle::new().text(text, header_font, Theme::blue()),
                 );
                 let hit = ui
                     .interact(r, Id::new(("stack-page", *page)), Sense::click())
@@ -357,13 +357,13 @@ pub fn paint_with(
                     painter.rect_stroke(
                         r,
                         0.,
-                        Stroke::new(1., Theme::BLUE),
+                        Stroke::new(1., Theme::blue()),
                         egui::StrokeKind::Inside,
                     );
-                    Line::solid(1., Theme::BLUE)
+                    Line::solid(1., Theme::blue())
                 } else {
                     crate::theme::dotted(&painter, r);
-                    Line::dotted(Theme::INK)
+                    Line::dotted(Theme::ink())
                 };
                 rec.node(|| fid.clone(), r, NodeStyle::new().border(border));
                 let head = at(f.title_rect);
@@ -396,9 +396,9 @@ pub fn paint_with(
                                 let (v, _) = layout::value_text(mem, c);
                                 let name = mem.cells.get(c.name);
                                 let color = if pending(mem, c) {
-                                    Theme::GUTTER
+                                    Theme::gutter()
                                 } else {
-                                    Theme::INK
+                                    Theme::ink()
                                 };
                                 summary.push((name, format!("{name} = {v}"), color));
                             }
@@ -439,13 +439,13 @@ pub fn paint_with(
                         font,
                         0.,
                         r.height(),
-                        Theme::INK_SOFT,
+                        Theme::ink_soft(),
                         None,
                     );
                     rec.node(
                         || format!("{fid}/running"),
                         r,
-                        NodeStyle::new().text(running, font, Theme::INK_SOFT),
+                        NodeStyle::new().text(running, font, Theme::ink_soft()),
                     );
                     avail -= 84. * k;
                 }
@@ -457,7 +457,7 @@ pub fn paint_with(
                     header_font,
                     0.,
                     TITLE_PX * 1.5 * k,
-                    Theme::BLUE,
+                    Theme::blue(),
                     None,
                 );
                 rec.node(
@@ -470,11 +470,11 @@ pub fn paint_with(
                     },
                     head,
                     if ruled {
-                        NodeStyle::new().sides(none, none, Line::dotted(Theme::INK), none)
+                        NodeStyle::new().sides(none, none, Line::dotted(Theme::ink()), none)
                     } else {
                         NodeStyle::new()
                     }
-                    .text(&label, header_font, Theme::BLUE),
+                    .text(&label, header_font, Theme::blue()),
                 );
                 let font = FontSpec::mono(TITLE_PX * k);
                 let gap = 16. * k;
@@ -509,9 +509,9 @@ pub fn paint_with(
                              place in a list",
                         );
                     let color = if hovered.hovered() {
-                        Theme::INK
+                        Theme::ink()
                     } else {
-                        Theme::INK_SOFT
+                        Theme::ink_soft()
                     };
                     css_text(
                         &painter,
@@ -526,7 +526,7 @@ pub fn paint_with(
                     rec.node(
                         || format!("{fid}/internals"),
                         rr,
-                        NodeStyle::new().text(&text, font, Theme::INK_SOFT),
+                        NodeStyle::new().text(&text, font, Theme::ink_soft()),
                     );
                     if hovered.clicked() {
                         if let Some(fr) = f.frame.and_then(|i| mem.frames.get(i)) {
@@ -598,9 +598,9 @@ pub fn paint_with(
                     .interact(rr, Id::new("shapes-restore"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
                 let color = if hit.hovered() {
-                    Theme::INK
+                    Theme::ink()
                 } else {
-                    Theme::INK_SOFT
+                    Theme::ink_soft()
                 };
                 let text = &sv.off;
                 css_text(
@@ -616,7 +616,7 @@ pub fn paint_with(
                 rec.node(
                     || "heap.shapes-off".into(),
                     rr,
-                    NodeStyle::new().text(text, font, Theme::INK_SOFT),
+                    NodeStyle::new().text(text, font, Theme::ink_soft()),
                 );
                 if hit.clicked() {
                     action = Some(MemoryAction::Shape(
@@ -628,11 +628,11 @@ pub fn paint_with(
             // Under the boxes they join.
             for (n, [a, b]) in layout.tree_edges.iter().enumerate() {
                 let (a, b) = (o + Vec2::new(a.x, a.y), o + Vec2::new(b.x, b.y));
-                painter.line_segment([a, b], Stroke::new(1., Theme::BLUE));
+                painter.line_segment([a, b], Stroke::new(1., Theme::blue()));
                 rec.node(
                     || format!("stack.tree-edge[{n}]"),
                     ERect::from_two_pos(a, b),
-                    NodeStyle::new().border(Line::solid(1., Theme::BLUE)),
+                    NodeStyle::new().border(Line::solid(1., Theme::blue())),
                 );
             }
             let mut scratch = String::with_capacity(24);
@@ -655,23 +655,23 @@ pub fn paint_with(
                 let style = |s| with(s, op);
                 let mut node = NodeStyle::new();
                 if b.tinted {
-                    painter.rect_filled(r, 0., Theme::CHANGED);
+                    painter.rect_filled(r, 0., Theme::changed());
                     painter.rect_filled(
                         ERect::from_min_size(r.min, Vec2::new(2., r.height())),
                         0.,
-                        Theme::YELLOW,
+                        Theme::yellow(),
                     );
-                    node = node.fill(Theme::CHANGED);
+                    node = node.fill(Theme::changed());
                     rec.node(
                         || format!("{}.inset", path(b.cell)),
                         ERect::from_min_size(r.min, Vec2::new(2., r.height())),
-                        style(NodeStyle::new().fill(Theme::YELLOW)),
+                        style(NodeStyle::new().fill(Theme::yellow())),
                     );
                 }
                 match b.border {
                     Border::All => {
                         crate::theme::dotted(&painter, r);
-                        node = node.border(Line::dotted(Theme::INK));
+                        node = node.border(Line::dotted(Theme::ink()));
                     }
                     Border::Bottom => {
                         dots(
@@ -679,7 +679,7 @@ pub fn paint_with(
                             r.left_bottom() - Vec2::new(0., 1.),
                             r.right_bottom() - Vec2::new(0., 1.),
                         );
-                        node = node.sides(none, none, Line::dotted(Theme::INK), none);
+                        node = node.sides(none, none, Line::dotted(Theme::ink()), none);
                     }
                     Border::None => {}
                 }
@@ -688,13 +688,13 @@ pub fn paint_with(
                     painter.rect_stroke(
                         r.expand(1.),
                         0.,
-                        Stroke::new(2., Theme::BLUE),
+                        Stroke::new(2., Theme::blue()),
                         egui::StrokeKind::Outside,
                     );
                     rec.node(
                         || format!("{}.outline", path(b.cell)),
                         ring,
-                        style(NodeStyle::new().border(Line::solid(2., Theme::BLUE))),
+                        style(NodeStyle::new().border(Line::solid(2., Theme::blue()))),
                     );
                 }
                 let name = mem.cells.get(cell.name);
@@ -716,9 +716,9 @@ pub fn paint_with(
                     && b.name_rect.height() > 0.
                 {
                     let (font, color, lh) = if b.caption {
-                        (FontSpec::mono(CAPTION_PX * k), Theme::INK_SOFT, 15. * k)
+                        (FontSpec::mono(CAPTION_PX * k), Theme::ink_soft(), 15. * k)
                     } else {
-                        (data, Theme::INK, line_h)
+                        (data, Theme::ink(), line_h)
                     };
                     let nr = at(b.name_rect);
                     let shown = fit(label, nr.width(), font.size);
@@ -758,13 +758,13 @@ pub fn paint_with(
                         font,
                         0.,
                         line_h,
-                        Theme::INK,
+                        Theme::ink(),
                         None,
                     );
                     rec.node(
                         || path(b.cell).to_owned(),
                         r,
-                        style(node.text(value, font, Theme::INK)),
+                        style(node.text(value, font, Theme::ink())),
                     );
                     continue;
                 }
@@ -788,7 +788,7 @@ pub fn paint_with(
                         font,
                         0.,
                         line_h,
-                        Theme::INK_SOFT,
+                        Theme::ink_soft(),
                         None,
                     );
                     if shown != ty {
@@ -799,7 +799,7 @@ pub fn paint_with(
                         || format!("{}/type", path(b.cell)),
                         tr,
                         NodeStyle::new()
-                            .text(&shown, font, Theme::INK_SOFT)
+                            .text(&shown, font, Theme::ink_soft())
                             .opacity(op),
                     );
                 }
@@ -808,13 +808,13 @@ pub fn paint_with(
                 let reference = cell.kind == Kind::Reference;
                 let unknown = layout::bad_pointer(cell);
                 let color = if pending(mem, cell) {
-                    Theme::GUTTER
+                    Theme::gutter()
                 } else if unknown {
-                    Theme::RED
+                    Theme::red()
                 } else if reference {
-                    Theme::BLUE
+                    Theme::blue()
                 } else {
-                    Theme::INK
+                    Theme::ink()
                 };
                 if !b.hide_head {
                     let wraps = reference || vr.height() > 1.5 * line_h;
@@ -893,14 +893,14 @@ pub fn paint_with(
                     if unknown {
                         painter.extend(egui::Shape::dashed_line(
                             &ring_points(pr.center(), pr.width() / 2. - 1.),
-                            Stroke::new(2., Theme::RED),
+                            Stroke::new(2., Theme::red()),
                             2.,
                             2.,
                         ));
-                        node = node.border(Line::dashed(2., Theme::RED));
+                        node = node.border(Line::dashed(2., Theme::red()));
                     } else {
-                        painter.circle_filled(pr.center(), pr.width() / 2., Theme::BLUE);
-                        node = node.fill(Theme::BLUE);
+                        painter.circle_filled(pr.center(), pr.width() / 2., Theme::blue());
+                        node = node.fill(Theme::blue());
                     }
                     rec.node(|| format!("{}/port", path(b.cell)), pr, style(node));
                 }
@@ -925,13 +925,13 @@ pub fn paint_with(
                         font,
                         0.,
                         br.height() - 2. * k,
-                        Theme::INK_SOFT,
+                        Theme::ink_soft(),
                         None,
                     );
                     rec.node(
                         || format!("{}/badge", path(b.cell)),
                         br,
-                        style(NodeStyle::new().text(text, font, Theme::INK_SOFT)),
+                        style(NodeStyle::new().text(text, font, Theme::ink_soft())),
                     );
                 }
                 if let Some((cr, kind)) = b.children {
@@ -954,9 +954,9 @@ pub fn paint_with(
                 let mut painter = painter.clone();
                 painter.multiply_opacity(g.opacity);
                 let color = if g.faint {
-                    Theme::GUTTER
+                    Theme::gutter()
                 } else {
-                    Theme::INK_SOFT
+                    Theme::ink_soft()
                 };
                 let font = FontSpec::mono(DATA_PX * k);
                 css_text(&painter, r.min, g.text, font, 0., line_h, color, None);
@@ -984,13 +984,13 @@ pub fn paint_with(
                 let response = ui
                     .interact(r, id, Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
-                let color = if response.hovered() && color == Theme::INK_SOFT {
-                    Theme::INK
+                let color = if response.hovered() && color == Theme::ink_soft() {
+                    Theme::ink()
                 } else {
                     color
                 };
-                painter.rect_filled(r, 0., Theme::PANEL);
-                if border == Theme::INK {
+                painter.rect_filled(r, 0., Theme::panel());
+                if border == Theme::ink() {
                     crate::theme::dotted(&painter, r);
                 } else {
                     crate::theme::dotted_in(&painter, r, border);
@@ -1013,11 +1013,15 @@ pub fn paint_with(
                     continue;
                 }
                 let color = if c.chip.on() {
-                    Theme::BLUE
+                    Theme::blue()
                 } else {
-                    Theme::INK_SOFT
+                    Theme::ink_soft()
                 };
-                let border = if c.chip.on() { Theme::BLUE } else { Theme::INK };
+                let border = if c.chip.on() {
+                    Theme::blue()
+                } else {
+                    Theme::ink()
+                };
                 let op = c.opacity;
                 if chip(
                     r,
@@ -1036,7 +1040,7 @@ pub fn paint_with(
                     NodeStyle {
                         opacity: op,
                         ..NodeStyle::new()
-                            .fill(Theme::PANEL)
+                            .fill(Theme::panel())
                             .border(Line::dotted(border))
                             .text(c.chip.text(), chip_font, color)
                     },
@@ -1062,8 +1066,8 @@ pub fn paint_with(
                     r,
                     Id::new(("memory-more", m.cell)),
                     &text,
-                    Theme::INK_SOFT,
-                    Theme::INK,
+                    Theme::ink_soft(),
+                    Theme::ink(),
                     op,
                     &hint,
                 ) {
@@ -1075,9 +1079,9 @@ pub fn paint_with(
                     NodeStyle {
                         opacity: op,
                         ..NodeStyle::new()
-                            .fill(Theme::PANEL)
-                            .border(Line::dotted(Theme::INK))
-                            .text(&text, chip_font, Theme::INK_SOFT)
+                            .fill(Theme::panel())
+                            .border(Line::dotted(Theme::ink()))
+                            .text(&text, chip_font, Theme::ink_soft())
                     },
                 );
             }
@@ -1085,11 +1089,11 @@ pub fn paint_with(
             for &j in &layout.pointed {
                 if let Some(b) = layout.targets.get(&j) {
                     let r = at(*b);
-                    painter.rect_stroke(r, 0., Stroke::new(2., Theme::BLUE), StrokeKind::Inside);
+                    painter.rect_stroke(r, 0., Stroke::new(2., Theme::blue()), StrokeKind::Inside);
                     rec.node(
                         || format!("{}/pointed", path(j)),
                         r,
-                        NodeStyle::new().border(Line::solid(2., Theme::BLUE)),
+                        NodeStyle::new().border(Line::solid(2., Theme::blue())),
                     );
                 }
             }
@@ -1106,13 +1110,13 @@ pub fn paint_with(
                     font,
                     0.,
                     r.height(),
-                    Theme::BLUE,
+                    Theme::blue(),
                     None,
                 );
                 rec.node(
                     || format!("{}/mark", path(m.cell)),
                     r,
-                    NodeStyle::new().text(&m.text, font, Theme::BLUE),
+                    NodeStyle::new().text(&m.text, font, Theme::blue()),
                 );
             }
             for &(j, first, r) in &layout.row_labels {
@@ -1121,11 +1125,11 @@ pub fn paint_with(
                     continue;
                 }
                 let label = mem.cells.get(mem.cells.cell(j).name);
-                css_text(&painter, r.min, label, data, 0., line_h, Theme::INK, None);
+                css_text(&painter, r.min, label, data, 0., line_h, Theme::ink(), None);
                 rec.node(
                     || format!("{}/label[{first}]", path(j)),
                     r,
-                    NodeStyle::new().text(label, data, Theme::INK),
+                    NodeStyle::new().text(label, data, Theme::ink()),
                 );
             }
             for &(j, r) in &layout.addresses {
@@ -1150,13 +1154,13 @@ pub fn paint_with(
                     font,
                     0.,
                     r.height(),
-                    Theme::BLUE,
+                    Theme::blue(),
                     None,
                 );
                 rec.node(
                     || format!("{}/address", path(j)),
                     r,
-                    NodeStyle::new().text(address, font, Theme::BLUE),
+                    NodeStyle::new().text(address, font, Theme::blue()),
                 );
             }
             // Pointer arrows, over everything.

@@ -6,7 +6,7 @@
 //! many calls the program made.
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
-    theme::{css_galley, dotted_in, half_leading, scroll_into_view, Theme as T},
+    theme::{css_galley, dotted_in, half_leading, on_yellow, scroll_into_view, Theme as T},
     views::call_tree::State,
 };
 use eframe::egui::*;
@@ -24,7 +24,7 @@ const EM: f32 = 7.2;
 /// How the row of a call is filled, and its opacity.
 pub fn row_look(state: NodeState) -> (Option<Color32>, f32) {
     match state {
-        NodeState::Current => (Some(T::YELLOW), 1.),
+        NodeState::Current => (Some(T::yellow()), 1.),
         NodeState::Future => (None, 0.35),
         _ => (None, 1.),
     }
@@ -74,13 +74,18 @@ pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, state: &mut State, rec: &
             if let Some(fill) = fill {
                 rp.rect_filled(r, 0., fill);
             }
-            dotted_in(&rp, r, T::INK);
+            let line = if fill.is_some() {
+                on_yellow(T::ink())
+            } else {
+                T::ink()
+            };
+            dotted_in(&rp, r, line);
             rec.node(
                 || format!("log.node[{}]", n.id),
                 r,
                 NodeStyle::new()
-                    .fill_if(fill.is_some(), T::YELLOW)
-                    .border(Line::dotted(T::INK))
+                    .fill_if(fill.is_some(), T::yellow())
+                    .border(Line::dotted(line))
                     .opacity(opacity),
             );
             let row = ui.interact(r, Id::new(("call-log-row", n.id)), Sense::click());
@@ -90,12 +95,12 @@ pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, state: &mut State, rec: &
             if state.selected == Some(n.id) {
                 // `outline: 2px solid var(--blue)` outside the border.
                 let o = r.expand(2.);
-                rp.rect_stroke(o, 0., Stroke::new(2., T::BLUE), StrokeKind::Inside);
+                rp.rect_stroke(o, 0., Stroke::new(2., T::blue()), StrokeKind::Inside);
                 rec.node(
                     || format!("log.node[{}].outline", n.id),
                     o,
                     NodeStyle::new()
-                        .border(Line::solid(2., T::BLUE))
+                        .border(Line::solid(2., T::blue()))
                         .opacity(opacity),
                 );
             }
@@ -103,6 +108,11 @@ pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, state: &mut State, rec: &
             let y = r.top() + 3.;
             let lead = half_leading(&ctx, font, LINE);
             let mut put = |rp: &Painter, id: &str, x: f32, text: &str, color: Color32| -> Rect {
+                let color = if fill.is_some() {
+                    on_yellow(color)
+                } else {
+                    color
+                };
                 let g = css_galley(&ctx, text, font, 0., LINE, color, None);
                 let tr =
                     Rect::from_min_size(pos2(x, y), vec2(text.chars().count() as f32 * EM, LINE));
@@ -117,7 +127,7 @@ pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, state: &mut State, rec: &
             let collapsed = is_collapsed(n, step, &state.collapsed);
             if !n.children.is_empty() {
                 let glyph = if collapsed { "▶" } else { "▼" };
-                let fr = put(&rp, "fold", x, glyph, T::INK_SOFT);
+                let fr = put(&rp, "fold", x, glyph, T::ink_soft());
                 if ui
                     .interact(fr, Id::new(("call-log-fold", n.id)), Sense::click())
                     .clicked()
@@ -132,14 +142,14 @@ pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, state: &mut State, rec: &
             } else {
                 call_label(n)
             };
-            let lr = put(&rp, "label", x, &label, T::INK);
+            let lr = put(&rp, "label", x, &label, T::ink());
             if collapsed {
                 let inside = tree.descendants(id);
                 let count = format!(
                     "({inside} call{} inside)",
                     if inside == 1 { "" } else { "s" }
                 );
-                put(&rp, "count", lr.right() + 6., &count, T::INK_SOFT);
+                put(&rp, "count", lr.right() + 6., &count, T::ink_soft());
             }
         }
         rec.clip(clip);

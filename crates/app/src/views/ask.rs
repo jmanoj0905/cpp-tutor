@@ -90,23 +90,23 @@ pub fn show(ctx: &Context, s: &mut AppState) {
         .show(ctx, |ui| {
             ui.interact(screen, Id::new("ask-backdrop"), Sense::click());
             let p = ui.painter();
-            p.rect_filled(screen, 0., T::BACKDROP);
-            p.rect_filled(panel, 0., T::PANEL);
-            p.rect_stroke(panel, 0., Stroke::new(2., T::INK), StrokeKind::Inside);
+            p.rect_filled(screen, 0., T::backdrop());
+            p.rect_filled(panel, 0., T::panel());
+            p.rect_stroke(panel, 0., Stroke::new(2., T::ink()), StrokeKind::Inside);
             s.scene.node(
                 || "ask".into(),
                 panel,
                 NodeStyle::new()
-                    .fill(T::PANEL)
-                    .border(Line::solid(2., T::INK))
+                    .fill(T::panel())
+                    .border(Line::solid(2., T::ink()))
                     .z(Z),
             );
             let mut y = panel.top() + PAD;
             for (id, text, weight) in [("ask.title", &title, 700), ("ask.body", &body, 400)] {
                 let font = FontSpec::new(13., weight);
                 let at = pos2(panel.left() + PAD, y);
-                let drawn = css_text(p, at, text, font, 0., LINE, T::INK, None);
-                let style = NodeStyle::new().text(text, font, T::INK).z(Z);
+                let drawn = css_text(p, at, text, font, 0., LINE, T::ink(), None);
+                let style = NodeStyle::new().text(text, font, T::ink()).z(Z);
                 s.scene.node(|| id.into(), drawn, style);
                 y += LINE + 8.;
             }

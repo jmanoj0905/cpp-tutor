@@ -1,75 +1,172 @@
 use eframe::egui::*;
-/// The site's colours (`legacy-web:frontend/src/index.css`): the `:root`
-/// tokens under their CSS names, then the literal colours its rules use.
-pub struct Theme;
-impl Theme {
-    pub const BG: Color32 = Color32::WHITE;
-    pub const PANEL: Color32 = Color32::WHITE;
-    pub const CODE_BG: Color32 = Color32::WHITE;
-    pub const INK: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
-    pub const INK_SOFT: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
+/// One table for both themes: a colour's name, then what it is in light and
+/// in dark.
+macro_rules! palettes {
+    ($($(#[$doc:meta])* $name:ident: $light:expr, $dark:expr;)*) => {
+        /// Every colour of one theme.
+        #[derive(Debug, PartialEq)]
+        pub struct Palette {
+            $($(#[$doc])* pub $name: Color32,)*
+        }
+        /// The site's colours (`legacy-web:frontend/src/index.css`).
+        pub static LIGHT: Palette = Palette { $($name: $light,)* };
+        pub static DARK: Palette = Palette { $($name: $dark,)* };
+        /// The colours of the theme in use.
+        pub struct Theme;
+        impl Theme {
+            $($(#[$doc])* pub fn $name() -> Color32 { palette().$name })*
+        }
+    };
+}
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+const fn wash(hex: u32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied_const((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, alpha)
+}
+palettes! {
+    bg: rgb(0xffffff), rgb(0x161616);
+    panel: rgb(0xffffff), rgb(0x161616);
+    code_bg: rgb(0xffffff), rgb(0x161616);
+    ink: rgb(0x111111), rgb(0xe6e6e6);
+    ink_soft: rgb(0x555555), rgb(0xb0b0b0);
+    /// Text on a chip filled with `ink` or `red`.
+    on_ink: rgb(0xffffff), rgb(0x161616);
     /// The just-executed line and its arrow.
-    pub const GREEN: Color32 = Color32::from_rgb(0x2e, 0x8b, 0x3d);
+    green: rgb(0x2e8b3d), rgb(0x62c873);
     /// The next line's arrow and unresolved pointers.
-    pub const RED: Color32 = Color32::from_rgb(0xd6, 0x32, 0x2a);
+    red: rgb(0xd6322a), rgb(0xff7d74);
     /// Resolved pointers and selection.
-    pub const BLUE: Color32 = Color32::from_rgb(0x24, 0x52, 0xcc);
-    pub const BLUE_PALE: Color32 = Color32::from_rgb(0xdb, 0xe6, 0xff);
-    pub const BLUE_DEEP: Color32 = Color32::from_rgb(0x13, 0x27, 0x6b);
+    blue: rgb(0x2452cc), rgb(0x82a8ff);
+    /// Behind the current call, a hovered or a chosen row.
+    blue_pale: rgb(0xdbe6ff), rgb(0x233766);
+    /// The outline of a chosen node, stronger than `blue`.
+    blue_deep: rgb(0x13276b), rgb(0xd0deff);
+    /// The outline of the DP cells computed from the chosen one.
+    dependent: rgb(0xdbe6ff), rgb(0x4a66ad);
     /// "Current": a changed value, the current code line, and the current
-    /// call in the call *log* (the call tree marks it `--blue-pale`).
-    pub const YELLOW: Color32 = Color32::from_rgb(0xf2, 0xb1, 0x00);
+    /// call in the call *log* (the call tree marks it `blue_pale`). Text on
+    /// it goes through [`on_yellow`].
+    yellow: rgb(0xf2b100), rgb(0xf2b100);
+    /// The line that just ran.
+    just_executed: wash(0x2e8b3d, 31), wash(0x62c873, 41);
+    error_line: wash(0xd6322a, 41), wash(0xff7d74, 51);
+    /// The error banner.
+    error_bg: wash(0xd6322a, 26), wash(0xff7d74, 36);
+    /// Line numbers, a dimmed `ink_soft`.
+    gutter: wash(0x555555, 140), wash(0xb0b0b0, 158);
+    /// Behind a changed value.
+    changed: wash(0xf2b100, 56), wash(0xf2b100, 56);
+    /// Faint titles, and menu items that do not apply.
+    stdout_title: rgb(0x9a9a9a), rgb(0x868686);
+    notice: rgb(0xffef9f), rgb(0x443600);
+    /// The editor's cursor line and its gutter.
+    active_line: wash(0xf4c20d, 46), wash(0xf4c20d, 36);
+    /// Over the window behind a dialog.
+    backdrop: wash(0x1a1a1a, 89), wash(0x000000, 150);
+    transparent: Color32::TRANSPARENT, Color32::TRANSPARENT;
+    button_face: rgb(0xefefef), rgb(0x2c2c2c);
+    button_ink: rgb(0x000000), rgb(0xe6e6e6);
 
-    /// `.cm-line.cm-just-executed`: rgba(46, 139, 61, 0.12).
-    pub const JUST_EXECUTED: Color32 = Color32::from_rgba_unmultiplied_const(46, 139, 61, 31);
-    /// `.cm-line.cm-error-line`: rgba(214, 50, 42, 0.16).
-    pub const ERROR_LINE: Color32 = Color32::from_rgba_unmultiplied_const(214, 50, 42, 41);
-    /// `.error` banner: rgba(214, 50, 42, 0.1).
-    pub const ERROR_BG: Color32 = Color32::from_rgba_unmultiplied_const(214, 50, 42, 26);
-    /// Line numbers: rgba(85, 85, 85, 0.55), a dimmed `--ink-soft`.
-    pub const GUTTER: Color32 = Color32::from_rgba_unmultiplied_const(85, 85, 85, 140);
-    /// `.cell-changed`: rgba(242, 177, 0, 0.22) behind a changed value.
-    pub const CHANGED: Color32 = Color32::from_rgba_unmultiplied_const(242, 177, 0, 56);
-    /// `.stdout-title`.
-    pub const STDOUT_TITLE: Color32 = Color32::from_rgb(0x9a, 0x9a, 0x9a);
-    /// `.limit-notice`, `.bp-dead-notice`.
-    pub const NOTICE: Color32 = Color32::from_rgb(0xff, 0xef, 0x9f);
-    /// The editor's cursor line and its gutter: rgba(244, 194, 13, 0.18).
-    pub const ACTIVE_LINE: Color32 = Color32::from_rgba_unmultiplied_const(244, 194, 13, 46);
-    /// `.help-backdrop`: rgba(26, 26, 26, 0.35).
-    pub const BACKDROP: Color32 = Color32::from_rgba_unmultiplied_const(26, 26, 26, 89);
-    /// `.run:hover` text: `#fff`.
-    pub const WHITE: Color32 = Color32::WHITE;
-    /// CSS `transparent` (an unselected tab's bottom border).
-    pub const TRANSPARENT: Color32 = Color32::TRANSPARENT;
-    /// The browser's default button face (`.help-close` has no rule of its
-    /// own, so Chrome draws it): `#efefef` …
-    pub const BUTTON_FACE: Color32 = Color32::from_rgb(0xef, 0xef, 0xef);
-    /// … with a 2px `#000000` border and black text.
-    pub const BUTTON_INK: Color32 = Color32::BLACK;
-
-    // Syntax colours: `cppHighlight` in `legacy-web:frontend/src/CodePanel.tsx`
-    // (comments and preprocessor lines use `INK_SOFT`).
+    // Syntax (comments and preprocessor lines use `ink_soft`).
     /// Keywords, drawn bold.
-    pub const KEYWORD: Color32 = Color32::from_rgb(0x82, 0x50, 0xdf);
-    pub const TYPE: Color32 = Color32::from_rgb(0x0e, 0x74, 0x90);
-    pub const NUMBER: Color32 = Color32::from_rgb(0xb3, 0x59, 0x00);
-    pub const STRING: Color32 = Color32::from_rgb(0x0a, 0x7d, 0x3c);
+    keyword: rgb(0x8250df), rgb(0xbd9cff);
+    type_name: rgb(0x0e7490), rgb(0x63cbe0);
+    number: rgb(0xb35900), rgb(0xf2a765);
+    string: rgb(0x0a7d3c), rgb(0x86d49c);
 
-    // The editor's own colours: CodeMirror's base theme and Chrome's.
-    /// The native text selection (the site has no `drawSelection`):
-    /// Chrome's focused `::selection`, rgb(178, 210, 237) opaque.
-    pub const SELECTION: Color32 = Color32::from_rgb(178, 210, 237);
-    /// The caret: `caret-color: black` in CodeMirror's base theme.
-    pub const CARET: Color32 = Color32::BLACK;
-    /// `.cm-matchingBracket`: #328c8252.
-    pub const MATCHING_BRACKET: Color32 = Color32::from_rgba_unmultiplied_const(50, 140, 130, 82);
-    /// `.cm-nonmatchingBracket`: #bb555544.
-    pub const NONMATCHING_BRACKET: Color32 = Color32::from_rgba_unmultiplied_const(187, 85, 85, 68);
-    /// Chrome's find-in-page: every match yellow …
-    pub const FIND_MATCH: Color32 = Color32::from_rgb(255, 255, 0);
-    /// … the current one orange.
-    pub const FIND_ACTIVE: Color32 = Color32::from_rgb(255, 150, 50);
+    // The editor.
+    selection: rgb(0xb2d2ed), rgb(0x264a73);
+    caret: rgb(0x000000), rgb(0xffffff);
+    matching_bracket: wash(0x328c82, 82), wash(0x5abeb4, 90);
+    nonmatching_bracket: wash(0xbb5555, 68), wash(0xe66e6e, 90);
+    /// Every match of the find bar ...
+    find_match: rgb(0xffff00), rgb(0x544a00);
+    /// ... and the current one.
+    find_active: rgb(0xff9632), rgb(0x8a4300);
+}
+
+thread_local! {
+    /// The interface draws on one thread, which owns its theme (so tests,
+    /// each on its own, do not disturb each other).
+    static CURRENT: std::cell::Cell<&'static Palette> = const { std::cell::Cell::new(&DARK) };
+}
+/// The colours in use.
+pub fn palette() -> &'static Palette {
+    CURRENT.get()
+}
+pub fn is_dark() -> bool {
+    std::ptr::eq(palette(), &DARK)
+}
+/// What `color` is on a yellow fill: yellow is as bright in dark, so text
+/// and lines on it keep light's colours.
+pub fn on_yellow(color: Color32) -> Color32 {
+    let p = palette();
+    match color {
+        c if c == p.ink => LIGHT.ink,
+        c if c == p.ink_soft => LIGHT.ink_soft,
+        c if c == p.blue => LIGHT.blue,
+        c => c,
+    }
+}
+/// egui's own style (tooltips, text fields, scroll bars) in both themes.
+pub fn install(ctx: &Context) {
+    for (theme, p) in [
+        (eframe::egui::Theme::Light, &LIGHT),
+        (eframe::egui::Theme::Dark, &DARK),
+    ] {
+        let mut style = Style {
+            visuals: theme.default_visuals(),
+            ..Default::default()
+        };
+        let v = &mut style.visuals;
+        v.window_corner_radius = CornerRadius::ZERO;
+        v.menu_corner_radius = CornerRadius::ZERO;
+        v.override_text_color = Some(p.ink);
+        if theme == eframe::egui::Theme::Dark {
+            v.panel_fill = p.panel;
+            v.window_fill = p.button_face;
+            v.extreme_bg_color = p.panel;
+            v.text_cursor.stroke.color = p.caret;
+        }
+        for w in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+            &mut v.widgets.noninteractive,
+        ] {
+            w.corner_radius = CornerRadius::ZERO
+        }
+        style.animation_time = 0.;
+        style.scroll_animation = style::ScrollAnimation::none();
+        ctx.set_style_of(theme, style);
+    }
+}
+/// Draws from here on in the chosen theme. Called at the start of each
+/// frame, so that a system changing its own takes the app along.
+pub fn apply(ctx: &Context, choice: crate::settings::ThemeChoice) {
+    use crate::settings::ThemeChoice as C;
+    let preference = match choice {
+        C::Dark => ThemePreference::Dark,
+        C::Light => ThemePreference::Light,
+        C::System => ThemePreference::System,
+    };
+    // The window's own frame and the system's dialogs follow.
+    let id = Id::new("theme-choice");
+    if ctx.data(|d| d.get_temp(id)) != Some(choice) {
+        ctx.data_mut(|d| d.insert_temp(id, choice));
+        ctx.set_theme(preference);
+        ctx.send_viewport_cmd(ViewportCommand::SetTheme(match choice {
+            C::Dark => SystemTheme::Dark,
+            C::Light => SystemTheme::Light,
+            C::System => SystemTheme::SystemDefault,
+        }));
+    }
+    CURRENT.set(match ctx.theme() {
+        eframe::egui::Theme::Dark => &DARK,
+        eframe::egui::Theme::Light => &LIGHT,
+    });
 }
 
 const REGULAR: &str = "JetBrainsMono-Regular";
@@ -124,9 +221,8 @@ pub fn font(size: f32, weight: u16) -> FontId {
     FontId::new(size, family)
 }
 
-const INK: Color32 = Theme::INK;
 pub fn dots(p: &Painter, a: Pos2, b: Pos2) {
-    dots_in(p, a, b, INK)
+    dots_in(p, a, b, Theme::ink())
 }
 fn dots_in(p: &Painter, a: Pos2, b: Pos2, color: Color32) {
     let clip = p.clip_rect().expand(1.);
@@ -167,7 +263,7 @@ fn dots_in(p: &Painter, a: Pos2, b: Pos2, color: Color32) {
     p.add(Shape::mesh(mesh));
 }
 pub fn dotted(p: &Painter, r: Rect) {
-    dotted_in(p, r, INK)
+    dotted_in(p, r, Theme::ink())
 }
 /// [`dotted`] in another colour (a dimmed ink, say).
 pub fn dotted_in(p: &Painter, r: Rect, color: Color32) {
@@ -266,7 +362,7 @@ pub fn button_response(ui: &mut Ui, r: Rect, label: &str) -> Response {
         .interact(r, ui.make_persistent_id(label), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     if response.hovered() {
-        ui.painter().rect_filled(r, 0., Theme::BLUE_PALE);
+        ui.painter().rect_filled(r, 0., Theme::blue_pale());
     }
     dotted(ui.painter(), r);
     ui.painter().text(
@@ -274,7 +370,7 @@ pub fn button_response(ui: &mut Ui, r: Rect, label: &str) -> Response {
         Align2::CENTER_CENTER,
         label,
         FontId::monospace(12.),
-        INK,
+        Theme::ink(),
     );
     response
 }

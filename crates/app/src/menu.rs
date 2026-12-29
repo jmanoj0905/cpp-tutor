@@ -1,6 +1,6 @@
 //! The macOS menu bar: files, the language and the text size. Every item runs [`AppState::menu`] with a palette command id, so a menu item
 //! and its palette command are one action.
-use crate::{keymap::keys_for, state::AppState};
+use crate::{keymap::keys_for, settings::ThemeChoice, state::AppState};
 
 /// One menu item: the palette command id it runs and its title. Its
 /// shortcut is the command's ([`accelerator`]). A `check` item shows a tick when its
@@ -50,6 +50,10 @@ pub const MENUS: &[(&str, &[Option<Item>])] = &[
             Some(item("font-bigger", "Bigger Text")),
             Some(item("font-smaller", "Smaller Text")),
             Some(item("font-reset", "Actual Size")),
+            None,
+            Some(check("theme-dark", "Dark Theme")),
+            Some(check("theme-light", "Light Theme")),
+            Some(check("theme-system", "Same Theme as the System")),
         ],
     ),
 ];
@@ -80,6 +84,9 @@ pub fn checked(id: &str, s: &AppState) -> bool {
     match id {
         "lang-c" => s.lang == runner::Lang::C,
         "lang-cpp" => s.lang == runner::Lang::Cpp,
+        "theme-dark" => s.settings.theme == ThemeChoice::Dark,
+        "theme-light" => s.settings.theme == ThemeChoice::Light,
+        "theme-system" => s.settings.theme == ThemeChoice::System,
         _ => false,
     }
 }
@@ -90,7 +97,7 @@ pub use native::MenuBar;
 #[cfg(target_os = "macos")]
 mod native {
     use super::{accelerator, checked, enabled, MENUS};
-    use crate::state::AppState;
+    use crate::{settings::ThemeChoice, state::AppState};
     use muda::{
         accelerator::{Key, KeyAccelerator, Modifiers},
         AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
@@ -116,8 +123,8 @@ mod native {
         _menu: Menu,
         items: Vec<(&'static str, Entry)>,
         rx: mpsc::Receiver<String>,
-        /// The (editable, replaceable, language) the items last showed.
-        shown: Option<(bool, bool, runner::Lang)>,
+        /// The (editable, replaceable, language, theme) the items last showed.
+        shown: Option<(bool, bool, runner::Lang, ThemeChoice)>,
     }
     impl MenuBar {
         /// Builds the menu bar and makes it the application's. A menu click
@@ -196,7 +203,7 @@ mod native {
             while let Ok(id) = self.rx.try_recv() {
                 s.menu(&id)
             }
-            let now = (s.editable(), s.replaceable(), s.lang);
+            let now = (s.editable(), s.replaceable(), s.lang, s.settings.theme);
             if self.shown == Some(now) {
                 return;
             }

@@ -257,6 +257,11 @@ mod shell {
                 .hint
         };
         assert_eq!((tick(&s, "lang-c"), tick(&s, "lang-cpp")), ("✔", ""));
+        for id in ["theme-light", "theme-system", "theme-dark"] {
+            assert!(menu_ids.contains(&id) && !menu::checked(id, &s), "{id}");
+            s.menu(id);
+            assert!(menu::checked(id, &s) && tick(&s, id) == "✔", "{id}");
+        }
         s.act(Action::TogglePalette);
         s.command("lang-cpp", None);
         assert_eq!(s.lang, Lang::Cpp);
@@ -863,7 +868,7 @@ mod notice {
             });
             fs::remove_dir_all(&dir).unwrap();
             let ctx = Context::default();
-            ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+            ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.);
             let mut s = AppState::new(&ctx, true);
             s.source = source.into();
             s.run = RunState::Indexing;
@@ -921,6 +926,8 @@ mod notice {
     fn the_notice_moves_nothing() {
         for size in [vec2(1440., 900.), vec2(1280., 800.)] {
             let mut app = App::open(size);
+            // The colours spelled out below are those of the light theme.
+            app.s.menu("theme-light");
             let (without, _) = app.settle();
             assert!(find(&without, "tabs.analysis").is_none());
             let (work, _go) = unfinished();
@@ -1667,9 +1674,12 @@ mod traced {
             let ghost = if st == NodeState::Future { 0.25 } else { 1. };
             assert_eq!(b.opacity, ghost, "node {} {st:?}", n.id);
             if st == NodeState::Current {
-                assert_eq!(b.fill, Some(css(Theme::BLUE_PALE)));
+                assert_eq!(b.fill, Some(css(Theme::blue_pale())));
                 let border = b.border.as_ref().unwrap();
-                assert_eq!((border.width, border.color.clone()), (2., css(Theme::BLUE)));
+                assert_eq!(
+                    (border.width, border.color.clone()),
+                    (2., css(Theme::blue()))
+                );
             }
             let label = node(&nodes, &format!("tree.node[{}].label", n.id));
             let want = if st == NodeState::Returned {
@@ -1955,7 +1965,7 @@ mod traced {
             assert_eq!(row.opacity, if st == NodeState::Future { 0.35 } else { 1. });
             assert_eq!(row.fill.is_some(), st == NodeState::Current);
             if st == NodeState::Current {
-                assert_eq!(row.fill, Some(css(Theme::YELLOW)));
+                assert_eq!(row.fill, Some(css(Theme::yellow())));
             }
             let label = node(&nodes, &format!("log.node[{}].label", n.id));
             if st == NodeState::Returned {
@@ -2096,14 +2106,14 @@ mod traced {
         let cell = |k: i64| format!("frame[0:main]/dp/[{k}]");
         app.s.player.goto(step);
         let nodes = app.settle();
-        assert_eq!(node(&nodes, &cell(w[0])).fill, Some(css(Theme::CHANGED)));
+        assert_eq!(node(&nodes, &cell(w[0])).fill, Some(css(Theme::changed())));
         let bar = node(&nodes, &format!("{}.inset", cell(w[0])));
-        assert_eq!((bar.rect[2], &bar.fill), (2., &Some(css(Theme::YELLOW))));
+        assert_eq!((bar.rect[2], &bar.fill), (2., &Some(css(Theme::yellow()))));
         let other = i64::from(w[0] == 0);
-        assert_ne!(node(&nodes, &cell(other)).fill, Some(css(Theme::CHANGED)));
+        assert_ne!(node(&nodes, &cell(other)).fill, Some(css(Theme::changed())));
         app.s.player.goto(step + 1);
         let nodes = app.settle();
-        assert_ne!(node(&nodes, &cell(w[0])).fill, Some(css(Theme::CHANGED)));
+        assert_ne!(node(&nodes, &cell(w[0])).fill, Some(css(Theme::changed())));
     }
 
     /// `DpTablePanel` over real traces (`prepare` is what `paint` draws):
@@ -2117,10 +2127,7 @@ mod traced {
     #[test]
     #[ignore = "requires a recording"]
     fn dp_table_marks_chips_headers_and_detail() {
-        use cpp_tutor_app::{
-            theme::Theme,
-            views::dp_panel::{prepare, DpUi},
-        };
+        use cpp_tutor_app::views::dp_panel::{prepare, DpUi, Ring};
         use engine::analysis::dp::{fill_order, read_counts};
         if !docker() {
             return;
@@ -2145,7 +2152,7 @@ mod traced {
                 let cell = p.cells.iter().find(|x| &x.coord == w).unwrap();
                 assert!(cell.bold);
                 if !misses.iter().any(|m| &m.coord == w) {
-                    assert_eq!(cell.outline, Some((Theme::YELLOW, false)));
+                    assert_eq!(cell.outline, Some(Ring::Write));
                 }
                 assert_eq!(p.arrows.len(), hits.len(), "one arrow per hit read");
                 assert_eq!(p.active, (Some(0), Some(w[0] as usize)));
@@ -2155,7 +2162,7 @@ mod traced {
             }
             for r in &misses {
                 let cell = p.cells.iter().find(|x| x.coord == r.coord).unwrap();
-                assert_eq!(cell.outline, Some((Theme::RED, true)));
+                assert_eq!(cell.outline, Some(Ring::Miss));
                 assert!(
                     p.arrows.iter().all(|a| a.0 != r.coord),
                     "a miss draws no arrow"
@@ -2164,7 +2171,7 @@ mod traced {
             }
             for r in &hits {
                 let cell = p.cells.iter().find(|x| x.coord == r.coord).unwrap();
-                assert_eq!(cell.inset, Some(Theme::BLUE));
+                assert_eq!(cell.inset, Some(Ring::Read));
                 saw_hit = true;
             }
         }
@@ -2408,7 +2415,7 @@ mod traced {
         }
         let mut app = App::open_path(&data("list-90.cpp"));
         let s = app.session();
-        let yellow = Some(css(Theme::YELLOW));
+        let yellow = Some(css(Theme::yellow()));
         let panel_of = |nodes: &[Node]| {
             nodes
                 .iter()
@@ -2529,7 +2536,7 @@ mod traced {
         if !docker() {
             return;
         }
-        let yellow = Some(css(Theme::YELLOW));
+        let yellow = Some(css(Theme::yellow()));
         let mut app = App::open("shapes/tree-insert");
         let s = app.session();
         let (mut payload, mut pointer_only) = (false, false);

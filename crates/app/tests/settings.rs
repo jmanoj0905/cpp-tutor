@@ -169,7 +169,7 @@ fn choices_survive_a_restart() {
     };
     frame(&mut s, vec![]);
     assert!(!dir.file().exists(), "nothing changed yet");
-    for id in ["font-L", "ln-rel", "lang-c", "record-ahead"] {
+    for id in ["font-L", "ln-rel", "lang-c", "record-ahead", "theme-light"] {
         s.menu(id);
     }
     assert!(s.source.contains("stdio.h"), "the C program to start with");
@@ -221,4 +221,21 @@ fn a_window_larger_than_the_screen_fills_it_instead() {
     // As tall as the screen, under the taskbar.
     assert!(overflows(at(0., 0., 1200., 768.), laptop));
     assert!(!overflows(at(240., 75., 1440., 931.), vec2(1920., 1080.)));
+}
+
+#[test]
+fn the_theme_is_dark_until_chosen() {
+    use cpp_tutor_app::settings::ThemeChoice::*;
+    assert_eq!(Settings::default().theme, Dark);
+    let dir = Dir::new("theme");
+    // A file from before there was a choice, then each choice, then nonsense.
+    for (file, want) in [
+        (r#"{"split": 0.4}"#, Dark),
+        (r#"{"theme": "light"}"#, Light),
+        (r#"{"theme": "system"}"#, System),
+        (r#"{"theme": "plaid"}"#, Dark),
+    ] {
+        std::fs::write(dir.file(), file).unwrap();
+        assert_eq!(Settings::load(&dir.file()).theme, want, "{file}");
+    }
 }

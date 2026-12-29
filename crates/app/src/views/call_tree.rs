@@ -136,18 +136,18 @@ pub struct NodeLook {
 /// blue), `.ct-on-stack` (2px blue), `.ct-selected` (2px blue-deep, after
 /// the others), `.ct-future` (0.25 unless preview-lit).
 pub fn node_look(state: NodeState, selected: bool, lit: bool) -> NodeLook {
-    let mut fill = T::PANEL;
-    let mut stroke = Line::dotted(T::INK);
+    let mut fill = T::panel();
+    let mut stroke = Line::dotted(T::ink());
     match state {
         NodeState::Current => {
-            fill = T::BLUE_PALE;
-            stroke = Line::solid(2., T::BLUE)
+            fill = T::blue_pale();
+            stroke = Line::solid(2., T::blue())
         }
-        NodeState::OnStack => stroke = Line::solid(2., T::BLUE),
+        NodeState::OnStack => stroke = Line::solid(2., T::blue()),
         _ => {}
     }
     if selected {
-        stroke = Line::solid(2., T::BLUE_DEEP)
+        stroke = Line::solid(2., T::blue_deep())
     }
     NodeLook {
         fill,
@@ -163,9 +163,9 @@ pub fn node_look(state: NodeState, selected: bool, lit: bool) -> NodeLook {
 /// The line down to a call: width, colour and opacity.
 pub fn edge_look(state: NodeState, lit: bool) -> (f32, Color32, f32) {
     match state {
-        NodeState::Current => (2., T::BLUE, 1.),
-        NodeState::Future if !lit => (1.5, T::INK_SOFT, 0.25),
-        _ => (1.5, T::INK_SOFT, 1.),
+        NodeState::Current => (2., T::blue(), 1.),
+        NodeState::Future if !lit => (1.5, T::ink_soft(), 0.25),
+        _ => (1.5, T::ink_soft(), 1.),
     }
 }
 
@@ -228,14 +228,14 @@ pub fn canvas(
     let area = ui.max_rect();
     rec.node(|| "tree".into(), area, NodeStyle::new());
     let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    p.rect_filled(area, 0., T::CODE_BG);
-    dotted_in(&p, area, T::INK);
+    p.rect_filled(area, 0., T::code_bg());
+    dotted_in(&p, area, T::ink());
     rec.node(
         || "tree.canvas".into(),
         area,
         NodeStyle::new()
-            .fill(T::CODE_BG)
-            .border(Line::dotted(T::INK)),
+            .fill(T::code_bg())
+            .border(Line::dotted(T::ink())),
     );
     // The SVG's viewport is inside its 1px border.
     let view = area.shrink(1.);
@@ -397,14 +397,14 @@ pub fn canvas(
             cut |= current == Some(id) && (!named || text != shorten(&full, TRIM));
             if named {
                 let f = FontSpec::mono(px);
-                let g = css_galley(&ctx, &text, f, 0., line, T::INK, None);
+                let g = css_galley(&ctx, &text, f, 0., line, T::ink(), None);
                 let tr = Rect::from_center_size(r.center(), vec2(g.size().x, line));
-                np.galley(tr.min + vec2(0., half_leading(&ctx, f, line)), g, T::INK);
+                np.galley(tr.min + vec2(0., half_leading(&ctx, f, line)), g, T::ink());
                 rec.node(
                     || format!("tree.node[{id}].label"),
                     tr,
                     NodeStyle::new()
-                        .text(&text, f, T::INK)
+                        .text(&text, f, T::ink())
                         .opacity(look.opacity),
                 );
             }
@@ -439,14 +439,14 @@ pub fn canvas(
             view.left_bottom() + vec2(8., -24.),
             vec2(layout::advance(&hint) * 12. + 8., 16.),
         );
-        p.rect_filled(r, 0., T::CODE_BG);
-        let g = css_galley(&ctx, &hint, font, 0., 16., T::INK_SOFT, None);
+        p.rect_filled(r, 0., T::code_bg());
+        let g = css_galley(&ctx, &hint, font, 0., 16., T::ink_soft(), None);
         let lead = vec2(4., half_leading(&ctx, font, 16.));
-        p.galley(r.min + lead, g, T::INK_SOFT);
+        p.galley(r.min + lead, g, T::ink_soft());
         rec.node(
             || "tree.hint".into(),
             r,
-            NodeStyle::new().text(&hint, font, T::INK_SOFT),
+            NodeStyle::new().text(&hint, font, T::ink_soft()),
         );
     }
     let of = |id: usize| {
@@ -468,9 +468,13 @@ pub fn canvas(
             .interact(b, Id::new(id), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(tip);
-        let color = if hit.hovered() { T::INK } else { T::INK_SOFT };
-        p.rect_filled(b, 0., T::PANEL);
-        dotted_in(&p, b, T::INK);
+        let color = if hit.hovered() {
+            T::ink()
+        } else {
+            T::ink_soft()
+        };
+        p.rect_filled(b, 0., T::panel());
+        dotted_in(&p, b, T::ink());
         let f = FontSpec::mono(if label.len() == 3 && label.is_ascii() {
             12.
         } else {
@@ -483,8 +487,8 @@ pub fn canvas(
             || id.into(),
             b,
             NodeStyle::new()
-                .fill(T::PANEL)
-                .border(Line::dotted(T::INK))
+                .fill(T::panel())
+                .border(Line::dotted(T::ink()))
                 .text(label, f, color),
         );
         if hit.clicked() {

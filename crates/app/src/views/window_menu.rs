@@ -76,11 +76,11 @@ pub fn show(ui: &mut Ui, s: &mut AppState, at: &[Rect]) {
             open = Some(i)
         }
         let (fill, ink) = if open == Some(i) {
-            (T::INK, T::WHITE)
+            (T::ink(), T::on_ink())
         } else if hit.hovered() {
-            (T::BUTTON_FACE, T::INK)
+            (T::button_face(), T::ink())
         } else {
-            (T::PANEL, T::INK)
+            (T::panel(), T::ink())
         };
         let p = ui.painter();
         p.rect_filled(*r, 0., fill);
@@ -113,14 +113,14 @@ pub fn show(ui: &mut Ui, s: &mut AppState, at: &[Rect]) {
         .show(&ctx, |ui| {
             ui.interact(panel, id().with("panel"), Sense::click());
             let p = ui.painter().clone();
-            p.rect_filled(panel, 0., T::PANEL);
-            p.rect_stroke(panel, 0., Stroke::new(1., T::INK), StrokeKind::Inside);
+            p.rect_filled(panel, 0., T::panel());
+            p.rect_stroke(panel, 0., Stroke::new(1., T::ink()), StrokeKind::Inside);
             s.scene.node(
                 || "menu.list".into(),
                 panel,
                 NodeStyle::new()
-                    .fill(T::PANEL)
-                    .border(Line::solid(1., T::INK))
+                    .fill(T::panel())
+                    .border(Line::solid(1., T::ink()))
                     .z(Z),
             );
             let mut y = panel.top() + PAD;
@@ -137,12 +137,12 @@ pub fn show(ui: &mut Ui, s: &mut AppState, at: &[Rect]) {
                 let hit = ui.interact(row, id().with(item.id), Sense::click());
                 let hot = on && hit.hovered();
                 let ink = match (on, hot) {
-                    (false, _) => T::STDOUT_TITLE,
-                    (_, true) => T::WHITE,
-                    _ => T::INK,
+                    (false, _) => T::stdout_title(),
+                    (_, true) => T::on_ink(),
+                    _ => T::ink(),
                 };
                 if hot {
-                    p.rect_filled(row, 0., T::INK);
+                    p.rect_filled(row, 0., T::ink());
                 }
                 let top = row.center().y - 9.;
                 let draw = |x: f32, text: &str| {

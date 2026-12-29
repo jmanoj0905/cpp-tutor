@@ -46,7 +46,7 @@ fn cut(text: &str, room: usize) -> String {
 pub fn show(ui: &mut Ui, s: &mut AppState, r: Rect) {
     let bar = Rect::from_min_size(r.min, vec2(r.width(), shell::TOPBAR_H));
     ui.painter()
-        .hline(r.x_range(), bar.bottom() - 0.5, Stroke::new(1., T::INK));
+        .hline(r.x_range(), bar.bottom() - 0.5, Stroke::new(1., T::ink()));
     // On a Mac there is no other title bar to take hold of the window by.
     let sense = if s.window_menus {
         Sense::hover()
@@ -66,8 +66,8 @@ pub fn show(ui: &mut Ui, s: &mut AppState, r: Rect) {
         || "topbar".into(),
         bar,
         NodeStyle::new()
-            .fill(T::PANEL)
-            .sides(none, none, Line::solid(1., T::INK), none),
+            .fill(T::panel())
+            .sides(none, none, Line::solid(1., T::ink()), none),
     );
     let er = |b: layout::Rect| {
         Rect::from_min_max(pos2(b.left, b.top), pos2(b.right, b.bottom)).translate(r.min.to_vec2())
@@ -118,7 +118,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState, r: Rect) {
         font,
         0.,
         line_h,
-        T::INK,
+        T::ink(),
         None,
     );
     let whole = match &s.path {
@@ -138,7 +138,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState, r: Rect) {
     s.scene.node(
         || "topbar.name".into(),
         at,
-        NodeStyle::new().text(shell::APP_NAME, font, T::INK),
+        NodeStyle::new().text(shell::APP_NAME, font, T::ink()),
     );
 
     if let Some(hint) = hint(s) {
@@ -148,13 +148,22 @@ pub fn show(ui: &mut Ui, s: &mut AppState, r: Rect) {
         let w = shell::text_width(shown.chars().count(), 12., 0.);
         let h = 12. * shell::LINE;
         let at = Rect::from_min_size(pos2(room.right() - w, room.center().y - h / 2.), vec2(w, h));
-        css_text(ui.painter(), at.min, &shown, font, 0., h, T::INK_SOFT, None);
+        css_text(
+            ui.painter(),
+            at.min,
+            &shown,
+            font,
+            0.,
+            h,
+            T::ink_soft(),
+            None,
+        );
         ui.interact(at, Id::new("topbar.hint"), Sense::hover())
             .on_hover_text(hint);
         s.scene.node(
             || "topbar.hint".into(),
             at,
-            NodeStyle::new().text(&shown, font, T::INK_SOFT),
+            NodeStyle::new().text(&shown, font, T::ink_soft()),
         );
     }
 

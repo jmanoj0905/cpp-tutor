@@ -249,6 +249,11 @@ heap's tree (`tree`) or a string's characters (`chars`), in its own box. Click
 to inspect without seeking; Esc closes an inspector. These choices, and the
 functions folded by hand, last until the program runs again.
 
+The reference scenes and every scripted picture are of the light theme;
+`--theme dark` asks for the dark one. `scripts/ui-dark.py`, run after
+`scripts/ui-parity.sh`, dumps every case in dark and checks each element: the
+same place and words as in light, and enough contrast with what is under it.
+
 `cpp-tutor-app --drive <dir>` is the app for a user who only sees pictures:
 `scripts/student.py` opens it, clicks, presses keys and scrolls, and saves the
 window after each action, with what was expected of it in `<dir>/log.jsonl`.

@@ -7,7 +7,7 @@
 use super::node_detail::close_button;
 use crate::{
     scene::{FontSpec, Line, NodeStyle, SceneRecorder},
-    theme::{css_text, dots, dotted, dotted_in, Theme as T},
+    theme::{css_text, dots, dotted, dotted_in, on_yellow, Theme as T},
 };
 use eframe::egui::{
     self, epaint::CubicBezierShape, pos2, vec2, Color32, CursorIcon, Id, Painter, Pos2,
@@ -43,8 +43,8 @@ pub struct TerminalBorder {
 }
 pub fn node_border(terminal: bool) -> Option<TerminalBorder> {
     terminal.then_some(TerminalBorder {
-        border: Stroke::new(1., T::INK),
-        ring: Stroke::new(1., T::INK),
+        border: Stroke::new(1., T::ink()),
+        ring: Stroke::new(1., T::ink()),
     })
 }
 
@@ -87,12 +87,14 @@ pub fn paint(
     let sid = format!("shapes[{}]", shape.type_name);
     let none = Line::NONE;
     let r = at(l.rect);
-    painter.rect_filled(r, 0., T::PANEL);
+    painter.rect_filled(r, 0., T::panel());
     dotted(painter, r);
     rec.node(
         || sid.clone(),
         r,
-        NodeStyle::new().fill(T::PANEL).border(Line::dotted(T::INK)),
+        NodeStyle::new()
+            .fill(T::panel())
+            .border(Line::dotted(T::ink())),
     );
     let head = at(l.head);
     dots(
@@ -103,17 +105,17 @@ pub fn paint(
     rec.node(
         || format!("{sid}.head"),
         head,
-        NodeStyle::new().sides(none, none, Line::dotted(T::INK), none),
+        NodeStyle::new().sides(none, none, Line::dotted(T::ink()), none),
     );
     let z = l.zoom;
     let font = FontSpec::mono(12.);
     let title = format!("{} ×{}", shape.type_name, shape.nodes.len());
     let tr = at(l.title);
-    css_text(painter, tr.min, &title, font, 0., 16., T::INK, None);
+    css_text(painter, tr.min, &title, font, 0., 16., T::ink(), None);
     rec.node(
         || format!("{sid}.title"),
         tr,
-        NodeStyle::new().text(&title, font, T::INK),
+        NodeStyle::new().text(&title, font, T::ink()),
     );
     // `raw` (`.cell-chip.shape-generic-toggle`).
     let raw = at(l.raw);
@@ -125,8 +127,12 @@ pub fn paint(
         )
         .on_hover_cursor(CursorIcon::PointingHand);
     let chip_font = FontSpec::mono(11.);
-    let color = if hit.hovered() { T::INK } else { T::INK_SOFT };
-    painter.rect_filled(raw, 0., T::PANEL);
+    let color = if hit.hovered() {
+        T::ink()
+    } else {
+        T::ink_soft()
+    };
+    painter.rect_filled(raw, 0., T::panel());
     dotted(painter, raw);
     css_text(
         painter,
@@ -142,9 +148,9 @@ pub fn paint(
         || format!("{sid}.raw"),
         raw,
         NodeStyle::new()
-            .fill(T::PANEL)
-            .border(Line::dotted(T::INK))
-            .text("raw", chip_font, T::INK_SOFT),
+            .fill(T::panel())
+            .border(Line::dotted(T::ink()))
+            .text("raw", chip_font, T::ink_soft()),
     );
     if hit.clicked() {
         action = Some(ShapeAction::Raw(shape.type_name.clone()));
@@ -246,10 +252,10 @@ pub fn paint(
         };
         let hot = changed(&e.member_cell_id);
         let (w, color) = match e.role {
-            _ if hot => (2., T::BLUE),
+            _ if hot => (2., T::blue()),
             // The way back is fainter than the way on.
-            Role::Prev => (1., T::INK_SOFT),
-            _ => (1., T::INK),
+            Role::Prev => (1., T::ink_soft()),
+            _ => (1., T::ink()),
         };
         let stroke = Stroke::new(w, color);
         let line = |rec: &mut SceneRecorder, p1: Pos2, p2: Pos2| {
@@ -348,7 +354,7 @@ pub fn paint(
                     vec2(layout::advance(label) * 12. * z, 16. * z),
                 );
                 // `paint-order: stroke` with a 3px panel stroke: a halo.
-                canvas.rect_filled(lr.shrink2(vec2(0., 2.)), 0., T::PANEL);
+                canvas.rect_filled(lr.shrink2(vec2(0., 2.)), 0., T::panel());
                 css_text(
                     &canvas,
                     lr.min,
@@ -356,13 +362,13 @@ pub fn paint(
                     small,
                     0.,
                     16. * z,
-                    T::INK_SOFT,
+                    T::ink_soft(),
                     None,
                 );
                 rec.node(
                     || format!("{sid}.edge[{i}].label"),
                     lr,
-                    NodeStyle::new().text(label, small, T::INK_SOFT),
+                    NodeStyle::new().text(label, small, T::ink_soft()),
                 );
             }
         }
@@ -379,17 +385,21 @@ pub fn paint(
         };
         p.multiply_opacity(opacity);
         let hot = n.payload_ids.iter().any(|id| changed(id));
-        let fill = if hot { T::YELLOW } else { T::PANEL };
+        let (fill, ink, link) = if hot {
+            (T::yellow(), on_yellow(T::ink()), on_yellow(T::blue()))
+        } else {
+            (T::panel(), T::ink(), T::blue())
+        };
         p.rect_filled(nr, 0., fill);
         let border = match node_border(n.terminal) {
             Some(t) => {
                 p.rect_stroke(nr, 0., t.border, egui::StrokeKind::Inside);
                 p.rect_stroke(nr.expand(2.), 0., t.ring, egui::StrokeKind::Outside);
-                Line::solid(1., T::INK)
+                Line::solid(1., T::ink())
             }
             None => {
-                dotted_in(&p, nr, T::INK);
-                Line::dotted(T::INK)
+                dotted_in(&p, nr, T::ink());
+                Line::dotted(T::ink())
             }
         };
         let w = layout::advance(&n.label) * 12. * z;
@@ -400,7 +410,7 @@ pub fn paint(
             small,
             0.,
             16. * z,
-            T::INK,
+            ink,
             None,
         );
         let id = format!("{sid}.node[{i}]");
@@ -410,7 +420,7 @@ pub fn paint(
             NodeStyle::new()
                 .fill(fill)
                 .border(border)
-                .text(&n.label, small, T::INK)
+                .text(&n.label, small, ink)
                 .opacity(opacity),
         );
         let address = n.address.to_ascii_lowercase();
@@ -422,23 +432,21 @@ pub fn paint(
             vec2(6. * z * address.len() as f32, 15. * z),
         );
         let mono = FontSpec::mono(10. * z);
-        css_text(&p, addr.min, &address, mono, 0., 15. * z, T::BLUE, None);
+        css_text(&p, addr.min, &address, mono, 0., 15. * z, link, None);
         rec.node(
             || format!("{id}.address"),
             addr,
-            NodeStyle::new()
-                .text(&address, mono, T::BLUE)
-                .opacity(opacity),
+            NodeStyle::new().text(&address, mono, link).opacity(opacity),
         );
         if selected == Some(n.id.as_str()) {
             // `outline: 2px solid; outline-offset: -1px`.
             let o = nr.expand(1.);
-            p.rect_stroke(o, 0., Stroke::new(2., T::BLUE), egui::StrokeKind::Inside);
+            p.rect_stroke(o, 0., Stroke::new(2., T::blue()), egui::StrokeKind::Inside);
             rec.node(
                 || format!("{id}.outline"),
                 o,
                 NodeStyle::new()
-                    .border(Line::solid(2., T::BLUE))
+                    .border(Line::solid(2., T::blue()))
                     .opacity(opacity),
             );
         }
@@ -468,7 +476,7 @@ pub fn paint(
         rec.node(
             || format!("{sid}.detail"),
             dr,
-            NodeStyle::new().sides(Line::dotted(T::INK), none, none, none),
+            NodeStyle::new().sides(Line::dotted(T::ink()), none, none, none),
         );
         let title = selected
             .and_then(|s| shape.nodes.iter().find(|n| n.id == s))
@@ -482,24 +490,24 @@ pub fn paint(
             font,
             0.,
             16.,
-            T::INK,
+            T::ink(),
             None,
         );
         rec.node(
             || format!("{sid}.detail.title"),
             tr,
-            NodeStyle::new().text(&title, font, T::INK),
+            NodeStyle::new().text(&title, font, T::ink()),
         );
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(dr));
         if close_button(&mut ui, rec, format!("{sid}.detail.close"), at(d.close), 0) {
             action = Some(ShapeAction::Close);
         }
         let sr = at(d.steps);
-        css_text(painter, sr.min, steps, font, 0., 16., T::INK_SOFT, None);
+        css_text(painter, sr.min, steps, font, 0., 16., T::ink_soft(), None);
         rec.node(
             || format!("{sid}.detail.steps"),
             sr,
-            NodeStyle::new().text(steps, font, T::INK_SOFT),
+            NodeStyle::new().text(steps, font, T::ink_soft()),
         );
     }
     (action, offset)
