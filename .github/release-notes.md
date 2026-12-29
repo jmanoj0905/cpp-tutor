@@ -1,16 +1,22 @@
 Step through C17 and C++17 programs on Windows, Linux or a Mac and see the stack, heap, pointers, output and memory errors.
 
-## What's new in 0.5.0
+## What's new in 0.6.0
 
-**Windows and Linux.** The same app, on Intel and AMD (x64) computers and on ARM ones. This is a preview of both: the parts below are new, so tell us what goes wrong in an [issue](https://github.com/jmanoj0905/cpp-tutor/issues).
+**A dark theme.** The app now opens in dark, with the same meanings as before: yellow is current or just changed, blue is resolved or selected, red is an error.
 
-- The menus are inside the window, and shortcuts use **Ctrl** where a Mac uses **⌘**.
-- When Docker is missing, stopped, not open to your user or set to Windows containers, the app says so and what to do.
-- Programs run on your computer's own chip, so a few things read differently from one to the other. On x64 a `char` can be negative, for example.
+**Switch it any time.** Press **⌘ K** (**Ctrl K** on Windows and Linux), type `theme` and choose:
 
-**On every system**
-- A function called many times in a row by the library, such as the comparison you pass to `qsort`, is one call each time in the call tree. Some were left out.
-- When `main` returns, its variables keep their values. They used to turn into "not allocated".
+- **Theme: Dark**
+- **Theme: Light**, the look the app had until now
+- **Theme: Same as the system**, which changes along with your computer
+
+The same three are in the **View** menu. The app remembers your choice.
+
+**Also fixed**
+- The list of suggestions in the editor has its whole border.
+- The tooltip on a DP table's `heat` button describes the shading correctly in both themes.
+
+Windows and Linux are still a preview, so tell us what goes wrong in an [issue](https://github.com/jmanoj0905/cpp-tutor/issues).
 
 ## Which file
 
@@ -42,7 +48,7 @@ On Windows on ARM the app was tested, but not yet together with Docker: Docker D
 
 You need Ubuntu 22.04 or Debian 12 or later, or another Linux with glibc 2.35 or later, and [Docker Engine](https://docs.docker.com/engine/install/) or Docker Desktop. Docker from the Snap store can't see the app's folder.
 
-1. Install the package: `sudo apt install ./cpp-tutor-0.5.0-linux-x64.deb`. For the AppImage, `chmod +x` it and run it.
+1. Install the package: `sudo apt install ./cpp-tutor-0.6.0-linux-x64.deb`. For the AppImage, `chmod +x` it and run it.
 2. If `docker ps` says you have no permission, run `sudo usermod -aG docker $USER` and restart the computer. Docker Desktop and rootless Docker don't need it.
 3. Open **CPP-TUTOR** from your applications and press **Ctrl Enter** to run the example.
 
@@ -53,6 +59,8 @@ You need an Apple Silicon Mac with macOS 13 or later, and [OrbStack](https://orb
 1. Open the `.dmg` and drag **cpp-tutor** to **Applications**.
 2. Open it. This release is not signed with an Apple Developer ID, so macOS blocks it the first time. Click **Done**, then go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. You only do this once.
 3. Start Docker, then press **⌘ Enter** to run the example.
+
+**Updating from 0.5.0:** quit the app and replace it. The recorder is the same, so there is nothing to download.
 
 **Updating from 0.3.0 or 0.4.0:** quit the app and replace it. The recorder has a new name and the same contents, so it is there in a moment.
 

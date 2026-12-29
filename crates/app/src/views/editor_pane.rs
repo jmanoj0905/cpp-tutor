@@ -833,7 +833,7 @@ impl Editor {
                     self.list_scroll = (self.list_scroll - dy).clamp(0., max_scroll);
                 }
                 self.list_scroll = self.list_scroll.clamp(0., max_scroll);
-                let p = ui.painter().with_clip_rect(tip);
+                let p = ui.painter().with_clip_rect(tip.expand(1.));
                 p.rect_filled(tip, 0., Theme::panel());
                 dotted(&p, tip);
                 rec.node(

@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "cpp-tutor-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "engine",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "cpp-tutor-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "engine",
  "image",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cpp_demangle",
  "criterion",
@@ -1430,7 +1430,7 @@ dependencies = [
 
 [[package]]
 name = "jsonv"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "keyboard-types"
@@ -1461,7 +1461,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "layout"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "engine",
  "serde",
@@ -2433,7 +2433,7 @@ dependencies = [
 
 [[package]]
 name = "runner"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "tracelog",
 ]
@@ -2888,7 +2888,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracelog"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "tracing"
